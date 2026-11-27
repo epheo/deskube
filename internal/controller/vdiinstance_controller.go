@@ -380,6 +380,12 @@ func (r *VdiInstanceReconciler) ensureHome(
 ) error {
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: homeClaimName(vdi), Namespace: vdi.Namespace}}
 	_, err := r.createOrUpdate(ctx, pvc, func() error {
+		// A desktop deleted a moment ago leaves its home to garbage
+		// collection. Taken by a new desktop of the same name, it would
+		// vanish under it once collected.
+		if owner := metav1.GetControllerOf(pvc); owner != nil && owner.UID != vdi.UID {
+			return fmt.Errorf("home %s still belongs to a deleted desktop of this name", pvc.Name)
+		}
 		labelManaged(pvc, vdi.Name)
 		// A bound claim accepts next to no change.
 		if pvc.UID != "" {

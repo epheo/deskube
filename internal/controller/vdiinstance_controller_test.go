@@ -947,6 +947,49 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		Expect(meta.FindStatusCondition(ivy.Status.Conditions, ConditionReady).Reason).To(Equal("ClassNotFound"))
 	})
 
+	It("leaves the home of a deleted desktop of its name to garbage collection", func() {
+		reborn := func() *vdiv1alpha1.VdiInstance {
+			vdi := &vdiv1alpha1.VdiInstance{
+				ObjectMeta: metav1.ObjectMeta{Name: "reborn", Namespace: testNS},
+				// No node port window: the specs below count on the next ones.
+				Spec: vdiv1alpha1.VdiInstanceSpec{Image: testImage, Expose: vdiv1alpha1.ExposeSpec{
+					ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer},
+				}},
+			}
+			Expect(k8sClient.Create(ctx, vdi)).To(Succeed())
+			return vdi
+		}
+		first := reborn()
+		reconcile("reborn")
+		home := &corev1.PersistentVolumeClaim{}
+		get("reborn-home", home)
+		Expect(metav1.IsControlledBy(home, first)).To(BeTrue())
+		Expect(k8sClient.Delete(ctx, first)).To(Succeed())
+
+		// Taken by the new desktop, the home would vanish under it once collected.
+		second := reborn()
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "reborn", Namespace: testNS}})
+		Expect(err).To(MatchError(ContainSubstring("home reborn-home still belongs to a deleted desktop of this name")))
+		get("reborn", second)
+		cond := meta.FindStatusCondition(second.Status.Conditions, ConditionPodReady)
+		Expect(cond.Reason).To(Equal("HomeApply"))
+		// The pod that mounts it is not kept either.
+		dep := &appsv1.Deployment{}
+		get("reborn", dep)
+		Expect(metav1.IsControlledBy(dep, first)).To(BeTrue())
+
+		// envtest runs no garbage collector: the test plays it.
+		home.Finalizers = nil
+		Expect(k8sClient.Update(ctx, home)).To(Succeed())
+		Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, home))).To(Succeed())
+		Expect(k8sClient.Delete(ctx, dep)).To(Succeed())
+		reconcile("reborn")
+		get("reborn-home", home)
+		Expect(metav1.IsControlledBy(home, second)).To(BeTrue())
+		get("reborn", dep)
+		Expect(metav1.IsControlledBy(dep, second)).To(BeTrue())
+	})
+
 	Context("next to Services DeskuBe does not own", Ordered, func() {
 		var raw, cacheLike client.WithWatch
 		reconcileErr := func(name string) error {
