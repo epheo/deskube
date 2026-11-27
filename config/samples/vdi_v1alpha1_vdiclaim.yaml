@@ -1,0 +1,12 @@
+# A claim is made by the person, or for them by whoever holds assign on
+# the pool. It is not for git: deleting it deletes the desktop and its home.
+apiVersion: vdi.desku.be/v1alpha1
+kind: VdiClaim
+metadata:
+  name: alice
+spec:
+  poolName: design
+  # Your own username, unless you hold assign on the pool.
+  user: alice
+  # false stops the desktop and keeps its seat and its home.
+  running: true

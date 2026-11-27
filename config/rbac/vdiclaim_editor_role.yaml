@@ -1,0 +1,36 @@
+# permissions for admins to edit vdiclaims, anyone's.
+# A pool's own users need none of this: the operator gives them a Role.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: deskube
+    app.kubernetes.io/managed-by: kustomize
+  name: vdiclaim-editor-role
+rules:
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdiclaims
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdiclaims/status
+  verbs:
+  - get
+# config/policy lets only who holds assign on a pool claim for another
+# person, or change and delete another's claim.
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdipools
+  verbs:
+  - assign

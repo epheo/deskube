@@ -1,0 +1,277 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: vdipools.vdi.desku.be
+spec:
+  group: vdi.desku.be
+  names:
+    kind: VdiPool
+    listKind: VdiPoolList
+    plural: vdipools
+    singular: vdipool
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.className
+      name: Class
+      type: string
+    - jsonPath: .spec.seats
+      name: Seats
+      type: integer
+    - jsonPath: .status.held
+      name: Held
+      type: integer
+    - jsonPath: .status.warm
+      name: Warm
+      type: integer
+    - jsonPath: .status.free
+      name: Free
+      type: integer
+    - jsonPath: .status.waiting
+      name: Waiting
+      type: integer
+    - jsonPath: .status.inSession
+      name: In session
+      type: integer
+    - jsonPath: .status.ready
+      name: Ready
+      priority: 1
+      type: integer
+    - jsonPath: .status.stopped
+      name: Stopped
+      priority: 1
+      type: integer
+    - jsonPath: .spec.assignment
+      name: Assignment
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          VdiPool is a set of desktops of one class that people claim. Git
+          holds the pool; a VdiClaim asks it for a desktop.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: 'VdiPoolSpec is what git holds of a pool: never its desktops.'
+            properties:
+              assignment:
+                default: Personal
+                description: PoolAssignment says how long a person keeps a desktop
+                  of the pool.
+                enum:
+                - Personal
+                - Shared
+                type: string
+              className:
+                description: |-
+                  ClassName names the VdiClass of the pool's desktops. While the
+                  class does not exist the pool makes no desktop.
+                minLength: 1
+                type: string
+              idleTimeout:
+                description: |-
+                  IdleTimeout goes to the pool's desktops, over the class's. A
+                  Personal desktop that sat idle is stopped on its claim, a Shared
+                  one is given back.
+                type: string
+              releaseAfter:
+                description: |-
+                  ReleaseAfter deletes a Personal claim, its desktop and its home
+                  once the desktop saw no session for this long. A stopped desktop
+                  counts from when it stopped. Unset or 0s never does.
+                type: string
+              seats:
+                description: |-
+                  Seats is how many desktops the pool may hold, stopped and warm
+                  ones included. Lowered below what is held, nobody loses a desktop
+                  and nothing new is bound until the pool is under its seats.
+                format: int32
+                minimum: 1
+                type: integer
+              subjects:
+                description: |-
+                  Subjects may claim a desktop of this pool. The operator binds them
+                  to a Role in the namespace: use on this pool, and their claims.
+                items:
+                  description: |-
+                    Subject contains a reference to the object or user identities a role binding applies to.  This can either hold a direct API object reference,
+                    or a value for non-objects such as user and group names.
+                  properties:
+                    apiGroup:
+                      description: |-
+                        apiGroup holds the API group of the referenced subject.
+                        Defaults to "" for ServiceAccount subjects.
+                        Defaults to "rbac.authorization.k8s.io" for User and Group subjects.
+                      type: string
+                    kind:
+                      description: |-
+                        kind of object being referenced. Values defined by this API group are "User", "Group", and "ServiceAccount".
+                        If the Authorizer does not recognized the kind value, the Authorizer should report an error.
+                      type: string
+                    name:
+                      description: name of the object being referenced.
+                      type: string
+                    namespace:
+                      description: |-
+                        namespace of the referenced object.  If the object kind is non-namespace, such as "User" or "Group", and this value is not empty
+                        the Authorizer should report an error.
+                      type: string
+                  required:
+                  - kind
+                  - name
+                  type: object
+                  x-kubernetes-map-type: atomic
+                  x-kubernetes-validations:
+                  - message: a subject is a User or a Group
+                    rule: self.kind == 'User' || self.kind == 'Group'
+                type: array
+                x-kubernetes-list-type: atomic
+              warm:
+                default: 0
+                description: |-
+                  Warm is how many running desktops the pool keeps ahead of claims,
+                  within its seats.
+                format: int32
+                minimum: 0
+                type: integer
+            required:
+            - className
+            - seats
+            type: object
+            x-kubernetes-validations:
+            - message: warm cannot exceed seats
+              rule: '!has(self.warm) || self.warm <= self.seats'
+            - message: releaseAfter needs assignment Personal
+              rule: '!has(self.releaseAfter) || !has(self.assignment) || self.assignment
+                == ''Personal'''
+          status:
+            description: |-
+              VdiPoolStatus counts the pool's seats. Held, warm and free add up to
+              spec.seats, unless seats were lowered below what is held.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              free:
+                description: Free is the seats without a desktop.
+                format: int32
+                type: integer
+              held:
+                description: Held is the desktops a claim holds, stopped ones included.
+                format: int32
+                type: integer
+              inSession:
+                description: InSession is the desktops a client streams from.
+                format: int32
+                type: integer
+              observedGeneration:
+                format: int64
+                type: integer
+              ready:
+                description: Ready is the desktops a client can dial, warm ones included.
+                format: int32
+                type: integer
+              stopped:
+                description: Stopped is the held desktops their claim stopped.
+                format: int32
+                type: integer
+              waiting:
+                description: Waiting is the claims the pool has no seat for.
+                format: int32
+                type: integer
+              warm:
+                description: Warm is the desktops no claim holds yet.
+                format: int32
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: 'a pool''s name starts its desktops'' names: a DNS label that starts
+            with a letter, 40 characters at most'
+          rule: self.metadata.name.size() <= 40 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
+    served: true
+    storage: true
+    subresources:
+      status: {}

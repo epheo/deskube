@@ -4,6 +4,8 @@
 resources:
 - bases/vdi.desku.be_vdiinstances.yaml
 - bases/vdi.desku.be_vdiclasses.yaml
+- bases/vdi.desku.be_vdipools.yaml
+- bases/vdi.desku.be_vdiclaims.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

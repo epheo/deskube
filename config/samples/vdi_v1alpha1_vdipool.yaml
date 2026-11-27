@@ -1,0 +1,24 @@
+apiVersion: vdi.desku.be/v1alpha1
+kind: VdiPool
+metadata:
+  name: design
+spec:
+  className: desktop
+  # Every desktop the pool holds takes a seat, stopped and warm ones too.
+  seats: 10
+  # Desktops kept running ahead of claims, within the seats.
+  warm: 1
+  # Personal: the desktop and its home stay with the person until they
+  # delete their claim. Shared: any free desktop, deleted with its home
+  # when the person leaves or sits idle.
+  assignment: Personal
+  subjects:
+  - kind: Group
+    name: designers
+  - kind: User
+    name: alice
+  # Over the class's. On a Personal pool it stops the desktop on its claim.
+  idleTimeout: 30m
+  # Personal only: no session for this long deletes the claim, the
+  # desktop and its home.
+  releaseAfter: 720h
