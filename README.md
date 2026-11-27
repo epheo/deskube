@@ -254,48 +254,6 @@ available and reports it in the `SeccompFiltered` condition:
 The built in profile is podman's default on Fedora, resolved for a
 container without capabilities by `hack/seccomp/flatten.py`.
 
-## Console plugin
-
-`console/` is an OpenShift console dynamic plugin. It adds two pages
-under Virtualization.
-
-**Virtual Desktops** lists the desktops of a namespace, or of all.
-Owners see their namespace; admins see all.
-Each desktop shows its status, class, session, Moonlight address,
-owner and last activity, and when they apply:
-
-- its class does not exist;
-- an update waits for the session to end, what waits on hover;
-- a pairing waits or failed, why on hover;
-- it runs sandboxes without a seccomp filter.
-
-Owners start, stop, and pair Moonlight by writing the PIN on the
-desktop. Open Sunshine web UI shows only while `status.webUI` has a
-URL, and opens it.
-Admins also create and delete desktops.
-A new desktop picks a class or gives an image by hand.
-With a class, image, size and idle stop are optional overrides.
-
-**Desktop classes**, for whoever may list classes, shows each class's
-image, size and placement in short. Create class opens the console's
-YAML editor on the sample class; a class's own page edits it.
-
-Create desktop, Delete and Create class show only to whoever may use
-them.
-
-    make console-deploy
-
-For every commit on main, CI publishes
-`ghcr.io/epheo/deskube-console-plugin:sha-<first 7 characters of the commit>`.
-`make console-deploy` takes the one of the checked out commit.
-The plugin, like the manager, does not pull its image again when it
-restarts.
-To build your own, `make console-build console-push CONSOLE_IMG=<image>`,
-then pass the same `CONSOLE_IMG` to `make console-deploy`.
-
-The deploy target registers the ConsolePlugin and enables it in the
-console operator. The console pods restart once, then the item appears.
-
 ## Status
 
 `status.phase` is Provisioning, Starting, Ready, Stopping, Stopped, or Failed.

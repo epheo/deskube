@@ -117,7 +117,7 @@ the status: a conflict there cannot lose an approval Sunshine accepted.
 A JSON patch then removes `spec.pairing` after testing the PIN, so a
 newer PIN written meanwhile stays.
 `status.pairing.pin` tells a new request from a final one whose removal
-failed, and tells the console which PIN an outcome answers.
+failed, and tells a client which PIN an outcome answers.
 
 ### What an owner may change
 
@@ -252,8 +252,8 @@ client address, and every Service keeps the web port. Dev only.
 status.webUI is the URL a browser opens: the address's host, base+1.
 It follows expose.webUI as resolved, not the open port: a port open
 only for a --probe-external manager is not one to send users to.
-The console offers the web UI from status.webUI alone: owners cannot
-read classes, so it could not resolve webUI for them.
+A client offers the web UI from status.webUI alone: owners cannot
+read classes, so they could not resolve webUI themselves.
 
 Changing env restarts the desktop, so changing webUI does too.
 The operator never changes env for an address that arrives later, like

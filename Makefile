@@ -193,28 +193,3 @@ mv $(1) $(1)-$(3) ;\
 } ;\
 ln -sf $(1)-$(3) $(1)
 endef
-
-##@ Console plugin
-
-# CI's image of the checked out commit. The plugin never pulls again, so not :main.
-CONSOLE_IMG ?= ghcr.io/epheo/deskube-console-plugin:sha-$(shell git rev-parse HEAD | cut -c1-7)
-
-.PHONY: console-build
-console-build: ## Build the console plugin image.
-	$(CONTAINER_TOOL) build -t $(CONSOLE_IMG) -f console/Containerfile console
-
-.PHONY: console-push
-console-push: ## Push the console plugin image.
-	$(CONTAINER_TOOL) push $(CONSOLE_IMG)
-
-.PHONY: console-deploy
-console-deploy: kustomize ## Deploy the plugin and enable it in the console operator.
-	cd console/deploy && $(KUSTOMIZE) edit set image deskube-console-plugin=${CONSOLE_IMG}
-	$(KUSTOMIZE) build console/deploy | $(KUBECTL) apply -f -
-	$(KUBECTL) get consoles.operator.openshift.io cluster -o jsonpath='{.spec.plugins}' | grep -q deskube-console-plugin || \
-	  $(KUBECTL) patch consoles.operator.openshift.io cluster --type=json \
-	    -p '[{"op":"add","path":"/spec/plugins/-","value":"deskube-console-plugin"}]'
-
-.PHONY: console-undeploy
-console-undeploy: kustomize ## Remove the plugin.
-	$(KUSTOMIZE) build console/deploy | $(KUBECTL) delete --ignore-not-found=true -f -
