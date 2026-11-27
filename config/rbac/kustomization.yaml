@@ -26,4 +26,8 @@ resources:
 - vdiinstance_viewer_role.yaml
 - vdiclass_editor_role.yaml
 - vdiclass_viewer_role.yaml
+- vdipool_editor_role.yaml
+- vdipool_viewer_role.yaml
+- vdiclaim_editor_role.yaml
+- vdiclaim_viewer_role.yaml
 

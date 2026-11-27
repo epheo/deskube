@@ -24,4 +24,20 @@ resources:
   kind: VdiClass
   path: github.com/epheo/deskube/api/v1alpha1
   version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: desku.be
+  group: vdi
+  kind: VdiPool
+  path: github.com/epheo/deskube/api/v1alpha1
+  version: v1alpha1
+- api:
+    crdVersion: v1
+    namespaced: true
+  domain: desku.be
+  group: vdi
+  kind: VdiClaim
+  path: github.com/epheo/deskube/api/v1alpha1
+  version: v1alpha1
 version: "3"

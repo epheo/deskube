@@ -1,0 +1,23 @@
+# permissions to view vdipools.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: deskube
+    app.kubernetes.io/managed-by: kustomize
+  name: vdipool-viewer-role
+rules:
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdipools
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdipools/status
+  verbs:
+  - get

@@ -1,0 +1,132 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: vdiclaims.vdi.desku.be
+spec:
+  group: vdi.desku.be
+  names:
+    kind: VdiClaim
+    listKind: VdiClaimList
+    plural: vdiclaims
+    singular: vdiclaim
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.poolName
+      name: Pool
+      type: string
+    - jsonPath: .spec.user
+      name: User
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.desktopName
+      name: Desktop
+      type: string
+    - jsonPath: .status.position
+      name: Position
+      type: integer
+    - jsonPath: .spec.running
+      name: Running
+      type: boolean
+    - jsonPath: .status.message
+      name: Message
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          VdiClaim is a person's request for a desktop of a pool. It lives in
+          the cluster only, never in git. Deleting it gives the desktop back:
+          the desktop and its home are deleted.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: VdiClaimSpec asks a pool for one desktop for one person.
+            properties:
+              poolName:
+                description: PoolName names the VdiPool, in the claim's namespace.
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: poolName is immutable
+                  rule: self == oldSelf
+              running:
+                default: true
+                description: |-
+                  Running is the person's start and stop. The idle stop of a
+                  Personal pool writes false here, never on the desktop.
+                type: boolean
+              user:
+                description: |-
+                  User is the Kubernetes username the desktop is for. One person
+                  holds one desktop per pool: their oldest claim wins.
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: user is immutable
+                  rule: self == oldSelf
+            required:
+            - poolName
+            - user
+            type: object
+          status:
+            description: VdiClaimStatus reports the desktop the claim got, or why
+              it has none.
+            properties:
+              desktopName:
+                description: |-
+                  DesktopName is the VdiInstance the claim holds. Its status has the
+                  address to dial.
+                type: string
+              message:
+                type: string
+              observedGeneration:
+                description: ObservedGeneration stays empty until the claim's pool
+                  has seen it.
+                format: int64
+                type: integer
+              phase:
+                description: VdiClaimPhase says where a claim stands with its pool.
+                type: string
+              position:
+                description: |-
+                  Position is the claim's place in the pool's queue, from 1, while it
+                  waits for a seat.
+                format: int32
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+        x-kubernetes-validations:
+        - message: 'a claim''s name labels its desktop: 63 characters at most'
+          rule: self.metadata.name.size() <= 63
+    served: true
+    storage: true
+    subresources:
+      status: {}
