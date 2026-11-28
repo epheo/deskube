@@ -149,9 +149,27 @@ func TestSeatClaims(t *testing.T) {
 	// keeps its desktop, the other's goes and frees its seat.
 	s = seatClaims(pool, true, sorted(claim("a", "ann", time.Hour), claim("b", "ann", time.Minute), claim("c", "cal", time.Second)),
 		[]vdiv1alpha1.VdiInstance{desktop("p-ann", "a", vdiv1alpha1.PhaseReady), desktop("p-ann-2", "b", vdiv1alpha1.PhaseReady)})
-	expect("two holders", phases(s), map[string]string{"a": "Bound p-ann", "b": "Refused", "c": "Bound"})
+	expect("two holders", phases(s), map[string]string{"a": "Bound p-ann", "b": "Refused", "c": "Waiting 1"})
 	if len(s.remove) != 1 || s.remove[0].Name != "p-ann-2" {
 		t.Errorf("two holders: removes %d desktops, want p-ann-2 alone", len(s.remove))
+	}
+
+	// A desktop to delete keeps its seat this pass: made at once, the
+	// next person's pod would run beside the old one.
+	s = seatClaims(pool, true, sorted(claim("a", "ann", time.Hour), claim("b", "bea", time.Minute)),
+		[]vdiv1alpha1.VdiInstance{desktop("p-ann", "a", vdiv1alpha1.PhaseReady), desktop("p-old", "gone", vdiv1alpha1.PhaseReady)})
+	expect("given back", phases(s), map[string]string{"a": "Bound p-ann", "b": "Waiting 1"})
+	if len(s.remove) != 1 || s.leaving != 1 || !s.changes {
+		t.Errorf("given back: removes %d, leaving %d, changes %v; want one desktop removed and counted", len(s.remove), s.leaving, s.changes)
+	}
+	// Being deleted, it still does.
+	going := desktop("p-old", "gone", vdiv1alpha1.PhaseReady)
+	going.DeletionTimestamp = ptr.To(metav1.NewTime(start))
+	s = seatClaims(pool, true, sorted(claim("a", "ann", time.Hour), claim("b", "bea", time.Minute)),
+		[]vdiv1alpha1.VdiInstance{desktop("p-ann", "a", vdiv1alpha1.PhaseReady), going})
+	expect("going", phases(s), map[string]string{"a": "Bound p-ann", "b": "Waiting 1"})
+	if len(s.remove) != 0 || s.leaving != 1 || s.changes {
+		t.Errorf("going: removes %d, leaving %d, changes %v; want nothing to do but wait", len(s.remove), s.leaving, s.changes)
 	}
 
 	// A ready warm desktop goes before an older one still starting.
@@ -254,10 +272,25 @@ var _ = Describe("Desktop pools", Ordered, func() {
 	gone := func(obj client.Object, name string) bool {
 		return apierrors.IsNotFound(k8sClient.Get(ctx, key(name), obj))
 	}
+	// envtest runs no garbage collector: the test plays it, and takes its
+	// finalizer off the desktops the pool deleted in the foreground.
+	collect := func(pool string) {
+		GinkgoHelper()
+		list := &vdiv1alpha1.VdiInstanceList{}
+		Expect(k8sClient.List(ctx, list, client.InNamespace(ns), client.MatchingLabels{labelPool: pool})).To(Succeed())
+		for i := range list.Items {
+			if d := &list.Items[i]; !d.DeletionTimestamp.IsZero() {
+				d.Finalizers = nil
+				Expect(k8sClient.Update(ctx, d)).To(Succeed())
+			}
+		}
+		pass(pool)
+	}
 	leave := func(name, pool string) {
 		GinkgoHelper()
 		Expect(k8sClient.Delete(ctx, getClaim(name))).To(Succeed())
 		pass(pool)
+		collect(pool)
 	}
 	setRunning := func(name, pool string, running bool) {
 		GinkgoHelper()
@@ -302,7 +335,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		GinkgoHelper()
 		var names []string
 		for _, d := range desktops(pool) {
-			if d.Labels[labelClaim] == "" {
+			if d.Labels[labelClaim] == "" && d.DeletionTimestamp.IsZero() {
 				names = append(names, d.Name)
 			}
 		}
@@ -567,7 +600,21 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(desktops("queue")).To(HaveLen(1))
 		Expect(counts("queue")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Waiting: 2}))
 
-		leave("q1", "queue")
+		// A desktop given back keeps its seat until it is gone: made at
+		// once, the next person's pod would run beside the old one for its
+		// grace period, one more than the seats.
+		Expect(k8sClient.Delete(ctx, getClaim("q1"))).To(Succeed())
+		pass("queue")
+		leaving := desktop("queue-bob")
+		Expect(leaving.DeletionTimestamp).NotTo(BeNil())
+		Expect(leaving.Finalizers).To(ConsistOf(metav1.FinalizerDeleteDependents))
+		Expect(status("q2")).To(Equal(waiting(1)))
+		Expect(desktops("queue")).To(HaveLen(1))
+		Expect(counts("queue")).To(Equal(vdiv1alpha1.VdiPoolStatus{Waiting: 2}))
+		pass("queue")
+		Expect(status("q2")).To(Equal(waiting(1)))
+
+		collect("queue")
 		Expect(gone(&vdiv1alpha1.VdiInstance{}, "queue-bob")).To(BeTrue())
 		Expect(status("q2")).To(Equal(bound("queue-carol")))
 		Expect(status("q3")).To(Equal(waiting(1)))
@@ -661,17 +708,19 @@ var _ = Describe("Desktop pools", Ordered, func() {
 			Expect(metav1.IsControlledBy(items[0].(client.Object), old)).To(BeTrue(), "%T", list)
 		}
 
-		leave("alice", "desk")
+		// Deleted in the foreground, the desktop keeps its name and its
+		// seat until its pod and its home are gone.
+		Expect(k8sClient.Delete(ctx, getClaim("alice"))).To(Succeed())
+		pass("desk")
+		leaving := desktop("desk-alice")
+		Expect(leaving.UID).To(Equal(old.UID))
+		Expect(leaving.DeletionTimestamp).NotTo(BeNil())
+		Expect(leaving.Finalizers).To(ConsistOf(metav1.FinalizerDeleteDependents))
+		Expect(counts("desk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Free: 1}))
+
+		collect("desk")
 		Expect(gone(&vdiv1alpha1.VdiInstance{}, "desk-alice")).To(BeTrue())
 		Expect(counts("desk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Free: 2}))
-
-		// The person is back before the old home is collected: the new
-		// desktop of that name does not take it.
-		claim("alice", "desk", "alice")
-		Expect(desktop("desk-alice").UID).NotTo(Equal(old.UID))
-		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("desk-alice")})
-		Expect(err).To(MatchError(ContainSubstring("home desk-alice-home still belongs to a deleted desktop")))
-		leave("alice", "desk")
 	})
 
 	It("gives an idle Shared desktop back, home and all", func() {
@@ -691,6 +740,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(*desktop(name).Spec.Running).To(BeTrue())
 
 		pass("kiosk")
+		collect("kiosk")
 		Expect(gone(&vdiv1alpha1.VdiInstance{}, name)).To(BeTrue())
 		Expect(counts("kiosk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Free: 1}))
 	})
@@ -748,6 +798,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(warmOnes("lab")).To(HaveLen(1))
 		// Warm lowered: the spare goes.
 		changePool("lab", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Warm = 0 })
+		collect("lab")
 		Expect(warmOnes("lab")).To(BeEmpty())
 		Expect(counts("lab")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Ready: 1, Free: 1}))
 	})
@@ -783,6 +834,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		pass("lease")
 		Expect(gone(&vdiv1alpha1.VdiClaim{}, "hana")).To(BeTrue())
 		pass("lease")
+		collect("lease")
 		Expect(gone(&vdiv1alpha1.VdiInstance{}, "lease-hana")).To(BeTrue())
 		Expect(counts("lease")).To(Equal(vdiv1alpha1.VdiPoolStatus{Free: 1}))
 	})
@@ -810,6 +862,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(probes).To(Equal(before))
 		Expect(gone(&vdiv1alpha1.VdiClaim{}, "hana")).To(BeTrue())
 		pass("lease")
+		collect("lease")
 		Expect(gone(&vdiv1alpha1.VdiInstance{}, "lease-hana")).To(BeTrue())
 	})
 

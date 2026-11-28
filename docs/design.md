@@ -227,7 +227,7 @@ makes the desktop for it.
       releaseAfter: 720h                      Personal only; unset never
 
     VdiPool status:
-      held, warm, free                        add up to seats, unless seats were lowered
+      held, warm, free                        add up to seats, less the desktops being deleted
       inSession, ready, stopped, waiting
       conditions:   Ready, False with ClassNotFound
 
@@ -326,10 +326,24 @@ releaseAfter deletes a Personal claim.
   does. A session, or no answer, keeps the claim.
 - A running desktop that never got Ready has no clock.
 
-Giving back is deletion: the pool deletes the desktop, garbage
-collection deletes what it owns, the home included.
-A person who comes back at once gets a desktop of the same name
-before the old home is collected.
+Giving back is deletion, in the foreground.
+The desktop stays, being deleted, until garbage collection has
+removed what it owns, its pod and its home included. Until then it
+keeps its seat and its name.
+In the background the desktop would be gone at once, and the next
+person's pod would start beside the old one for its grace period: one
+pod more than the seats, and one left Pending where a GPU is the
+limit.
+A desktop the pass is about to delete counts the same way: nothing is
+made in its place in that pass.
+A person who claims again while their old desktop goes gets a
+generated name: theirs is still taken.
+Cost: the garbage collector must take its finalizer off the desktop.
+The owner policy lets it; a cluster whose collector is stuck keeps the
+seat taken.
+
+A desktop deleted by hand goes in the background, and may be made
+again under its name before its home is collected.
 Mounted by the new desktop, the old home would vanish under it when
 collection reaches it.
 ensureHome refuses a home another desktop controls and reports

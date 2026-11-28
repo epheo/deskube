@@ -135,10 +135,16 @@ type seating struct {
 	// count and those whose claim is gone.
 	warm, remove []*vdiv1alpha1.VdiInstance
 	makeWarm     int
-	// leaving desktops are being deleted: their seat is not free yet.
+	// leaving desktops are being deleted, or about to be: their seat is
+	// not free until their pod and their home are gone.
 	leaving int
 	// changes says the pass binds, makes or deletes a desktop.
 	changes bool
+}
+
+func (s *seating) discard(d *vdiv1alpha1.VdiInstance) {
+	s.remove = append(s.remove, d)
+	s.leaving++
 }
 
 func (s *seating) count(phase vdiv1alpha1.VdiClaimPhase) int {
@@ -190,7 +196,7 @@ func seatClaims(
 		case uid == "":
 			s.warm = append(s.warm, d)
 		case !live[uid] || held[uid] != nil:
-			s.remove = append(s.remove, d)
+			s.discard(d)
 		default:
 			held[uid] = d
 		}
@@ -212,7 +218,7 @@ func seatClaims(
 		// Left by a race, a second desktop of one person would keep its
 		// seat for good: nothing else deletes it.
 		if d := held[c.UID]; d != nil && winner[c.Spec.User] != c {
-			s.remove = append(s.remove, d)
+			s.discard(d)
 			delete(held, c.UID)
 		}
 	}
@@ -244,7 +250,9 @@ func seatClaims(
 
 	keep := max(0, min(int(pool.Spec.Warm), seats-people-s.leaving))
 	if len(s.warm) > keep {
-		s.remove = append(s.remove, s.warm[keep:]...)
+		for _, d := range s.warm[keep:] {
+			s.discard(d)
+		}
 		s.warm = s.warm[:keep]
 	} else if classFound {
 		s.makeWarm = keep - len(s.warm)
@@ -289,7 +297,11 @@ func claimsOf(ctx context.Context, reader client.Reader, pool client.ObjectKey) 
 func (r *VdiInstanceReconciler) applySeating(ctx context.Context, pool *vdiv1alpha1.VdiPool, s *seating) error {
 	for _, d := range s.remove {
 		logf.FromContext(ctx).Info("deleting a desktop no claim holds", "desktop", d.Name, "claim", d.Labels[labelClaim])
-		err := r.Delete(ctx, d, client.Preconditions{UID: &d.UID})
+		// In the foreground: the desktop stays, and its seat with it, until
+		// its pod and its home are gone. In the background it would be gone
+		// at once, and the next person's pod would start beside the old one.
+		err := r.Delete(ctx, d, client.Preconditions{UID: &d.UID},
+			client.PropagationPolicy(metav1.DeletePropagationForeground))
 		if client.IgnoreNotFound(err) != nil {
 			return err
 		}
