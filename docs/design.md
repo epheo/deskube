@@ -717,6 +717,11 @@ The manager, on each pass of the desktop:
   the desktop already: creationTimestamp counts in seconds.
 
 Every other claim is Refused, and says why.
+The claim that holds a desktop whose spec.running is false says it is
+powered off there, and that an admin turns it on. Before claims, the
+idle stop and owners wrote that false; the operator does not undo it,
+since a power off git declares reads the same. README has the
+upgrade's one listing and patch.
 A claim whose desktop does not exist waits, "VdiInstance <name> does
 not exist": it may be yet to come.
 The status is the manager's alone to write, as for a pool's claims.

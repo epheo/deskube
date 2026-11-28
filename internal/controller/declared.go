@@ -96,6 +96,11 @@ func (r *VdiInstanceReconciler) desktopClaim(
 		switch {
 		case c == held:
 			want.Phase, want.DesktopName = vdiv1alpha1.ClaimBound, vdi.Name
+			if !ptr.Deref(vdi.Spec.Running, true) {
+				// Before claims the idle stop and owners wrote false there. Only
+				// an admin tells it from a power off git declares.
+				want.Message = "VdiInstance " + vdi.Name + " is powered off by its spec.running: an admin turns it on"
+			}
 		case pool != "":
 			want.Message = "VdiInstance " + vdi.Name + " is a desktop of pool " + pool + ": claim one there"
 		case c.Spec.User != owner:
