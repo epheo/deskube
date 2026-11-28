@@ -83,7 +83,8 @@ func userClient(name string, groups ...string) client.Client {
 	config := u.Config()
 	// client-go's default of 5 requests a second makes a pass take seconds.
 	config.QPS, config.Burst = cfg.QPS, cfg.Burst
-	c, err := client.New(config, client.Options{Scheme: scheme.Scheme})
+	// With watch: a spec asks whether RBAC lets the user watch.
+	c, err := client.NewWithWatch(config, client.Options{Scheme: scheme.Scheme})
 	Expect(err).NotTo(HaveOccurred())
 	return c
 }
@@ -387,6 +388,27 @@ var _ = Describe("Owner policy", Ordered, func() {
 		err = owner.Get(ctx, types.NamespacedName{Name: "bob-desk-sunshine-admin", Namespace: ns}, &corev1.Secret{})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue())
 		Expect(*stored("bob-desk").Spec.Running).To(BeTrue())
+	})
+
+	It("lets an owner read their own desktop by name, and list or watch none", func() {
+		forbidden := WithTransform(apierrors.IsForbidden, BeTrue())
+		Expect(owner.Get(ctx, types.NamespacedName{Name: "alice-desk", Namespace: ns}, &vdiv1alpha1.VdiInstance{})).To(Succeed())
+		Expect(owner.List(ctx, &vdiv1alpha1.VdiInstanceList{}, client.InNamespace(ns))).To(forbidden)
+		_, err := owner.(client.WithWatch).Watch(ctx, &vdiv1alpha1.VdiInstanceList{}, client.InNamespace(ns))
+		Expect(err).To(forbidden)
+		// Not even their own: a watch by name asks for watch on it.
+		_, err = owner.(client.WithWatch).Watch(ctx, &vdiv1alpha1.VdiInstanceList{}, client.InNamespace(ns),
+			client.MatchingFields{"metadata.name": "alice-desk"})
+		Expect(err).To(forbidden)
+
+		// bob's Moonlight waits for this PIN: alice cannot read it, and
+		// pair a client of her own first.
+		Expect(patch(admin, "bob-desk", spec(map[string]any{"pairing": map[string]any{"pin": "1357"}}))).To(Succeed())
+		Expect(owner.Get(ctx, types.NamespacedName{Name: "bob-desk", Namespace: ns}, &vdiv1alpha1.VdiInstance{})).To(forbidden)
+		// Nor a pool's desktop, made for another of its users.
+		bob := userClient("bob")
+		Expect(bob.Get(ctx, types.NamespacedName{Name: "alice-pooled", Namespace: ns}, &vdiv1alpha1.VdiInstance{})).To(forbidden)
+		Expect(stored("bob-desk").Spec.Pairing.PIN).To(Equal("1357"))
 	})
 
 	It("leaves admins free to change anything", func() {

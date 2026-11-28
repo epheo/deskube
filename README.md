@@ -81,9 +81,11 @@ Base port 31989 gives: 31984 https, 31989 http, 31990 web UI,
 
 4. Wait for `Ready` and read the address:
 
-       $ oc get vdiinstance
+       $ oc get vdiinstance alice-desk
        NAME         PHASE   ADDRESS              SESSION   OWNER
        alice-desk   Ready   203.0.113.10:30016    free      alice
+
+   By name: the owner may list no desktop.
 
 5. In Moonlight, add the host `203.0.113.10:30016`. It shows a PIN.
    As the owner, write it on the desktop:
@@ -433,9 +435,13 @@ waits.
 ## Owners
 
 `spec.owner` names a Kubernetes user.
-The operator gives that user a Role in the namespace: read every
-desktop there, update and patch their own, and read its admin Secret
-while `spec.expose.webUI` is on.
+The operator gives that user a Role in the namespace: get, update and
+patch on their own desktop, by name, and get on its admin Secret while
+`spec.expose.webUI` is on.
+No list and no watch: both ignore the name, and would show the owner
+every desktop of the namespace.
+They read their desktop by name, and find their desktops through
+their claims, which they may list.
 
 RBAC cannot tell one field from another.
 A ValidatingAdmissionPolicy from `config/policy`, installed by
@@ -453,10 +459,11 @@ Whoever may delete a desktop may change its finalizers and owner
 references: the garbage collector does, and can create none.
 The policy needs Kubernetes 1.30 or later, OpenShift 4.17 or later.
 
-Owners in one namespace can list each other's desktops.
-One can read another's pending `spec.pairing.pin` and pair a client of
-their own with it before the owner's Moonlight does.
-Give owners who do not trust each other a namespace each.
+An owner reads no other desktop, and no pending `spec.pairing.pin`
+but their own.
+Whoever may read every desktop of the namespace, an admin or a holder
+of `deskube-vdiinstance-viewer-role`, reads every pending PIN, and can
+pair a client of their own with it before the owner's Moonlight does.
 
 ## Limits per desktop
 
@@ -562,7 +569,7 @@ cluster: the deskube-images README.
   ones included: no class is limited to some namespaces yet.
 - A pending `spec.pairing.pin` is read by whoever may read the
   desktop, for up to ten minutes, and pairs the first client that
-  presents it.
+  presents it: its owner, admins, and the desktop viewer role.
 - No desktop has had a GPU on a cluster yet; there they rendered and
   encoded on the CPU. With podman the GPU path works.
   A GPU is asked for in `spec.resources.limits`, such as

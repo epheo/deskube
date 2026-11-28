@@ -74,9 +74,10 @@ The controller owns, per instance:
   because the home and the ports belong to one pod at a time,
 - a Service with six ports, the web UI port only with `expose.webUI`,
 - a NetworkPolicy on the pod, ingress only: see Network below,
-- a Role and RoleBinding for the owner: read the namespace's desktops,
-  update and patch this one, and get the admin Secret while
-  `expose.webUI` is on.
+- a Role and RoleBinding for the owner: get, update and patch this
+  one, by name, and get the admin Secret while `expose.webUI` is on;
+- for a desktop no pool controls, a RoleBinding of the owner to the
+  claim user role.
 
 The pod gets no service account token, drops every capability, and
 runs under the default seccomp profile. Its readiness probe is
@@ -100,11 +101,17 @@ own desktop.
 RBAC by resourceName already keeps it there; the VdiPairing it replaces
 let any owner pair with any desktop in a shared namespace.
 
-Reading is another matter: list ignores resourceNames, so owners in one
-namespace see each other's desktops, a pending PIN included.
-One can pair a client of their own with it before the owner's does.
-RBAC cannot hide one field, and DeskuBe does not try.
-Give owners who do not trust each other a namespace each.
+Reading too. list and watch ignore resourceNames: an owner Role that
+granted them showed every owner every desktop of the namespace, a
+pending PIN included, and with pools every pool user could pair first
+on another's desktop.
+The owner Role grants get on the one desktop, by name, and neither.
+An owner finds their desktops through their claims, which they may
+list, and reads each by name. `kubectl get -w` and `kubectl wait`
+watch, so they are an admin's.
+RBAC cannot hide one field: whoever may read every desktop, admins and
+the desktop viewer role, still reads every pending PIN. That role is
+not aggregated into view for it.
 
 While the desktop is Ready, the controller lists pending requests with
 `GET /api/pin` on the pod IP and submits the PIN to each with

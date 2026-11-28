@@ -231,12 +231,11 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 
 		role := &rbacv1.Role{}
 		get("alice-owner", role)
-		// No web UI published, so no admin password for the owner either.
-		Expect(role.Rules).To(HaveLen(2))
-		Expect(role.Rules[0].ResourceNames).To(BeEmpty())
-		Expect(role.Rules[0].Verbs).To(ConsistOf("get", "list", "watch"))
-		Expect(role.Rules[1].ResourceNames).To(ConsistOf("alice"))
-		Expect(role.Rules[1].Verbs).To(ConsistOf("update", "patch"))
+		// Their own desktop by name, and nothing to list. No web UI
+		// published, so no admin password for the owner either.
+		Expect(role.Rules).To(HaveLen(1))
+		Expect(role.Rules[0].ResourceNames).To(ConsistOf("alice"))
+		Expect(role.Rules[0].Verbs).To(ConsistOf("get", "update", "patch"))
 		binding := &rbacv1.RoleBinding{}
 		get("alice-owner", binding)
 		Expect(binding.Subjects[0].Name).To(Equal("alice"))
