@@ -327,9 +327,19 @@ applies to create and update of desktops, by anyone:
   named: the manager;
 - the spec of a desktop a pool's label or reference names changes
   only by them too, but `spec.pairing`, its owner's.
-- the garbage collector, which may delete desktops and create none,
-  drops the reference of a pool deleted with orphan propagation. It
-  adds none, and an editor drops none.
+- the garbage collector drops the reference of a pool deleted with
+  orphan propagation. It adds none, and nobody else drops one.
+  It is named, `system:serviceaccount:kube-system:generic-garbage-collector`:
+  a role of its verbs, delete and no create, is no proof. Dropped by
+  such a role on a live pool, a held desktop was no longer the pool's
+  to serve: the pool made its person a second desktop, while the
+  first kept their home and owner Role.
+  The bootstrap policy binds the collector's role to that service
+  account, and kube-controller-manager runs it so with
+  `--use-service-account-credentials`, which kubeadm and OpenShift's
+  kube-controller-manager operator both set.
+  The deletion policy refuses a pool's deletion while it holds a
+  desktop, so the collector orphans warm desktops alone.
 
 `seat` is a verb on pools only this policy reads, and only the
 manager's role grants. It changes nothing else, so the manager holding
@@ -810,8 +820,10 @@ so neither is forged.
 Losing both grants the claim verbs, so the policy asks for them then
 too, with the owner unchanged.
 The label alone counts: a desktop orphaned with its pool keeps it.
-Its owner gets no claim verb from it, and the garbage collector that
-orphans it is asked none. Read by the reference alone, its orphaning
+It stays the pool's for the policies alone: its owner gets no claim
+verb from it, and the garbage collector that orphans it is asked
+none. The pool serves only the desktops it controls, so an orphan is
+no longer counted, seated or released by it. Read by the reference alone, its orphaning
 was refused, and the pool stayed deleting until that desktop went.
 The two must read the same desktops as a pool's: pooledBy in the
 controller reads them so, and a unit test holds it.
