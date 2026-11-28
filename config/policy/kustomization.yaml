@@ -13,3 +13,5 @@ resources:
 - vdipool_subjects_binding.yaml
 - vdipool_deletion.yaml
 - vdipool_deletion_binding.yaml
+- vdipairing_requester.yaml
+- vdipairing_requester_binding.yaml
