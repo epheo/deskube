@@ -52,7 +52,6 @@ One desktop for one owner.
       stream:      {encoder: software | vaapi | nvenc, keyboardLayout}
       nestedSandboxes: false                    let Steam, Flatpak, podman sandbox themselves
       placement:   {nodeSelector, tolerations, affinity, priorityClassName, runtimeClassName}
-      pairing:     {pin: "4693", clientName}     the PIN Moonlight shows; removed once handled
 
     status:
       phase:        Provisioning | Starting | Ready | Stopping | Stopped | Failed
@@ -63,7 +62,7 @@ One desktop for one owner.
       sessionState: free | busy                  from /serverinfo
       lastActive:   time                         busy seen, or became Ready
       idleStopped:  time                         the idle stop of a desktop no claim holds
-      pairing:      {pin, phase: Pending | Paired | Failed, message, requestedAt, pairedAt}
+      pairing:      {request, clientName, phase: Pending | Paired | Failed, message, requestedAt, pairedAt}
       restart:      2026-11-28T10:00:00Z         the last vdi.desku.be/restart rolled out
       conditions:   PodReady, StreamingReady, NetworkReady, Ready, SeccompFiltered, UpdatePending
 
@@ -76,13 +75,22 @@ The controller owns, per instance:
 - a Service with six ports, the web UI port only with `expose.webUI`,
 - a NetworkPolicy on the pod, ingress only: see Network below,
 - a Role and RoleBinding for the owner: get, update and patch this
-  one, by name, and get the admin Secret while `expose.webUI` is on.
+  one, by name, get the admin Secret while `expose.webUI` is on, and
+  create on VdiPairings.
   A pass first deletes the bindings that name a former owner: a
   missing class, or a child that fails, ends it before the rest, and
-  the former owner would read the new one's pending PIN. It reads the
-  cache alone;
+  the former owner would read and restart the new one's desktop. It
+  reads the cache alone. It drops `status.pairing` with them, which
+  names the former owner's client and its address;
 - for a desktop no pool controls, a RoleBinding of the owner to the
   claim user role.
+
+list and watch ignore resourceNames: an owner Role that granted them
+showed every owner every desktop of the namespace.
+The owner Role grants get on the one desktop, by name, and neither.
+An owner finds their desktops through their claims, which they may
+list, and reads each by name. `kubectl get -w` and `kubectl wait`
+watch, so they are an admin's.
 
 The pod gets no service account token, drops every capability, and
 runs under the default seccomp profile. Its readiness probe is
@@ -101,40 +109,76 @@ its pairing fails and its web UI takes the first password anyone sets.
 
 ### Pairing
 
-The PIN is a person's use written on a desktop git may declare. A
-sync keeps it, or not, by how it applies: README lists the modes, and
-`internal/controller/gitops_test.go` holds them.
+    VdiPairing spec, immutable:
+      desktopName: alice-desk                 a VdiInstance in the namespace
+      user:        alice                      the requester, the desktop's owner
+      pin:         "4693"                     the PIN Moonlight shows
+      clientName:  laptop                     moonlight when empty
 
-The owner writes the PIN Moonlight shows into `spec.pairing` of their
-own desktop.
-RBAC by resourceName already keeps it there; the VdiPairing it replaces
-let any owner pair with any desktop in a shared namespace.
+    VdiPairing status:
+      phase:       Pending | Paired | Failed
+      message:     why
 
-Reading too. list and watch ignore resourceNames: an owner Role that
-granted them showed every owner every desktop of the namespace, a
-pending PIN included, and with pools every pool user could pair first
-on another's desktop.
-The owner Role grants get on the one desktop, by name, and neither.
-An owner finds their desktops through their claims, which they may
-list, and reads each by name. `kubectl get -w` and `kubectl wait`
-watch, so they are an admin's.
-RBAC cannot hide one field: whoever may read every desktop, admins and
-the desktop viewer role, still reads every pending PIN. That role is
-not aggregated into view for it.
+The PIN lives on a request of its own, never on the desktop.
+On the desktop, in spec.pairing until 2026-11-28, it was read by
+whoever may read the desktop. Argo CD's UI shows each child's live
+spec and status to whoever may view the Application, and masks only
+Secret data. RBAC cannot hide one field.
 
-While the desktop is Ready, the controller lists pending requests with
-`GET /api/pin` on the pod IP and submits the PIN to each with
-`POST /api/pin`.
-The first one Sunshine accepts is paired.
-Ten minutes after `status.pairing.requestedAt` the request fails, as
-Moonlight's own does.
+Who may create one:
 
-The outcome goes to `status.pairing` by merge patch, after the rest of
-the status: a conflict there cannot lose an approval Sunshine accepted.
-A JSON patch then removes `spec.pairing` after testing the PIN, so a
-newer PIN written meanwhile stays.
-`status.pairing.pin` tells a new request from a final one whose removal
-failed, and tells a client which PIN an outcome answers.
+- The owner Role grants create on vdipairings, and no other verb.
+  create takes no resourceNames, so it is namespace wide.
+- The requester policy, `config/policy/vdipairing_requester.yaml`,
+  holds `spec.user` to the requester's own username, on create.
+  Nobody is exempt, admins included: a client paired with another
+  person's desktop takes it over, and help desk access takes that
+  person's consent.
+- A policy cannot read the desktop. A pass serves a request only when
+  its `spec.user` is the desktop's `spec.owner`. Another fails and is
+  deleted; Sunshine is not asked, and its message names nobody.
+- The first VdiPairing, before 2026-11-08, had neither check: any
+  owner paired with any desktop of a shared namespace.
+
+Who may read one: admins, through roles aggregated nowhere. Owners
+read none, their own included. A pending one pairs whoever presents
+its PIN first.
+
+The manager holds get, list, watch and delete on requests, update on
+their status, and create. create only to grant it: RBAC lets the
+manager write into the owner Role only what it holds. A request the
+manager made would name the manager, which owns no desktop.
+`TestManagerPairingVerbs` holds that list.
+
+A request event wakes its desktop's pass, through a cached index on
+`spec.desktopName`. Only creation and deletion: the spec is immutable,
+and the status is the manager's.
+The pass, after the desktop's status is written:
+
+- serves the owner's newest open request. creationTimestamp counts in
+  seconds; of two made in one second, the one no pass served yet
+  came later;
+- fails and deletes the others: another person's, or an older one of
+  the owner's, superseded;
+- while the desktop is Ready, lists pending requests with
+  `GET /api/pin` on the pod IP and submits the PIN to each with
+  `POST /api/pin`. The first one Sunshine accepts is paired;
+- ten minutes after `status.pairing.requestedAt`, fails the request,
+  as Moonlight's own does;
+- writes the outcome to the desktop's `status.pairing` by merge patch:
+  a conflict there cannot lose an approval Sunshine accepted. Then
+  the request's final phase, then deletes it. A final request is
+  never served again, so its outcome reaches the desktop first;
+- a desktop that does not exist fails its requests.
+
+`status.pairing` names the request it is about, and when it was first
+seen. A name alone would not tell a request made again under the name
+of one already served: a final status from before a request's
+creation is another's.
+
+No grace before the delete: owners cannot read a request, an admin's
+watch sees its final phase, and the desktop keeps the outcome. Kept,
+a request keeps its PIN.
 
 ### What an owner may change
 
@@ -144,8 +188,8 @@ anything under the nested-container SCC.
 A ValidatingAdmissionPolicy in `config/policy` applies to updates of
 VdiInstances by whoever may not create one in the namespace, asked of
 CEL's `authorizer`.
-They may change `spec.pairing`; every other spec field and
-`metadata.finalizers` must stay as they were.
+Every spec field and `metadata.finalizers` must stay as they were:
+the owner pairs with a VdiPairing.
 `spec.running` too, on every desktop: a stop written there was put
 back, after the pod and its session were gone. By the pool a pass
 later on its own desktop, by Argo CD's self-heal on one in git.
@@ -186,7 +230,7 @@ No status: nothing about a class needs reporting yet.
 One function, `resolve`, works out a desktop's settings once per pass:
 each field the instance sets, else the class's, else the default.
 Every reader takes its result; reading `vdi.Spec` would miss the class.
-basePort, host, owner, running and pairing exist on the instance only.
+basePort, host, owner and running exist on the instance only.
 
 - expose, stream, home and placement merge field by field.
 - resources come whole: a limit from one side under a request from the
@@ -233,8 +277,9 @@ Cost: the manager gets, lists and watches every VdiClass. A class holds
 no secret, only the names of pull secrets.
 `config/rbac` has viewer and editor ClusterRoles. Owners get nothing.
 Only the pool and claim viewer roles are aggregated, into `view`. The
-desktop viewer is not: it would hand every viewer a pending pairing
-PIN. Aggregated into
+desktop viewer is not: it would show every viewer each desktop's
+paired client and its address. Nor the pairing viewer: it would hand
+every viewer each pending PIN. Aggregated into
 `admin`, the editor roles would let every namespace admin name any
 class, and have the manager bind a desktop to the nested-container
 SCC. `TestOnlyReadIsAggregated` holds that.
@@ -330,7 +375,7 @@ applies to create and update of desktops, by anyone:
   they take `seat` on every pool of the namespace, which only the
   manager holds, and it writes none such;
 - the spec of a desktop a pool's label or reference names changes
-  only by them too, but `spec.pairing`, its owner's.
+  only by them too.
 - the garbage collector drops the reference of a pool deleted with
   orphan propagation. It adds none, and nobody else drops one.
   It is named, `system:serviceaccount:kube-system:generic-garbage-collector`:
@@ -746,12 +791,10 @@ desktop again.
   wakes.
 - No other change to the spec clears it. Read from any change, one
   commit bumping the image of many desktops started every stopped one
-  at once, the mass start a stopped claim deleted no longer makes; and
-  the owner's spec.pairing woke one too.
+  at once, the mass start a stopped claim deleted no longer makes.
   Cost: an admin's power cycle from git takes two syncs, off then on.
   An off and an on that Argo CD writes back to back, before a pass
-  sees the off, start nothing. Nor does the manager's own removal of a
-  PIN that expired.
+  sees the off, start nothing.
 - Only the manager writes the status. A pass reads it before the
   Deployment, so the stop holds across passes and restarts.
 
@@ -822,6 +865,7 @@ the authorizer:
   by name;
 - get on its admin Secret, by name, whether the web UI is on or not:
   a class can turn it on later, and the Role follows at once;
+- create on vdipairings in the namespace;
 - on a desktop no pool controls, each verb of the claim user role on
   the namespace's claims. The verbs, as for pools: the role's name
   carries a prefix the policy cannot know.
@@ -849,7 +893,8 @@ was refused, and the pool stayed deleting until that desktop went.
 The two must read the same desktops as a pool's: pooledBy in the
 controller reads them so, and a unit test holds it.
 What else the manager holds that the policy asks, it holds anyway:
-create on rolebindings, get on Secrets, update and patch on desktops.
+create on rolebindings, get on Secrets, update and patch on desktops,
+and create on vdipairings, held to grant it.
 
 `assign` on pools was the other way out, and is not taken: the claim
 editor role holds it too, and it would let its holders skip every

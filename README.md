@@ -22,8 +22,9 @@ behalf.
     VdiPool + VdiClaim --> VdiInstance (one per claim, and the warm ones)
     VdiPool            --> Role + RoleBindings for its subjects, when it names any
     VdiClaim           --> start and stop of its owner's VdiInstance, by desktopName
+    VdiPairing         --> its owner's Moonlight client approved on the VdiInstance, then deleted
 
-The PIN in `spec.pairing` goes to Sunshine's admin API on the pod IP.
+The PIN in a VdiPairing goes to Sunshine's admin API on the pod IP.
 
 Sunshine runs in the pod on a base port the operator allocates.
 Every other port is derived from it, and RTSP tells Moonlight the UDP
@@ -88,14 +89,30 @@ Base port 31989 gives: 31984 https, 31989 http, 31990 web UI,
    By name: the owner may list no desktop.
 
 5. In Moonlight, add the host `203.0.113.10:30016`. It shows a PIN.
-   As the owner, write it on the desktop:
+   As the owner, hand it over in a VdiPairing, with `oc create`:
 
-       oc patch vdiinstance alice-desk --type=merge \
-         -p '{"spec":{"pairing":{"pin":"4693","clientName":"laptop"}}}'
+       oc create -f - <<EOF
+       apiVersion: vdi.desku.be/v1alpha1
+       kind: VdiPairing
+       metadata:
+         generateName: alice-desk-
+       spec:
+         desktopName: alice-desk
+         user: alice
+         pin: "4693"
+         clientName: laptop
+       EOF
 
-   The operator approves the waiting client, reports in
-   `status.pairing`, and removes `spec.pairing`.
+   It prints the request's name, `alice-desk-x7k2q` say.
+   Never `oc apply`: it reads the request first, and the owner may not.
+   The operator approves the waiting client, then deletes the request.
+   The outcome is on the desktop; read it again until `phase` is
+   Paired or Failed, with `request` naming yours:
+
+       oc get vdiinstance alice-desk -o jsonpath='{.status.pairing}{"\n"}'
+
    A PIN not used within ten minutes fails, as Moonlight's request does.
+   See Pairing.
 
 6. Moonlight lists `Desktop`. Connect.
 
@@ -131,7 +148,7 @@ that names it:
   it again. So does `spec.running` set to false, as a pass sees it,
   then true: from git, two syncs, off then on. No other change to the
   spec starts it, an image bump across every desktop included, nor its
-  owner's `spec.pairing`.
+  owner's pairing request.
 - `idleTimeout: 0s` never stops a desktop, even when its class sets a
   timeout.
 - Nothing writes the desktop's `spec.running`: Argo CD's self-heal has
@@ -300,10 +317,10 @@ Moonlight on it, see Owners.
   `vdi.desku.be/claim-uid` and their VdiPool owner reference. A policy
   from `config/policy` keeps those, on create and on update, and the
   spec of a pool's desktop, to whoever holds the verb `seat` on the
-  pool: the manager alone, and no role `config/rbac` ships. The owner
-  keeps `spec.pairing`. Neither a desktop editor nor an admin of
-  claims can hand a desktop to another claim, change its spec, or
-  plant one, of any image, as a pool's warm desktop.
+  pool: the manager alone, and no role `config/rbac` ships. Neither a
+  desktop editor nor an admin of claims can hand a desktop to another
+  claim, change its spec, or plant one, of any image, as a pool's warm
+  desktop.
 - `idleTimeout` goes to the desktops, over the class's. On a Personal
   pool the idle stop writes `running: false` on the claim: no field
   git declares is written.
@@ -412,8 +429,10 @@ claim editor role grants.
 `config/rbac` has viewer and editor ClusterRoles for pools and claims;
 the pool editor carries `use`, the claim editor `assign`.
 The viewer roles of pools and claims are aggregated into `view`, so
-into `edit` and `admin` too. Not the desktop viewer: a desktop carries
-a pending pairing PIN, and whoever reads it may pair first.
+into `edit` and `admin` too. Not the desktop viewer: a desktop's
+status names its owner's paired client and its address. Nor the
+pairing viewer: a pending request carries its PIN, and whoever reads
+it may pair first.
 No role that writes is: who runs desktops, and of which class, is a
 grant made per namespace.
 
@@ -486,8 +505,8 @@ made again under the name refuses it, 422: the uid is immutable.
 
 `spec.owner` names a Kubernetes user.
 The operator gives that user a Role in the namespace: get, update and
-patch on their own desktop, by name, and get on its admin Secret while
-`spec.expose.webUI` is on.
+patch on their own desktop, by name, get on its admin Secret while
+`spec.expose.webUI` is on, and create on VdiPairings, see Pairing.
 No list and no watch: both ignore the name, and would show the owner
 every desktop of the namespace.
 They read their desktop by name, and find their desktops through
@@ -495,13 +514,17 @@ their claims, which they may list.
 On a desktop no pool controls the operator also binds them to the
 claim verbs, to claim it.
 Given another owner, a desktop's first pass takes both bindings from
-the former one, even a pass a missing class ends.
+the former one, even a pass a missing class ends. It drops
+`status.pairing` too: it names the former owner's client and its
+address.
 
-An owner reads no other desktop, and no pending `spec.pairing.pin`
-but their own.
-Whoever may read every desktop of the namespace, an admin or a holder
-of `deskube-vdiinstance-viewer-role`, reads every pending PIN, and can
+An owner reads no other desktop, and no pending PIN, their own
+included.
+Whoever may read VdiPairings in the namespace, an admin or a holder
+of `deskube-vdipairing-viewer-role`, reads every pending PIN, and can
 pair a client of their own with it before the owner's Moonlight does.
+A desktop carries no PIN: whoever reads it, in Argo CD's UI too, reads
+none.
 
 ### Who may name an owner
 
@@ -514,6 +537,7 @@ namespace, and that they hold what the bindings grant.
 - get, update and patch on the desktop;
 - get on its admin Secret, `<desktop>-sunshine-admin`, web UI on or
   not: a class can turn it on later;
+- create on VdiPairings in the namespace;
 - on a desktop no pool controls, every verb of the claim user role on
   the namespace's claims.
 
@@ -525,47 +549,35 @@ admin who declares desktops with owners needs, in the namespace:
 - the desktop editor role, `deskube-vdiinstance-editor-role`;
 - get on Secrets, as the stock `edit` and `admin` roles grant;
 - create on rolebindings;
+- create on vdipairings, as `deskube-vdipairing-editor-role` grants.
+  With it the account can make a request in its own name only, for a
+  desktop it does not own: each fails;
 - the claim user role, `deskube-vdiclaim-user-role`, or its verbs.
 
 The manager names the owner of every pool's desktop. It holds bind on
 the claim user role, not its verbs: the policy asks none there, as it
 binds none there.
+It holds create on VdiPairings only to grant it: RBAC lets it write
+into the owner Role only what it holds.
 
 ### What an owner may change
 
 RBAC cannot tell one field from another.
 A ValidatingAdmissionPolicy from `config/policy`, installed by
 `make deploy`, narrows the writes.
-Whoever may not create desktops in the namespace may change only
-`spec.pairing`.
-`spec.running` is declared: the owner starts and stops the desktop on
-a claim, see Starting and stopping.
-Every other field, the labels, the owner references and the
-finalizers stay with admins: whoever may create desktops there, the
-manager included.
+Whoever may not create desktops in the namespace may change no spec
+field.
+The owner pairs with a VdiPairing, see Pairing, and starts and stops
+the desktop on a claim: `spec.running` is declared, see Starting and
+stopping.
+Annotations stay free, a restart request among them.
+The spec, the labels, the owner references and the finalizers stay
+with admins: whoever may create desktops there, the manager included.
 A pool reads from the labels and owner references which desktops are
 its own and who holds each.
 Whoever may delete a desktop may change its finalizers and owner
 references: the garbage collector does, and can create none.
 The policy needs Kubernetes 1.30 or later, OpenShift 4.17 or later.
-
-### Pairing on a desktop in git
-
-`spec.pairing` is the owner's live write on a desktop git declares,
-and the manager removes it once handled. A sync keeps it until then,
-or not, by how it applies:
-
-- kept: a client-side apply, Argo CD's default, after the owner's
-  `oc patch` of the quick start;
-- kept: a server-side apply, Argo CD's `ServerSideApply=true`, forced
-  or not;
-- lost: the owner writing it with `oc apply`. That records the PIN as
-  applied, and git's next client-side apply deletes it;
-- lost on every sync: `Replace=true`, which sends the manifest whole;
-- fought: a manifest that sets `spec.pairing`. The manager removes it,
-  and each sync writes it back.
-
-Owners write the PIN with `oc patch`; sync without `Replace=true`.
 
 ### The account a GitOps tool applies with
 
@@ -580,6 +592,54 @@ among them, or have it sync as such an account: Argo CD's sync
 impersonation, `application.sync.impersonation.enabled` in
 `argocd-cm` and `destinationServiceAccounts` on the AppProject.
 A cluster admin holds `*` too, and may do all of that by hand.
+
+## Pairing
+
+A VdiPairing hands the PIN Moonlight shows to the operator, which
+approves the waiting client through Sunshine's admin API.
+
+    apiVersion: vdi.desku.be/v1alpha1
+    kind: VdiPairing
+    metadata:
+      generateName: alice-desk-
+    spec:
+      desktopName: alice-desk
+      user: alice            # your own username
+      pin: "4693"
+      clientName: laptop     # moonlight when empty
+
+- Its requester creates it, in their own name only. A policy from
+  `config/policy` refuses any other `spec.user`, an admin's included:
+  a client paired with another person's desktop takes it over, and
+  help desk access takes that person's consent.
+- The policy is not optional. Without it any owner of the namespace
+  can ask in another owner's name, and pair with their desktop.
+- The owner Role grants create on VdiPairings, and nothing else on
+  them: no get, no list, no watch, their own included. A pending one
+  carries its PIN.
+- Create takes no name in RBAC: any owner of the namespace may name
+  any desktop. The operator serves a request only when its
+  `spec.user` is the desktop's `spec.owner`. Any other is Failed and
+  deleted, and Sunshine is not asked.
+- `oc create -f`, never `oc apply`: apply reads the request first.
+  `generateName` gives each request a name of its own.
+- One request per desktop at a time: a newer one supersedes an older
+  one, which is Failed and deleted.
+- The spec is immutable. Another PIN takes another request.
+- Paired or Failed, the operator deletes the request, at once: its PIN
+  stays no longer than it serves. A request not used within ten
+  minutes fails, as Moonlight's own does.
+- The outcome stays on the desktop's `status.pairing`: the request's
+  name, the client name, Pending, Paired or Failed, why, and when it
+  was requested. Never the PIN.
+- The owner reads it by name. They may not watch, so neither
+  `oc get -w` nor `oc wait`: read it again until `phase` is final and
+  `request` names theirs.
+- A request is live only, never in git: one in git puts its PIN
+  there.
+- `config/rbac` has viewer and editor roles for admins, aggregated
+  nowhere. Whoever holds them reads every pending PIN of the
+  namespace.
 
 ## Limits per desktop
 
@@ -626,8 +686,9 @@ empty otherwise.
 `status.lastActive` is the last time a session was seen.
 `status.idleStopped` is when the idle stop turned off a desktop no
 claim holds.
-`status.pairing` is the last pairing request: its PIN, Pending, Paired
-or Failed, and why.
+`status.pairing` is the owner's last pairing request: its name and
+client, Pending, Paired or Failed, why, and when it was requested.
+Never its PIN.
 `status.restart` is the last restart request rolled out.
 
 ## Exposure
@@ -668,6 +729,22 @@ Behind a LoadBalancer the web UI also needs `spec.expose.host`, set to
 the address browsers use: Sunshine refuses changes from an origin it
 was not started with, and the operator never restarts a desktop for an
 address that arrives later.
+
+## Upgrading to VdiPairing
+
+- `spec.pairing` is gone. One left on a desktop at upgrade is
+  dropped: pair again with a VdiPairing.
+- `status.pairing.pin` is gone too. The first pass rewrites the status
+  without it.
+- A client that wrote `spec.pairing` creates a VdiPairing instead, and
+  matches `status.pairing.request` to its name where it matched
+  `status.pairing.pin`.
+- The owner of every desktop now holds create on VdiPairings in its
+  namespace, and nobody was asked for it when the owner was set: the
+  owner grants policy asks from now on.
+- The account a GitOps tool names owners with needs create on
+  vdipairings, see Who may name an owner.
+- The CRD and `config/policy` go together: `make deploy` applies both.
 
 ## Upgrading to claims on declared desktops
 
@@ -727,9 +804,16 @@ cluster: the deskube-images README.
   finalizers a delete put there.
 - Whoever may create a pool may name any class, sandboxed and GPU
   ones included: no class is limited to some namespaces yet.
-- A pending `spec.pairing.pin` is read by whoever may read the
-  desktop, for up to ten minutes, and pairs the first client that
-  presents it: its owner, admins, and the desktop viewer role.
+- A pending VdiPairing's PIN is read by whoever may read VdiPairings
+  in the namespace, for up to ten minutes, and pairs the first client
+  that presents it: admins, and the pairing viewer and editor roles.
+- `status.pairing.message` names the paired client and its address.
+  Whoever reads the desktop reads them: its owner, admins, the desktop
+  viewer role, and, for a desktop in git, whoever may view its Argo CD
+  Application.
+- An owner may make requests without end: each wakes the desktop it
+  names for a pass. A ResourceQuota on
+  `count/vdipairings.vdi.desku.be` bounds them.
 - No desktop has had a GPU on a cluster yet; there they rendered and
   encoded on the CPU. With podman the GPU path works.
   A GPU is asked for in `spec.resources.limits`, such as
@@ -746,7 +830,7 @@ cluster: the deskube-images README.
   desktops, linked to its default service account or named in
   `spec.imagePullSecrets` of the desktop or its class.
 - A PIN approves the first waiting client Sunshine accepts it for.
-  Whoever can read it can race the owner's Moonlight: see Owners.
+  Whoever can read it can race the owner's Moonlight: see Pairing.
 - Pools are proven in envtest only, on no cluster yet.
 - Deleting the VdiPool or VdiInstance CRD deletes every pool or
   desktop, homes included: the API server's cleanup of a CRD asks no
