@@ -121,8 +121,10 @@ that names it:
 
 - The desktop runs while both `running` say so. With no claim it runs
   as declared.
-- `running: true` on the claim starts it again. So does deleting the
-  claim, when git says `running: true`.
+- `running: true` on the claim starts it again.
+- Deleting the claim leaves the desktop as it was: a stopped one stays
+  stopped, kept in `status.idleStopped`, a running one runs as
+  declared. `oc delete vdiclaims --all` starts nothing.
 - `spec.idleTimeout: 30m` stops it after half an hour without a
   session: `running: false` on the claim. With no claim the stop is
   kept in `status.idleStopped`, and a claim with `running: true` starts

@@ -423,10 +423,21 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		Expect(desktopOfClaim(ctx, &vdiv1alpha1.VdiClaim{Spec: vdiv1alpha1.VdiClaimSpec{PoolName: "design"}})).To(BeEmpty())
 	})
 
-	It("runs as declared once the claim is deleted", func() {
+	It("stays stopped once its stopped claim is deleted, and runs as declared once a running one is", func() {
 		running(ada, "ada", false)
 		pass("ada-desk")
 		Expect(replicas("ada-desk")).To(BeZero())
+		Expect(ada.Delete(ctx, onDesk("ada", "", ""))).To(Succeed())
+		pass("ada-desk")
+		Expect(replicas("ada-desk")).To(BeZero())
+		Expect(desktop("ada-desk").Status.IdleStopped).NotTo(BeNil())
+		Expect(*desktop("ada-desk").Spec.Running).To(BeTrue())
+
+		// Its owner's claim starts it again.
+		Expect(ada.Create(ctx, onDesk("ada", "ada-desk", "declared-ada"))).To(Succeed())
+		pass("ada-desk")
+		Expect(replicas("ada-desk")).To(Equal(int32(1)))
+		Expect(desktop("ada-desk").Status.IdleStopped).To(BeNil())
 		Expect(ada.Delete(ctx, onDesk("ada", "", ""))).To(Succeed())
 		pass("ada-desk")
 		Expect(replicas("ada-desk")).To(Equal(int32(1)))

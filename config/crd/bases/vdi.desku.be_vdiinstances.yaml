@@ -1318,8 +1318,10 @@ spec:
                 x-kubernetes-list-type: map
               idleStopped:
                 description: |-
-                  IdleStopped is when the idle stop turned off a desktop no claim
-                  holds. It stays off until a claim holds it, or its spec changes.
+                  IdleStopped is when a desktop no claim holds was turned off: by
+                  the idle stop, or by a claim deleted while it held the desktop
+                  stopped. It stays off until a claim with running true holds it, or
+                  its spec changes.
                 format: date-time
                 type: string
               idleStoppedGeneration:

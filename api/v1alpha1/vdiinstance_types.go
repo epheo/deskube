@@ -240,8 +240,10 @@ type VdiInstanceStatus struct {
 	// LastActive is when a session was last seen, or when the desktop became Ready.
 	// +optional
 	LastActive *metav1.Time `json:"lastActive,omitempty"`
-	// IdleStopped is when the idle stop turned off a desktop no claim
-	// holds. It stays off until a claim holds it, or its spec changes.
+	// IdleStopped is when a desktop no claim holds was turned off: by
+	// the idle stop, or by a claim deleted while it held the desktop
+	// stopped. It stays off until a claim with running true holds it, or
+	// its spec changes.
 	// +optional
 	IdleStopped *metav1.Time `json:"idleStopped,omitempty"`
 	// IdleStoppedGeneration is the generation of the spec idleStopped
