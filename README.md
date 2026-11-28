@@ -513,6 +513,24 @@ Whoever may delete a desktop may change its finalizers and owner
 references: the garbage collector does, and can create none.
 The policy needs Kubernetes 1.30 or later, OpenShift 4.17 or later.
 
+### Pairing on a desktop in git
+
+`spec.pairing` is the owner's live write on a desktop git declares,
+and the manager removes it once handled. A sync keeps it until then,
+or not, by how it applies:
+
+- kept: a client-side apply, Argo CD's default, after the owner's
+  `oc patch` of the quick start;
+- kept: a server-side apply, Argo CD's `ServerSideApply=true`, forced
+  or not;
+- lost: the owner writing it with `oc apply`. That records the PIN as
+  applied, and git's next client-side apply deletes it;
+- lost on every sync: `Replace=true`, which sends the manifest whole;
+- fought: a manifest that sets `spec.pairing`. The manager removes it,
+  and each sync writes it back.
+
+Owners write the PIN with `oc patch`; sync without `Replace=true`.
+
 ## Limits per desktop
 
 - CPU and memory: `spec.resources`, enforced by the kubelet. Request
