@@ -664,9 +664,13 @@ func (r *VdiInstanceReconciler) reportPool(
 	return r.Status().Patch(ctx, pool, client.MergeFrom(before))
 }
 
-// poolGone deletes the claims of a pool that no longer exists. Its
-// desktops went with it. A claim no pool ever saw is kept and says why
-// it waits: its pool may be yet to come.
+// poolGone deletes the claims of a pool that no longer exists. Under
+// config/policy those hold nothing, unless the namespace goes too.
+// A claim no pool ever saw is kept and says why it waits: its pool may
+// be yet to come.
+// So is a claim whose desktop outlived the pool, orphaned or not yet
+// collected: the claim is its person's record of the desktop. It goes
+// once the desktop does.
 func (r *VdiInstanceReconciler) poolGone(ctx context.Context, pool client.ObjectKey) error {
 	claims, err := claimsOf(ctx, r.Client, pool)
 	if err != nil || len(claims) == 0 {
@@ -677,12 +681,20 @@ func (r *VdiInstanceReconciler) poolGone(ctx context.Context, pool client.Object
 	if !apierrors.IsNotFound(err) {
 		return err
 	}
+	gone := "VdiPool " + pool.Name + " does not exist"
 	for _, claim := range claims {
-		if claim.Status.ObservedGeneration == 0 {
-			err = r.setClaimStatus(ctx, claim, vdiv1alpha1.VdiClaimStatus{
-				Phase: vdiv1alpha1.ClaimWaiting, Message: "VdiPool " + pool.Name + " does not exist",
-			})
-		} else {
+		outlived, err := r.outlived(ctx, claim)
+		if err != nil {
+			return err
+		}
+		switch {
+		case claim.Status.ObservedGeneration == 0:
+			err = r.setClaimStatus(ctx, claim, vdiv1alpha1.VdiClaimStatus{Phase: vdiv1alpha1.ClaimWaiting, Message: gone})
+		case outlived:
+			kept := claim.Status
+			kept.Message = gone
+			err = r.setClaimStatus(ctx, claim, kept)
+		default:
 			logf.FromContext(ctx).Info("the pool is gone, deleting its claim", "claim", claim.Name)
 			err = client.IgnoreNotFound(r.Delete(ctx, claim, client.Preconditions{UID: &claim.UID}))
 		}
@@ -691,6 +703,21 @@ func (r *VdiInstanceReconciler) poolGone(ctx context.Context, pool client.Object
 		}
 	}
 	return nil
+}
+
+// outlived says the desktop a claim's status names is there, and not
+// being deleted. Past the cache: one that missed the desktop would cost
+// its person the claim.
+func (r *VdiInstanceReconciler) outlived(ctx context.Context, claim *vdiv1alpha1.VdiClaim) (bool, error) {
+	if claim.Status.DesktopName == "" {
+		return false, nil
+	}
+	desktop := &vdiv1alpha1.VdiInstance{}
+	err := r.reader().Get(ctx, client.ObjectKey{Name: claim.Status.DesktopName, Namespace: claim.Namespace}, desktop)
+	if err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	return desktop.DeletionTimestamp.IsZero(), nil
 }
 
 // ensurePoolRBAC entitles the pool's subjects: use on this pool, through

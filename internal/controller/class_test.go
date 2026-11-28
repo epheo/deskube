@@ -405,14 +405,17 @@ var _ = Describe("Desktop classes", Ordered, func() {
 		}
 		Expect(k8sClient.Create(ctx, claim)).To(Succeed())
 		Eventually(claimStatus, "10s", "100ms").Should(HaveField("Phase", vdiv1alpha1.ClaimBound))
+		// No deletion policy here: the claim still holds its desktop.
 		Expect(k8sClient.Delete(ctx, pool)).To(Succeed())
-		Eventually(func() bool {
-			return apierrors.IsNotFound(k8sClient.Get(ctx, key("wired"), &vdiv1alpha1.VdiClaim{}))
-		}, "10s", "100ms").Should(BeTrue())
-		// envtest runs no garbage collector: the desktop would hold its class.
+		// The claim stays while its desktop does. envtest runs no garbage
+		// collector: the test plays it.
+		Eventually(claimStatus, "10s", "100ms").Should(HaveField("Message", "VdiPool wired does not exist"))
 		Expect(k8sClient.Get(ctx, key("wired-wendy"), desktop)).To(Succeed())
 		Expect(metav1.IsControlledBy(desktop, pool)).To(BeTrue())
 		Expect(k8sClient.Delete(ctx, desktop)).To(Succeed())
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, key("wired"), &vdiv1alpha1.VdiClaim{}))
+		}, "10s", "100ms").Should(BeTrue())
 	})
 
 	It("needs patch on classes for the finalizer, not update", func() {
