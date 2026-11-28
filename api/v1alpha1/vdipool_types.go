@@ -90,30 +90,38 @@ type VdiPoolSpec struct {
 // VdiPoolStatus counts the pool's seats. Held, warm and free add up to
 // spec.seats, less the desktops being deleted, unless seats were
 // lowered below what is held.
+// Every count is defaulted: a status patch leaves out one that stays 0.
 type VdiPoolStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// Held is the desktops a claim holds, stopped ones included. While
 	// it is above 0, config/policy refuses to delete the pool.
+	// +kubebuilder:default=0
 	// +optional
 	Held int32 `json:"held"`
 	// InSession is the desktops a client streams from.
+	// +kubebuilder:default=0
 	// +optional
 	InSession int32 `json:"inSession"`
 	// Ready is the desktops a client can dial, warm ones included.
+	// +kubebuilder:default=0
 	// +optional
 	Ready int32 `json:"ready"`
 	// Stopped is the held desktops their claim stopped.
+	// +kubebuilder:default=0
 	// +optional
 	Stopped int32 `json:"stopped"`
 	// Warm is the desktops no claim holds yet.
+	// +kubebuilder:default=0
 	// +optional
 	Warm int32 `json:"warm"`
 	// Free is the seats without a desktop. A desktop being deleted still
 	// has its seat.
+	// +kubebuilder:default=0
 	// +optional
 	Free int32 `json:"free"`
 	// Waiting is the claims the pool has no seat for.
+	// +kubebuilder:default=0
 	// +optional
 	Waiting int32 `json:"waiting"`
 	// +optional
