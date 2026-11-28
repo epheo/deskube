@@ -335,6 +335,11 @@ applies to create and update of desktops, by anyone:
 manager's role grants. It changes nothing else, so the manager holding
 it gains no right: `TestOnlyTheManagerSeats` fails when any other role
 of `config/rbac` holds it.
+A wildcard holds it too: `*` on vdipools, as cluster admins and Argo
+CD's default application controller hold. Code cannot tell such an
+account from the manager. README asks that the account a GitOps tool
+applies with hold no `*` there, or git's authors could relabel, plant
+and edit a pool's desktops through it.
 Not `assign`: the claim editor role holds it, to start, stop and
 release other people's claims. With it a claim admin relabeled alice's
 desktop to a claim of their own, and took her home, her paired clients
