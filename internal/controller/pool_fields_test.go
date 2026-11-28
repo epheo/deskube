@@ -279,6 +279,16 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		Expect(patch(mallory, "mallory-desk", map[string]any{"metadata": map[string]any{
 			"labels": map[string]any{labelPool: "design"}, "ownerReferences": poolRef(seen),
 		}})).To(relabel)
+		// Claim labels without the pool label are no pool's either.
+		Expect(patch(mallory, "mallory-desk", labels(map[string]any{labelClaim: "alice"}))).To(relabel)
+		claimOnly := &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "claim-only", Namespace: ns, Labels: map[string]string{labelClaimUID: "0b2f8a4e-6f0b-4a53-9e0c-0d3a6b7c8d9e"},
+			},
+			Spec: vdiv1alpha1.VdiInstanceSpec{Image: testImage},
+		}
+		Expect(mallory.Create(ctx, claimOnly)).To(relabel)
+		Expect(k8sClient.Create(ctx, claimOnly, client.DryRunAll)).To(Succeed())
 
 		poolPass("design")
 		list := &vdiv1alpha1.VdiInstanceList{}

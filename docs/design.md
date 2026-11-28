@@ -324,7 +324,9 @@ applies to create and update of desktops, by anyone:
 
 - the pool, claim and claim-uid labels, and a VdiPool owner reference,
   are set, changed or removed only by whoever holds `seat` on the pool
-  named: the manager;
+  named: the manager. Claim labels with no pool label name no pool:
+  they take `seat` on every pool of the namespace, which only the
+  manager holds, and it writes none such;
 - the spec of a desktop a pool's label or reference names changes
   only by them too, but `spec.pairing`, its owner's.
 - the garbage collector drops the reference of a pool deleted with
