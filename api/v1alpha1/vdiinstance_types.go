@@ -20,6 +20,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 )
 
 // HomeSpec is the volume that keeps the desktop user's files, pairings
@@ -195,6 +196,9 @@ type PairingStatus struct {
 	// deletes it once Paired or Failed.
 	// +optional
 	Request string `json:"request,omitempty"`
+	// RequestUID tells that request from one made again under its name.
+	// +optional
+	RequestUID types.UID `json:"requestUID,omitempty"`
 	// +optional
 	ClientName string `json:"clientName,omitempty"`
 	// +optional

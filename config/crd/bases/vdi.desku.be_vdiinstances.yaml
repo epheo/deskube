@@ -1336,6 +1336,10 @@ spec:
                       Request names the VdiPairing this status is about. The operator
                       deletes it once Paired or Failed.
                     type: string
+                  requestUID:
+                    description: RequestUID tells that request from one made again
+                      under its name.
+                    type: string
                   requestedAt:
                     description: |-
                       RequestedAt is when the operator first saw the request. Moonlight
