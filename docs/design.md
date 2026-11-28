@@ -921,6 +921,42 @@ and create on vdipairings, held to grant it.
 editor role holds it too, and it would let its holders skip every
 check on any desktop that names a pool.
 
+### An owner change unpairs
+
+Sunshine keeps paired clients in the home,
+`$HOME/.config/sunshine/sunshine_state.json` as desk-session sets it.
+The home stays with a declared desktop given another owner: unremoved,
+the former owner's laptop streamed and controlled the new owner's
+sessions.
+
+`status.clientsOf` is whose clients Sunshine holds. While it is set
+and differs from `spec.owner`, an emptied owner included:
+
+- the pass's first step, beside the revoke of the former owner's
+  bindings, writes a NetworkPolicy that admits the manager alone, on
+  the HTTP port for serverinfo and the web port for the admin API. A
+  manager run with --probe-external comes from node addresses: for it
+  those two stay open to any source, in development only;
+- once StreamingReady, the operator calls `POST /api/apps/close`,
+  which ends every stream, `POST /api/clients/unpair-all`, then
+  `GET /api/clients/list`, and goes on only on an empty list. The
+  three are in the pinned Sunshine, v2026.1107.185223, at f787dcf;
+- then clientsOf takes `spec.owner` in a version checked write, and
+  only after it the NetworkPolicy reopens: reopened first, a lost
+  write would close the app again, the new owner's session in it;
+- Ready is False with reason UnpairPending, and the condition
+  UnpairPending carries a fixed phrase: an error's text may hold the
+  pod IP, and goes to the log;
+- the served VdiPairing waits.
+
+clientsOf moves only there, or from empty. Empty, it takes the owner
+as is, stored at once: a warm desktop's first holder must not wait,
+and desktops from before it take their owner at upgrade. A pool never
+gives a held desktop to another person: release deletes it, home
+included.
+A PIN Sunshine accepts after the owner changed, during the pass's
+round trip, pairs under the former clientsOf, and goes the same way.
+
 ### What a manager before labels left
 
 A manager before 2026-11-08 made a desktop's children without

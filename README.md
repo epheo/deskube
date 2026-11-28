@@ -519,6 +519,30 @@ Given another owner, a desktop's first pass takes both bindings from
 the former one, even a pass a missing class ends. It drops
 `status.pairing` too: the former owner's last pairing is theirs.
 
+### A new owner gets no former owner's clients
+
+Sunshine keeps the clients it paired in the home, and the home stays
+with the desktop. Unremoved, the former owner's laptop streams and
+controls the new owner's sessions.
+`status.clientsOf` names whose clients Sunshine holds. While it names
+another than `spec.owner`, or `spec.owner` is removed:
+
+- from the pass that sees the change, even one a missing class ends,
+  the NetworkPolicy admits the manager alone: no client reaches
+  Sunshine;
+- once Sunshine answers, the operator closes the app, which ends every
+  stream, unpairs every client, and lists them to check none is left;
+- then `status.clientsOf` takes `spec.owner`, and the desktop reopens;
+- meanwhile Ready is False, and the condition UnpairPending says why;
+- the new owner's VdiPairing waits, saying the former owner's clients
+  are being removed;
+- a failure retries, the desktop closed;
+- a stopped desktop stays closed until it runs and the unpair is done.
+
+An empty `status.clientsOf` takes `spec.owner` as is: a warm desktop's
+first holder neither waits nor restarts. A pool never moves a desktop
+from one person to another: it gives the desktop back, home included.
+
 An owner reads no other desktop, and no pending PIN, their own
 included.
 Whoever may read VdiPairings in the namespace, an admin or a holder
@@ -697,6 +721,7 @@ container without capabilities by `hack/seccomp/flatten.py`.
 `status.phase` is Provisioning, Starting, Ready, Stopping, Stopped, or Failed.
 Conditions: PodReady, NetworkReady, StreamingReady, Ready. PodReady
 carries the kubelet's reason when a desktop does not start.
+UnpairPending is True while a former owner's clients are removed.
 `status.sessionState` is `free` or `busy`, read from Sunshine.
 `status.webUI` is the URL of Sunshine's web UI while it is published,
 empty otherwise.
@@ -707,6 +732,7 @@ claim holds.
 client, Pending, Paired or Failed, why, and when it was requested.
 Never its PIN, nor the client's address.
 `status.restart` is the last restart request rolled out.
+`status.clientsOf` is the owner whose clients Sunshine holds paired.
 
 ## Exposure
 
@@ -762,6 +788,20 @@ address that arrives later.
 - The account a GitOps tool names owners with needs create on
   vdipairings, see Who may name an owner.
 - The CRD and `config/policy` go together: `make deploy` applies both.
+
+## Upgrading to clientsOf
+
+Each desktop takes its current owner into `status.clientsOf` on its
+first pass, unpairing nothing. An owner changed before the upgrade is
+not unpaired by it: the former owner's clients stay paired.
+An admin unpairs every client of such a desktop by hand. It closes the
+running app too, ending its session:
+
+    oc -n <namespace> exec deploy/<desktop> -c desktop -- sh -c \
+      'curl -sk -u admin:"$(cat "$DESKUBE_ADMIN_PASSWORD_FILE")" -X POST \
+        "https://127.0.0.1:$((DESKUBE_PORT + 1))/api/clients/unpair-all"'
+
+It answers `{"status":true}`. Its owner then pairs again.
 
 ## Upgrading to claims on declared desktops
 
@@ -842,6 +882,10 @@ cluster: the deskube-images README.
 - A private registry needs a pull secret in every namespace that runs
   desktops, linked to its default service account or named in
   `spec.imagePullSecrets` of the desktop or its class.
+- A former owner who read the admin password, while `expose.webUI`
+  was on, still knows it after the owner changes: the operator does
+  not rotate it. With the web UI published, they can pair a client
+  of their own once the desktop reopens.
 - A PIN approves the first waiting client Sunshine accepts it for.
   Whoever can read it can race the owner's Moonlight: see Pairing.
 - Pools are proven in envtest only, on no cluster yet.
