@@ -65,6 +65,13 @@ type VdiClaimStatus struct {
 	Position int32 `json:"position,omitempty"`
 	// +optional
 	Message string `json:"message,omitempty"`
+	// LastUsed is where the pool's releaseAfter counts from: when the
+	// claim got its desktop, when its user last started or stopped it,
+	// or the session last seen on the desktop when it stopped, whichever
+	// is latest. While the desktop runs, its own status.lastActive is
+	// later still.
+	// +optional
+	LastUsed *metav1.Time `json:"lastUsed,omitempty"`
 	// ObservedGeneration stays empty until the claim's pool has seen it.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
@@ -79,6 +86,7 @@ type VdiClaimStatus struct {
 // +kubebuilder:printcolumn:name="Position",type=integer,JSONPath=`.status.position`
 // +kubebuilder:printcolumn:name="Running",type=boolean,JSONPath=`.spec.running`
 // +kubebuilder:printcolumn:name="Message",type=string,JSONPath=`.status.message`,priority=1
+// +kubebuilder:printcolumn:name="Last used",type=date,JSONPath=`.status.lastUsed`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="a claim's name labels its desktop: 63 characters at most"
 

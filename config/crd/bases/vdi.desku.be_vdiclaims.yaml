@@ -37,6 +37,10 @@ spec:
       name: Message
       priority: 1
       type: string
+    - jsonPath: .status.lastUsed
+      name: Last used
+      priority: 1
+      type: date
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -102,6 +106,15 @@ spec:
                 description: |-
                   DesktopName is the VdiInstance the claim holds. Its status has the
                   address to dial.
+                type: string
+              lastUsed:
+                description: |-
+                  LastUsed is where the pool's releaseAfter counts from: when the
+                  claim got its desktop, when its user last started or stopped it,
+                  or the session last seen on the desktop when it stopped, whichever
+                  is latest. While the desktop runs, its own status.lastActive is
+                  later still.
+                format: date-time
                 type: string
               message:
                 type: string

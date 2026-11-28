@@ -240,6 +240,7 @@ makes the desktop for it.
       phase:        Waiting | Bound | Refused
       desktopName:  design-alice
       position:     2                         while it waits for a seat
+      lastUsed:     time                      where releaseAfter counts from
       message:      why it waits or was refused
 
 Stop is not power.
@@ -315,16 +316,40 @@ writes the claim, Personal `running: false`, Shared a delete.
 It first checks that the claim's status names the desktop.
 Only the manager writes that status; a label alone is no proof.
 
-releaseAfter deletes a Personal claim.
+releaseAfter deletes a Personal claim whose desktop saw no session for
+that long.
+The clock is the later of the desktop's `status.lastActive` and the
+claim's `status.lastUsed`.
 
-- While the desktop runs the clock is `status.lastActive`.
-- A stopped desktop has none: the instance controller clears it so
-  the idle clock restarts on resume. The clock is then the time its
-  Ready condition went False, which is when it stopped.
-- Before it deletes the claim the pass reads the desktop past the
-  cache and, when it is Ready, asks Sunshine again, as a pod change
-  does. A session, or no answer, keeps the claim.
-- A running desktop that never got Ready has no clock.
+- The desktop's lastActive is live while it runs. It is cleared when
+  the desktop stops, so that the idle clock restarts on resume.
+- The claim's lastUsed is what stays. The pool sets it to now when the
+  claim gets its desktop, and when the claim's generation moves: its
+  user, or the idle stop, started or stopped it.
+- So a desktop nobody used yet counts from when the claim got it, a
+  stop restarts the clock, and a start does too: a desktop is not
+  taken while it comes up for its person.
+- The stamp is written with observedGeneration, in one patch. A pass
+  that fails stamps again, later, never earlier.
+- Before it clears a stopping desktop's lastActive, the instance
+  controller writes it on the claim when it is the later of the two.
+  A desktop stopped by hand, with no stop on its claim, keeps its
+  last session that way.
+- Not the Ready condition, read at first: a desktop that lost Ready
+  days before its person stopped it was dated from then, and its
+  claim and home deleted on the next pass.
+- On the claim, not on the desktop: the claim is the person's side.
+  When the pool makes a desktop again for a claim, the clock restarts
+  there, and nothing of the lost desktop dates the new one.
+- Before it deletes the claim the pass reads claim and desktop past
+  the cache and, when the desktop is Ready, asks Sunshine again, as a
+  pod change does. A session, no answer, or a claim its user wrote
+  meanwhile, keeps the claim.
+- Cost: two writers of one status field, the pool and the instance
+  controller. The second writes under the claim's resourceVersion: a
+  stale read cannot move the clock back.
+- A desktop its person could not reach, on a node lost for longer
+  than releaseAfter, is released like any other.
 
 Giving back is deletion, in the foreground.
 The desktop stays, being deleted, until garbage collection has
