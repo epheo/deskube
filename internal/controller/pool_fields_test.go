@@ -397,9 +397,10 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		Eventually(func() error {
 			return patch(alike, "one-pf-alice", map[string]any{"metadata": map[string]any{"ownerReferences": nil}})
 		}, "20s", "200ms").Should(rereference)
+		// Whoever may delete it removes what a delete put there, and adds none.
 		Expect(patch(k8sClient, "one-pf-alice", foreground)).To(Succeed())
-		Expect(patch(alike, "one-pf-alice", unfinalized)).To(byPolicy("changes metadata.finalizers of its desktop"))
-		Expect(patch(collector, "one-pf-alice", unfinalized)).To(Succeed())
+		Expect(patch(alike, "one-pf-alice", unfinalized)).To(Succeed())
+		Expect(patch(alike, "one-pf-alice", foreground)).To(byPolicy("changes metadata.finalizers of its desktop"))
 		poolPass("one")
 		held := &vdiv1alpha1.VdiInstanceList{}
 		Expect(k8sClient.List(ctx, held, client.InNamespace(ns), client.MatchingLabels{labelPool: "one"})).To(Succeed())
@@ -428,6 +429,42 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		binding := &rbacv1.RoleBinding{}
 		Expect(k8sClient.Get(ctx, key("one-pf-alice-owner"), binding)).To(Succeed())
 		Expect(binding.Subjects).To(ConsistOf(HaveField("Name", "pf-alice")))
+	})
+
+	It("lets whoever may delete a pool's desktop complete its foreground delete, and no more", func() {
+		// As a controller manager without its own name per controller
+		// runs the collector, with the collector's verbs.
+		bind("pf-deleter", rbacv1.PolicyRule{
+			APIGroups: []string{group}, Resources: []string{"vdiinstances"}, Verbs: []string{"get", "patch", "update", "delete"},
+		})
+		deleter := userClient("pf-deleter")
+		mine := &vdiv1alpha1.VdiClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "fay", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "design", User: "pf-fay"},
+		}
+		Expect(dora.Create(ctx, mine)).To(Succeed())
+		poolPass("design")
+		name := claimStatus("fay").DesktopName
+		Expect(name).NotTo(BeEmpty())
+		pass(name)
+		// Given back: the pool deletes it in the foreground. envtest runs
+		// no collector, so its finalizer stays until someone takes it off.
+		Expect(dora.Delete(ctx, mine)).To(Succeed())
+		poolPass("design")
+		going := desktop(name)
+		Expect(going.DeletionTimestamp).NotTo(BeNil())
+		Expect(going.Finalizers).To(ConsistOf(metav1.FinalizerDeleteDependents))
+
+		// The reference stays the collector's. A finalizer it may not add,
+		// on a live desktop: the API server takes none on one being deleted.
+		Eventually(func() error {
+			return patch(deleter, name, map[string]any{"metadata": map[string]any{"ownerReferences": nil}})
+		}, "20s", "200ms").Should(rereference)
+		hold := map[string]any{"metadata": map[string]any{"finalizers": []string{"example.com/hold"}}}
+		Expect(patch(deleter, "one-pf-alice", hold)).To(byPolicy("changes metadata.finalizers of its desktop"))
+		Expect(patch(deleter, name, map[string]any{"metadata": map[string]any{"finalizers": nil}})).To(Succeed())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key(name), &vdiv1alpha1.VdiInstance{}))).To(BeTrue())
+		poolPass("design")
 	})
 
 	It("still seats, warms and hands out its desktops: the manager holds seat", func() {
