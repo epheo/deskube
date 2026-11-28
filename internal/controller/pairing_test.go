@@ -403,12 +403,9 @@ var _ = Describe("Pairing", Ordered, func() {
 	It("serves a request made again under the name of one already served", func() {
 		fake.pending = []sunshine.PendingPairing{{ID: "def", Name: "roth-mbp", Address: "100.64.0.2"}}
 		fake.approved = nil
-		// The status from before must not pass for its outcome.
-		_, vdi := reconcile()
-		vdi.Status.Pairing.RequestedAt = &metav1.Time{Time: time.Now().Add(-time.Minute)}
-		Expect(k8sClient.Status().Update(ctx, vdi)).To(Succeed())
+		// Within a second, maybe: the status from before must not pass for its outcome.
 		request(alice, "newer", "4693", "")
-		_, vdi = reconcile()
+		_, vdi := reconcile()
 		Expect(fake.approved).To(ConsistOf("def:moonlight"))
 		Expect(vdi.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPaired))
 	})

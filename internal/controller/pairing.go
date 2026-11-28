@@ -221,16 +221,11 @@ func newerPairing(st *vdiv1alpha1.PairingStatus, a, b *vdiv1alpha1.VdiPairing) b
 	return a.Name > b.Name
 }
 
-// tracks says whether st is about the request. A name alone is not
-// enough: one made again under the name of a request already served
-// would pass for it, final without Sunshine asked. The operator sees a
-// request after it is made, so a final status from before it is
-// another's.
+// tracks says whether st is about the request. By uid: one made again
+// under the name of a request already served would pass for it by name,
+// final without Sunshine asked.
 func tracks(st *vdiv1alpha1.PairingStatus, p *vdiv1alpha1.VdiPairing) bool {
-	if st == nil || st.Request != p.Name || st.RequestedAt == nil {
-		return false
-	}
-	return !pairingFinal(st.Phase) || !st.RequestedAt.Before(&p.CreationTimestamp)
+	return st != nil && st.RequestUID == p.UID && st.RequestedAt != nil
 }
 
 // stepPairing moves the served request one step on and returns when to
@@ -241,13 +236,9 @@ func (r *VdiInstanceReconciler) stepPairing(
 ) (time.Duration, string) {
 	st := vdi.Status.Pairing
 	if !tracks(st, req) {
-		seen := metav1.Now()
-		// tracks needs it: a manager clock behind the API server's would
-		// record a request seen before it was made.
-		if seen.Before(&req.CreationTimestamp) {
-			seen = req.CreationTimestamp
+		st = &vdiv1alpha1.PairingStatus{
+			Request: req.Name, RequestUID: req.UID, ClientName: req.Spec.ClientName, RequestedAt: ptrNow(),
 		}
-		st = &vdiv1alpha1.PairingStatus{Request: req.Name, ClientName: req.Spec.ClientName, RequestedAt: &seen}
 		vdi.Status.Pairing = st
 	}
 	if pairingFinal(st.Phase) {
