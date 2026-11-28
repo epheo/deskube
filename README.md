@@ -429,8 +429,8 @@ claim editor role grants.
 `config/rbac` has viewer and editor ClusterRoles for pools and claims;
 the pool editor carries `use`, the claim editor `assign`.
 The viewer roles of pools and claims are aggregated into `view`, so
-into `edit` and `admin` too. Not the desktop viewer: a desktop's
-status names its owner's paired client and its address. Nor the
+into `edit` and `admin` too. Not the desktop viewer: it stayed out for
+the PIN a desktop no longer carries, until joining is decided. Nor the
 pairing viewer: a pending request carries its PIN, and whoever reads
 it may pair first.
 No role that writes is: who runs desktops, and of which class, is a
@@ -515,8 +515,7 @@ On a desktop no pool controls the operator also binds them to the
 claim verbs, to claim it.
 Given another owner, a desktop's first pass takes both bindings from
 the former one, even a pass a missing class ends. It drops
-`status.pairing` too: it names the former owner's client and its
-address.
+`status.pairing` too: the former owner's last pairing is theirs.
 
 An owner reads no other desktop, and no pending PIN, their own
 included.
@@ -632,6 +631,12 @@ approves the waiting client through Sunshine's admin API.
 - The outcome stays on the desktop's `status.pairing`: the request's
   name, the client name, Pending, Paired or Failed, why, and when it
   was requested. Never the PIN.
+- Nor the client's address, nor the name the client gives itself:
+  Argo CD shows a declared desktop to whoever may view its
+  Application, past RBAC, and an address says where a person is. The
+  manager logs them, one line naming the desktop.
+- Nor an error's text, which may hold the pod IP or the manager's
+  user: the desktop says what failed, the request says why.
 - The owner reads it by name. They may not watch, so neither
   `oc get -w` nor `oc wait`: read it again until `phase` is final and
   `request` names theirs.
@@ -688,7 +693,7 @@ empty otherwise.
 claim holds.
 `status.pairing` is the owner's last pairing request: its name and
 client, Pending, Paired or Failed, why, and when it was requested.
-Never its PIN.
+Never its PIN, nor the client's address.
 `status.restart` is the last restart request rolled out.
 
 ## Exposure
@@ -807,10 +812,6 @@ cluster: the deskube-images README.
 - A pending VdiPairing's PIN is read by whoever may read VdiPairings
   in the namespace, for up to ten minutes, and pairs the first client
   that presents it: admins, and the pairing viewer and editor roles.
-- `status.pairing.message` names the paired client and its address.
-  Whoever reads the desktop reads them: its owner, admins, the desktop
-  viewer role, and, for a desktop in git, whoever may view its Argo CD
-  Application.
 - An owner may make requests without end: each wakes the desktop it
   names for a pass. A ResourceQuota on
   `count/vdipairings.vdi.desku.be` bounds them.

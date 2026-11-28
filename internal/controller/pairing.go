@@ -17,8 +17,8 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
-	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -122,7 +122,7 @@ func (r *VdiInstanceReconciler) reconcilePairing(
 	}
 
 	before := vdi.DeepCopy()
-	again := r.stepPairing(ctx, vdi, served)
+	again, detail := r.stepPairing(ctx, vdi, served)
 	if !equality.Semantic.DeepEqual(before.Status.Pairing, vdi.Status.Pairing) {
 		if err := r.Status().Patch(ctx, vdi, client.MergeFrom(before)); err != nil {
 			return ctrl.Result{}, err
@@ -130,7 +130,7 @@ func (r *VdiInstanceReconciler) reconcilePairing(
 	}
 	if st := vdi.Status.Pairing; served != nil {
 		if st.Phase == vdiv1alpha1.PairingPending {
-			err = r.reportPairing(ctx, served, st)
+			err = r.reportPairing(ctx, served, st.Phase, cmp.Or(detail, st.Message))
 		} else {
 			err = r.endPairing(ctx, served, st.Phase, st.Message)
 		}
@@ -196,16 +196,17 @@ func tracks(st *vdiv1alpha1.PairingStatus, p *vdiv1alpha1.VdiPairing) bool {
 }
 
 // stepPairing moves the served request one step on and returns when to
-// look again, zero when nothing waits.
+// look again, zero when nothing waits, and what the request alone may
+// say beyond the desktop's message.
 func (r *VdiInstanceReconciler) stepPairing(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, req *vdiv1alpha1.VdiPairing,
-) time.Duration {
+) (time.Duration, string) {
 	st := vdi.Status.Pairing
 	if req == nil {
 		if st != nil && st.Phase == vdiv1alpha1.PairingPending {
 			setPairing(st, vdiv1alpha1.PairingFailed, "withdrawn before Sunshine accepted it")
 		}
-		return 0
+		return 0, ""
 	}
 	if !tracks(st, req) {
 		seen := metav1.Now()
@@ -218,41 +219,47 @@ func (r *VdiInstanceReconciler) stepPairing(
 		vdi.Status.Pairing = st
 	}
 	if pairingFinal(st.Phase) {
-		return 0
+		return 0, ""
 	}
 	left := pairingTTL - time.Since(st.RequestedAt.Time)
 	if left <= 0 {
 		setPairing(st, vdiv1alpha1.PairingFailed, "expired, Moonlight gave up waiting for the PIN")
-		return 0
+		return 0, ""
 	}
 	if vdi.Status.Phase != vdiv1alpha1.PhaseReady {
 		setPairing(st, vdiv1alpha1.PairingPending, "desktop is not ready")
-		return left
+		return left, ""
 	}
-	phase, message := r.approve(ctx, vdi, req)
+	phase, message, detail := r.approve(ctx, vdi, req)
 	setPairing(st, phase, message)
 	if phase == vdiv1alpha1.PairingPending {
-		return min(requeuePairing, left)
+		return min(requeuePairing, left), detail
 	}
-	return 0
+	return 0, ""
 }
 
 // approve submits the PIN for each client waiting on Sunshine; the first
 // one it is accepted for is paired.
+// message goes on the desktop, and Argo CD shows it to whoever may view
+// a declared desktop's Application, past RBAC: it names no address, no
+// user, and no client but by the name its owner chose. An error's text
+// may hold the pod IP or the manager's user, so it is the detail, for
+// the request alone, which only admins read. The paired client's address
+// goes to the log.
 func (r *VdiInstanceReconciler) approve(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, req *vdiv1alpha1.VdiPairing,
-) (vdiv1alpha1.PairingPhase, string) {
+) (phase vdiv1alpha1.PairingPhase, message, detail string) {
 	pod, err := r.findPod(ctx, vdi)
 	if err != nil {
-		return vdiv1alpha1.PairingPending, err.Error()
+		return vdiv1alpha1.PairingPending, "the desktop pod cannot be read", err.Error()
 	}
 	host, err := r.sunshineHost(vdi, pod)
 	if err != nil {
-		return vdiv1alpha1.PairingPending, err.Error()
+		return vdiv1alpha1.PairingPending, "Sunshine cannot be reached yet", err.Error()
 	}
 	secret := &corev1.Secret{}
 	if err := r.Get(ctx, client.ObjectKey{Name: adminSecretName(vdi), Namespace: vdi.Namespace}, secret); err != nil {
-		return vdiv1alpha1.PairingPending, "admin secret: " + err.Error()
+		return vdiv1alpha1.PairingPending, "the admin secret cannot be read", "admin secret: " + err.Error()
 	}
 	newClient := r.AdminClient
 	if newClient == nil {
@@ -264,10 +271,10 @@ func (r *VdiInstanceReconciler) approve(
 
 	pending, err := api.PendingPairings(ctx)
 	if err != nil {
-		return vdiv1alpha1.PairingPending, "admin API: " + err.Error()
+		return vdiv1alpha1.PairingPending, adminAPIFailed, "admin API: " + err.Error()
 	}
 	if len(pending) == 0 {
-		return vdiv1alpha1.PairingPending, "no Moonlight client is waiting for a PIN"
+		return vdiv1alpha1.PairingPending, "no Moonlight client is waiting for a PIN", ""
 	}
 	name := req.Spec.ClientName
 	if name == "" {
@@ -276,24 +283,27 @@ func (r *VdiInstanceReconciler) approve(
 	for _, p := range pending {
 		ok, err := api.ApprovePairing(ctx, p.ID, req.Spec.PIN, name)
 		if err != nil {
-			return vdiv1alpha1.PairingPending, "admin API: " + err.Error()
+			return vdiv1alpha1.PairingPending, adminAPIFailed, "admin API: " + err.Error()
 		}
 		if ok {
-			logf.FromContext(ctx).Info("paired client", "client", p.Name, "address", p.Address)
-			return vdiv1alpha1.PairingPaired, fmt.Sprintf("paired %s from %s", p.Name, p.Address)
+			logf.FromContext(ctx).Info("paired a Moonlight client", "desktop", client.ObjectKeyFromObject(vdi),
+				"request", req.Name, "client", p.Name, "address", p.Address)
+			return vdiv1alpha1.PairingPaired, "paired as " + name, ""
 		}
 	}
-	return vdiv1alpha1.PairingFailed, "PIN rejected, start pairing again in Moonlight"
+	return vdiv1alpha1.PairingFailed, "PIN rejected, start pairing again in Moonlight", ""
 }
+
+const adminAPIFailed = "Sunshine's admin API did not answer"
 
 // reportPairing shows an admin how a pending request stands.
 func (r *VdiInstanceReconciler) reportPairing(
-	ctx context.Context, p *vdiv1alpha1.VdiPairing, st *vdiv1alpha1.PairingStatus,
+	ctx context.Context, p *vdiv1alpha1.VdiPairing, phase vdiv1alpha1.PairingPhase, message string,
 ) error {
-	if p.Status.Phase == st.Phase && p.Status.Message == st.Message {
+	if p.Status.Phase == phase && p.Status.Message == message {
 		return nil
 	}
-	p.Status.Phase, p.Status.Message = st.Phase, st.Message
+	p.Status.Phase, p.Status.Message = phase, message
 	return client.IgnoreNotFound(r.Status().Update(ctx, p))
 }
 
