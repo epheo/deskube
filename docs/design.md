@@ -99,6 +99,10 @@ its pairing fails and its web UI takes the first password anyone sets.
 
 ### Pairing
 
+The PIN is a person's use written on a desktop git may declare. A
+sync keeps it, or not, by how it applies: README lists the modes, and
+`internal/controller/gitops_test.go` holds them.
+
 The owner writes the PIN Moonlight shows into `spec.pairing` of their
 own desktop.
 RBAC by resourceName already keeps it there; the VdiPairing it replaces
