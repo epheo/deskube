@@ -24,6 +24,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -168,6 +169,9 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 	if err != nil {
 		return err
 	}
+	if resp.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("%s %s: %w", method, path, ErrUnauthorized)
+	}
 	if resp.StatusCode/100 != 2 {
 		return fmt.Errorf("%s %s: %s", method, path, resp.Status)
 	}
@@ -227,6 +231,28 @@ func (c *Client) PairedClients(ctx context.Context) ([]PairedClient, error) {
 		return nil, err
 	}
 	return out.Clients, nil
+}
+
+// ErrUnauthorized is Sunshine refusing the admin credentials.
+var ErrUnauthorized = errors.New("admin credentials refused")
+
+// ChangePassword makes next the admin password, in place of the one the
+// client logs in with. Sunshine stores and reloads it, no restart.
+func (c *Client) ChangePassword(ctx context.Context, next string) error {
+	in := map[string]string{
+		"currentUsername": c.username, "currentPassword": c.password,
+		"newUsername": c.username, "newPassword": next, "confirmNewPassword": next,
+	}
+	var out struct {
+		Status bool `json:"status"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/api/password", in, &out); err != nil {
+		return err
+	}
+	if !out.Status {
+		return fmt.Errorf("POST /api/password: status false")
+	}
+	return nil
 }
 
 func (c *Client) post(ctx context.Context, path string) error {

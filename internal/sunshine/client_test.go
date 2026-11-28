@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -165,6 +166,51 @@ func TestUnpairAPI(t *testing.T) {
 	want := []string{"GET /api/clients/list", "POST /api/apps/close", "POST /api/clients/unpair-all", "GET /api/clients/list"}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("calls %v, want %v", calls, want)
+	}
+}
+
+// As savePassword at f787dcf: basic auth and the body's current
+// password must both be Sunshine's.
+func TestChangePassword(t *testing.T) {
+	password := "old"
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, pass, ok := r.BasicAuth(); !ok || user != "admin" || pass != password {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"status_code":401,"status":false,"error":"Unauthorized"}`))
+			return
+		}
+		var in map[string]string
+		if r.Method+" "+r.URL.Path != "POST /api/password" || json.NewDecoder(r.Body).Decode(&in) != nil {
+			http.NotFound(w, r)
+			return
+		}
+		if in["currentUsername"] != "admin" || in["currentPassword"] != password {
+			http.Error(w, `{"status":false,"error":"Invalid Current Credentials"}`, http.StatusBadRequest)
+			return
+		}
+		if in["newUsername"] != "admin" || in["newPassword"] == "" || in["newPassword"] != in["confirmNewPassword"] {
+			http.Error(w, `{"status":false,"error":"Password Mismatch"}`, http.StatusBadRequest)
+			return
+		}
+		password = in["newPassword"]
+		_, _ = w.Write([]byte(`{"status":true}`))
+	}))
+	defer srv.Close()
+	host, webPort := splitHostPort(t, srv.URL)
+	ctx := context.Background()
+
+	if err := NewClient(host, webPort-OffsetWeb, "admin", "old").ChangePassword(ctx, "new"); err != nil {
+		t.Fatal(err)
+	}
+	if password != "new" {
+		t.Fatalf("password %q, want new", password)
+	}
+	err := NewClient(host, webPort-OffsetWeb, "admin", "old").ChangePassword(ctx, "newer")
+	if !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("the old password: %v, want ErrUnauthorized", err)
+	}
+	if _, err := NewClient(host, webPort-OffsetWeb, "admin", "old").PairedClients(ctx); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("a login with the old password: %v, want ErrUnauthorized", err)
 	}
 }
 
