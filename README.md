@@ -435,7 +435,9 @@ While a session runs, the change waits for it to end:
   `waiting for the session to end: image`;
 - the change goes in a second after the manager sees the session end,
   or when the desktop stops;
-- `running: false` stops a desktop at once, session or not.
+- `running: false` stops a desktop at once, session or not;
+- a restart request goes in at once too, the waiting change with it:
+  see Restarting a desktop.
 
 Before a restart the operator asks Sunshine again, so a session
 started since the last probe keeps its pod too.
@@ -447,6 +449,24 @@ A desktop without a ready pod has no session: it takes the change at
 once.
 The Service, NetworkPolicy and owner Role follow at once; only the pod
 waits.
+
+## Restarting a desktop
+
+Annotation `vdi.desku.be/restart` asks for a restart: any non-empty
+value, a new one per request, such as the time.
+
+    oc annotate vdiinstance alice-desk --overwrite vdi.desku.be/restart=2026-11-28T10:00:00Z
+
+- Whoever may patch the desktop may: its owner, through the owner
+  Role, and admins. A pool's desktop asks for no `seat`.
+- It ends a session: the restart goes in at once, as `running: false`
+  does, and takes any change waiting for the session with it.
+- A stopped desktop stays stopped: a restart never starts one.
+- `status.restart` is the last value the operator rolled out. Until it
+  matches the annotation, the restart is still to come.
+- The operator never removes the annotation. The same value again
+  restarts nothing, and nor does removing it.
+- Deleting the pod by hand is no restart: see Known gaps.
 
 ## Owners
 
@@ -594,6 +614,7 @@ empty otherwise.
 claim holds.
 `status.pairing` is the last pairing request: its PIN, Pending, Paired
 or Failed, and why.
+`status.restart` is the last restart request rolled out.
 
 ## Exposure
 
@@ -739,6 +760,10 @@ cluster: the deskube-images README.
   not run on a cluster yet.
 - A desktop deleted and made again under its name reports `HomeApply`
   until garbage collection has removed the old home.
+- Deleting a desktop's pod by hand can run two pods on one home for up
+  to 10 seconds: its ReplicaSet starts the next one while the old one
+  terminates, and on one node both mount the ReadWriteOnce home.
+  Restart with `vdi.desku.be/restart` instead.
 
 ## License
 

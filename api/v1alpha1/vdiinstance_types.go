@@ -249,6 +249,11 @@ type VdiInstanceStatus struct {
 	// Pairing reports the last PIN handed over in spec.pairing.
 	// +optional
 	Pairing *PairingStatus `json:"pairing,omitempty"`
+	// Restart is the last vdi.desku.be/restart annotation the operator
+	// rolled out, once the Deployment's pod template carries it. While
+	// the annotation holds another value, its restart is still to come.
+	// +optional
+	Restart string `json:"restart,omitempty"`
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// +optional

@@ -494,9 +494,11 @@ func (r *VdiInstanceReconciler) ensureDeployment(
 		current := dep.Spec.Template.DeepCopy()
 		dep.Spec.Template.Labels = labels
 		fillPodSpec(vdi, settings, &dep.Spec.Template.Spec, pullSecrets, seccomp)
+		restart := stampRestart(vdi, &dep.Spec.Template)
 		// A new template restarts the pod and would end the session under
-		// its user. Without a ready pod there is no session to end.
-		if dep.UID != "" && running && dep.Status.ReadyReplicas > 0 {
+		// its user. Without a ready pod there is no session to end. A
+		// restart request ends it on purpose, held changes included.
+		if dep.UID != "" && running && !restart && dep.Status.ReadyReplicas > 0 {
 			if changes := templateChanges(current, &dep.Spec.Template); len(changes) > 0 {
 				reason, read, holdErr := r.sessionHold(ctx, vdi)
 				if holdErr != nil {
@@ -826,6 +828,7 @@ func (r *VdiInstanceReconciler) updateStatus(
 ) (ctrl.Result, error) {
 	vdi.Status.AdminSecret = adminSecretName(vdi)
 	vdi.Status.ObservedGeneration = vdi.Generation
+	vdi.Status.Restart = dep.Spec.Template.Annotations[annotationRestart]
 
 	pod, err := r.findPod(ctx, vdi)
 	if err != nil {
