@@ -132,6 +132,26 @@ func (r *VdiInstanceReconciler) desktopGone(ctx context.Context, desktop client.
 	return nil
 }
 
+// beginPass does what no early return of a pass may skip: it takes the
+// owner's bindings from a former owner, and settles which claim, if
+// any, starts and stops the desktop.
+func (r *VdiInstanceReconciler) beginPass(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
+) (*vdiv1alpha1.VdiClaim, error) {
+	if err := r.revokeFormerOwner(ctx, vdi); err != nil {
+		return nil, err
+	}
+	claim, err := r.desktopClaim(ctx, vdi)
+	if err != nil {
+		return nil, err
+	}
+	if claim != nil || !ptr.Deref(vdi.Spec.Running, true) {
+		// A claim decides now, or git turned the desktop off: the idle stop is over.
+		vdi.Status.IdleStopped = nil
+	}
+	return claim, nil
+}
+
 // wantsRunning is the power state a desktop takes. Git declares
 // spec.running; its owner's claim stops it on top, or the idle stop when
 // no claim holds it. A pool carries its claim's running onto
