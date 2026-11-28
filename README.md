@@ -449,8 +449,6 @@ cluster: the deskube-images README.
 - A PIN approves the first waiting client Sunshine accepts it for.
   Whoever can read it can race the owner's Moonlight: see Owners.
 - Pools are proven in envtest only, on no cluster yet.
-- The console plugin does not know pools. Its Start and Stop write the
-  desktop, where a pool puts back what the claim says.
 - A desktop deleted and made again under its name reports `HomeApply`
   until garbage collection has removed the old home.
 
