@@ -47,6 +47,9 @@ const (
 type PairingClient interface {
 	PendingPairings(ctx context.Context) ([]sunshine.PendingPairing, error)
 	ApprovePairing(ctx context.Context, id, pin, name string) (bool, error)
+	CloseApp(ctx context.Context) error
+	UnpairAll(ctx context.Context) error
+	PairedClients(ctx context.Context) ([]sunshine.PairedClient, error)
 }
 
 // NewPairingClient builds the admin API client for one desktop.
@@ -249,6 +252,10 @@ func (r *VdiInstanceReconciler) stepPairing(
 		setPairing(st, vdiv1alpha1.PairingFailed, pairingExpired)
 		return 0, ""
 	}
+	if unpairing(vdi) {
+		setPairing(st, vdiv1alpha1.PairingPending, "waiting for the former owner's clients to be removed")
+		return left, ""
+	}
 	if vdi.Status.Phase != vdiv1alpha1.PhaseReady {
 		setPairing(st, vdiv1alpha1.PairingPending, "desktop is not ready")
 		return left, ""
@@ -272,26 +279,10 @@ func (r *VdiInstanceReconciler) stepPairing(
 func (r *VdiInstanceReconciler) approve(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, req *vdiv1alpha1.VdiPairing,
 ) (phase vdiv1alpha1.PairingPhase, message, detail string) {
-	pod, err := r.findPod(ctx, vdi)
-	if err != nil {
-		return vdiv1alpha1.PairingPending, "the desktop pod cannot be read", err.Error()
+	api, message, detail := r.adminAPI(ctx, vdi)
+	if api == nil {
+		return vdiv1alpha1.PairingPending, message, detail
 	}
-	host, err := r.sunshineHost(vdi, pod)
-	if err != nil {
-		return vdiv1alpha1.PairingPending, "Sunshine cannot be reached yet", err.Error()
-	}
-	secret := &corev1.Secret{}
-	if err := r.Get(ctx, client.ObjectKey{Name: adminSecretName(vdi), Namespace: vdi.Namespace}, secret); err != nil {
-		return vdiv1alpha1.PairingPending, "the admin secret cannot be read", "admin secret: " + err.Error()
-	}
-	newClient := r.AdminClient
-	if newClient == nil {
-		newClient = func(host string, basePort int32, username, password string) PairingClient {
-			return sunshine.NewClient(host, basePort, username, password)
-		}
-	}
-	api := newClient(host, vdi.Status.BasePort, string(secret.Data["username"]), string(secret.Data["password"]))
-
 	pending, err := api.PendingPairings(ctx)
 	if err != nil {
 		return vdiv1alpha1.PairingPending, adminAPIFailed, "admin API: " + err.Error()
@@ -318,6 +309,32 @@ func (r *VdiInstanceReconciler) approve(
 }
 
 const adminAPIFailed = "Sunshine's admin API did not answer"
+
+// adminAPI is the desktop's Sunshine admin API, nil when it cannot be
+// reached yet: message then says what for the desktop, detail why.
+func (r *VdiInstanceReconciler) adminAPI(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
+) (api PairingClient, message, detail string) {
+	pod, err := r.findPod(ctx, vdi)
+	if err != nil {
+		return nil, "the desktop pod cannot be read", err.Error()
+	}
+	host, err := r.sunshineHost(vdi, pod)
+	if err != nil {
+		return nil, "Sunshine cannot be reached yet", err.Error()
+	}
+	secret := &corev1.Secret{}
+	if err := r.Get(ctx, client.ObjectKey{Name: adminSecretName(vdi), Namespace: vdi.Namespace}, secret); err != nil {
+		return nil, "the admin secret cannot be read", "admin secret: " + err.Error()
+	}
+	newClient := r.AdminClient
+	if newClient == nil {
+		newClient = func(host string, basePort int32, username, password string) PairingClient {
+			return sunshine.NewClient(host, basePort, username, password)
+		}
+	}
+	return newClient(host, vdi.Status.BasePort, string(secret.Data["username"]), string(secret.Data["password"])), "", ""
+}
 
 // reportPairing shows an admin how a pending request stands.
 func (r *VdiInstanceReconciler) reportPairing(

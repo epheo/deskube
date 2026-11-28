@@ -142,12 +142,16 @@ func (r *VdiInstanceReconciler) desktopGone(ctx context.Context, desktop client.
 }
 
 // beginPass does what no early return of a pass may skip: it takes the
-// owner's bindings from a former owner, and settles which claim, if
-// any, starts and stops the desktop.
+// owner's bindings from a former owner, closes the desktop to the former
+// owner's clients, and settles which claim, if any, starts and stops
+// the desktop.
 func (r *VdiInstanceReconciler) beginPass(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
 ) (*vdiv1alpha1.VdiClaim, error) {
 	if err := r.revokeFormerOwner(ctx, vdi); err != nil {
+		return nil, err
+	}
+	if err := r.closeToFormerClients(ctx, vdi); err != nil {
 		return nil, err
 	}
 	claim, err := r.desktopClaim(ctx, vdi)

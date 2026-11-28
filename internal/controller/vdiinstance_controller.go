@@ -64,6 +64,9 @@ const (
 	// ConditionUpdatePending is not part of Ready either: True while a pod
 	// change waits for the session to end.
 	ConditionUpdatePending = "UpdatePending"
+	// ConditionUnpairPending is True while the former owner's clients are
+	// removed, and the desktop takes no client. Ready is False meanwhile.
+	ConditionUnpairPending = "UnpairPending"
 
 	labelInstance = "vdi.desku.be/instance"
 	adminUser     = "admin"
@@ -272,6 +275,11 @@ func (r *VdiInstanceReconciler) reconcile(
 	case held != nil && vdi.Status.SessionState != sessionBusy:
 		// This pass saw the session end; the next one changes the pod.
 		result.RequeueAfter = time.Second
+	}
+	if unpairing(vdi) {
+		if result, err = r.unpairFormerClients(ctx, vdi, &settings, result); err != nil {
+			return result, err
+		}
 	}
 	return r.reconcilePairing(ctx, vdi, served, result)
 }
@@ -900,7 +908,11 @@ func (r *VdiInstanceReconciler) updateStatus(
 	}
 
 	ready := podReady && streaming && host != ""
-	setCondition(vdi, ConditionReady, ready, "Aggregate", "")
+	reason = "Aggregate"
+	if ready && unpairing(vdi) {
+		ready, reason = false, ConditionUnpairPending
+	}
+	setCondition(vdi, ConditionReady, ready, reason, "")
 
 	idleLeft, stopped, err := r.trackIdle(ctx, vdi, claim, settings.IdleTimeout, running, ready)
 	if err != nil {
