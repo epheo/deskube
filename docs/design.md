@@ -228,6 +228,7 @@ makes the desktop for it.
       subjects:     [{kind: User | Group, name}]   who may claim
       idleTimeout:  30m                       over the class's
       releaseAfter: 720h                      Personal only; unset never
+      closed:       false                     true: no desktop for a new claim, no warm one
 
     VdiPool status:
       held, warm, free                        add up to seats, less the desktops being deleted
@@ -257,7 +258,7 @@ A desktop made by hand keeps the idle stop that writes its own
 A pool's desktop is a VdiInstance:
 
 - controlled by the pool through its owner reference, so deleting the
-  pool deletes it;
+  pool would delete it, home included: see Deleting a pool;
 - labeled `vdi.desku.be/pool`, and `vdi.desku.be/claim` and
   `vdi.desku.be/claim-uid` once held. The UID, not the name: a claim
   made under the name of a deleted one gets no desktop of its
@@ -396,15 +397,105 @@ ensureHome refuses a home another desktop controls and reports
 HomeApply until it is gone. The Deployment comes after the home, so
 the old pod is not kept either.
 
-Deleting a pool: its desktops, Role and RoleBindings go by owner
-reference. Its claims carry none, people make them. The controller
-deletes them when the pool is gone, after reading past the cache that
-it is.
-No finalizer on the pool: it would cost patch on pools.
+Deleting a pool.
+Its desktops, Role and RoleBindings carry its owner reference: they
+would go with it, the desktops' homes included.
+A prune by Argo CD, or any delete, would take people's files as a
+side effect.
+So a pool that holds desktops is not deleted. Its people give them
+back, or an admin deletes its claims, first: destroying people's files
+takes an explicit act on each.
+
+The deletion policy, `config/policy/vdipool_deletion.yaml`, refuses a
+delete while `status.held` is above 0.
+
+- Held counts the claims Bound, stopped ones included.
+- Warm desktops and waiting or refused claims hold nobody's files and
+  do not count.
+- A pool no pass has served has no status, and goes.
+- Only the manager writes status: the shipped roles read it.
+- Nobody is exempt by a verb, cluster admins included.
+- An orphaning delete is refused too: it would leave desktops nothing
+  counts, and claims no pool serves.
+- The message names the pool, what it holds, and the next step: set
+  spec.closed, delete its VdiClaims, then the pool.
+- A finalizer would not hold. Argo CD prunes in the foreground, and
+  the garbage collector deletes the dependents of a pool deleted in
+  the foreground first, whatever other finalizer it carries. It would
+  also cost patch on pools.
+
+The carve-out: a namespace being deleted,
+`namespaceObject.status.phase == 'Terminating'`.
+Everything in it goes anyway.
+The namespace controller deletes in no order. Refused, it would wait
+on the manager to count the claims it deleted, and forever were the
+manager gone.
+A variable, not a matchCondition: those get no namespaceObject.
+The policy reads the namespace from the API server's cache: the first
+deletes may be refused, and the namespace controller tries again.
+A spec plays the namespace controller and the garbage collector:
+pools, claims or desktops first, and with the manager gone, the
+namespace empties.
+
+The count is written before the bind.
+Written after, a delete that read the old count would pass, and the
+garbage collector take the desktop just given: a warm one is ready to
+dial the moment it is handed over.
+A pass that gives a desktop to a claim first writes `status.held`,
+with the pool's resourceVersion as a precondition.
+The API server checks a delete against the pool as stored, in one
+compare and swap. So one of two:
+
+- the count lands first, and the delete is refused;
+- the delete lands first: the pool is gone or being deleted, the
+  write fails, and nothing is bound.
+
+The write is sent even when the count stands: the cache may hold a
+count the pool no longer has, and only the lock tells.
+What is left: a claim not yet seen when its pool goes. It holds
+nothing, and waits, "VdiPool <name> does not exist".
+
+`spec.closed` is how a pool is emptied for good.
+Without it, an admin who deletes claims races people who claim again:
+emptying `subjects` does not stop those entitled elsewhere, and
+`seats` cannot go below 1.
+Closed, the pool gives no desktop to a claim that holds none, and
+keeps no warm desktop. Those that hold one keep it, and their start
+and stop.
+Enforced where claims are seated, not at admission: a claim on a
+closed pool waits in its place in the queue, as on a full pool.
+
+Once a pool is gone the controller deletes its claims, after reading
+past the cache that it is: claims carry no owner reference, people
+make them.
+Under the policy those are the waiting and refused ones, unless the
+namespace goes too.
 A claim no pool ever saw, `status.observedGeneration` unset, is kept
 and waits: its pool may be yet to come.
-Cost: a pool deleted and made again within the same moment may serve
-claims of its predecessor.
+A claim whose desktop outlived the pool is kept too, and says the
+pool is gone: the claim is its person's record of the desktop.
+A desktop outlives its pool
+
+- orphaned, where the policy is not deployed, or once a cluster admin
+  wrote the count;
+- for as long as the garbage collector takes.
+
+The claim goes on the pass after its desktop does. A collected desktop's
+deletion wakes its pool by owner reference; an orphaned one's does
+not, and its claim waits for its person or an admin.
+
+Costs:
+
+- `status.held` falls on the pass after the claims go. With the manager down a
+  drained pool waits for it, unless its namespace goes.
+- One more status write for each pass that binds. On a cache behind
+  the pool, the bind waits a second.
+- A pass that fails after the count leaves it high until the next: the
+  pool is refused a little longer.
+- A pool deleted and made again within the same moment may serve
+  claims of its predecessor.
+- The API server's cleanup of a deleted CRD asks no admission policy:
+  deleting the VdiPool CRD deletes every pool, and their desktops.
 
 Entitlement, for a pool with subjects:
 
