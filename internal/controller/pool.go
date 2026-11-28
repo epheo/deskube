@@ -833,9 +833,14 @@ func (r *VdiInstanceReconciler) idleClaim(ctx context.Context, vdi *vdiv1alpha1.
 	return r.Patch(ctx, claim, stopped)
 }
 
-// poolOfClaim names the pool a claim event concerns.
+// poolOfClaim names the pool a claim event concerns. A desktop's claim
+// names none: served as a pool named "", it would pass for the claim of
+// a pool that is gone, and be deleted.
 func poolOfClaim(_ context.Context, obj client.Object) []reconcile.Request {
 	claim := obj.(*vdiv1alpha1.VdiClaim)
+	if claim.Spec.PoolName == "" {
+		return nil
+	}
 	pool := types.NamespacedName{Name: claim.Spec.PoolName, Namespace: claim.Namespace}
 	return []reconcile.Request{{NamespacedName: pool}}
 }

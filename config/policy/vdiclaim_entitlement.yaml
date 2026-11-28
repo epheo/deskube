@@ -1,12 +1,14 @@
-# A pool's users hold create, update, patch and delete on every claim of
-# the namespace through RBAC, which cannot tell one claim from another,
-# nor one pool. A person claims in their own name, from a pool they may
-# use, starts and stops their own claim, and deletes it. Whoever holds
-# the verb assign on the pool acts for anyone: admins, and the manager,
-# which stops and releases desktops.
-# Whoever may delete the pool may change and delete its claims, not
-# make one: the namespace controller empties a namespace, and the
-# garbage collector takes its own finalizer off a claim.
+# People hold create, update, patch and delete on every claim of the
+# namespace through RBAC, which cannot tell one claim from another, nor
+# one pool or desktop. A person claims in their own name, from a pool
+# they may use or on a desktop they may write, starts and stops their
+# own claim, and deletes it. Whoever holds the verb assign acts for
+# anyone: admins, and the manager, which stops and releases desktops.
+# Whoever may delete the pool or the desktop may change and delete its
+# claims, not make one: the namespace controller empties a namespace,
+# and the garbage collector takes its own finalizer off a claim.
+# A policy cannot read the desktop: the manager refuses a claim whose
+# user is not the desktop's owner.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -22,16 +24,28 @@ spec:
   variables:
   - name: claim
     expression: "request.operation == 'DELETE' ? oldObject : object"
+  - name: onDesktop
+    expression: variables.claim.spec.?desktopName.orValue('') != ''
   - name: pool
     expression: >-
       authorizer.group('vdi.desku.be').resource('vdipools')
-      .namespace(request.namespace).name(variables.claim.spec.poolName)
+      .namespace(request.namespace).name(variables.claim.spec.?poolName.orValue(''))
+  - name: desktop
+    expression: >-
+      authorizer.group('vdi.desku.be').resource('vdiinstances')
+      .namespace(request.namespace).name(variables.claim.spec.?desktopName.orValue(''))
+  # A desktop is in no pool to assign on: it takes assign on every pool
+  # of the namespace, as the claim editor role grants.
   - name: assigns
-    expression: variables.pool.check('assign').allowed()
+    expression: >-
+      variables.onDesktop ?
+      authorizer.group('vdi.desku.be').resource('vdipools').namespace(request.namespace).check('assign').allowed() :
+      variables.pool.check('assign').allowed()
   - name: actsForAnyone
     expression: >-
       variables.assigns ||
-      (request.operation != 'CREATE' && variables.pool.check('delete').allowed())
+      (request.operation != 'CREATE' &&
+      (variables.onDesktop ? variables.desktop : variables.pool).check('delete').allowed())
   - name: own
     expression: variables.claim.spec.user == request.userInfo.username
   - name: heldToRunning
@@ -41,9 +55,15 @@ spec:
     message: spec.user must be your own username
     reason: Forbidden
   - expression: >-
-      request.operation == 'DELETE' || variables.actsForAnyone ||
+      request.operation == 'DELETE' || variables.actsForAnyone || variables.onDesktop ||
       variables.pool.check('use').allowed()
     messageExpression: "'you may not use VdiPool ' + variables.claim.spec.poolName"
+    reason: Forbidden
+  # The owner Role grants update on the one desktop, by name.
+  - expression: >-
+      request.operation == 'DELETE' || variables.actsForAnyone || !variables.onDesktop ||
+      variables.desktop.check('update').allowed()
+    messageExpression: "'only the owner of VdiInstance ' + variables.claim.spec.desktopName + ' may claim it'"
     reason: Forbidden
   - expression: request.operation != 'DELETE' || variables.actsForAnyone || variables.own
     message: only its user may delete a claim
@@ -52,6 +72,9 @@ spec:
   # internal/controller/policy_test.go fails on a field left out.
   - expression: "!variables.heldToRunning || object.spec.?poolName == oldObject.spec.?poolName"
     message: only who may assign on the pool may change spec.poolName
+    reason: Forbidden
+  - expression: "!variables.heldToRunning || object.spec.?desktopName == oldObject.spec.?desktopName"
+    message: only who may assign may change spec.desktopName
     reason: Forbidden
   - expression: "!variables.heldToRunning || object.spec.?user == oldObject.spec.?user"
     message: only who may assign on the pool may change spec.user
