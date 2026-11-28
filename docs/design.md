@@ -1009,6 +1009,9 @@ On one node both mount the ReadWriteOnce home, and both desktops
 write it.
 Recreate ends the old pod before the new one starts, but only on a
 template change.
+It waits for the old pod to be terminal, not for its object to go:
+on hetznet the old pod was Succeeded before the new one was made,
+and its object was deleted 2 seconds later.
 So a restart is a template change the operator makes.
 
 - `vdi.desku.be/restart` on the desktop asks for one: any non-empty
@@ -1042,6 +1045,10 @@ An annotation, not a spec field:
 - Removed, it leaves the last stamp in the template: no restart.
 - Cost: a sync that puts an older value back restarts the desktop once
   more. Keep the annotation out of git.
+- Cost: a pass that stops before the Deployment, a class missing for
+  one, keeps the request. It goes in when the pass gets there, and
+  ends the session running then. A client should not offer a
+  restart on such a desktop.
 - Cost: on a pool's desktop, a desktop editor without seat may end the
   session this way. They may delete the desktop as well.
 

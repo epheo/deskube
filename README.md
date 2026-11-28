@@ -475,6 +475,11 @@ made again under the name refuses it, 422: the uid is immutable.
   matches the annotation, the restart is still to come.
 - The operator never removes the annotation. The same value again
   restarts nothing, and nor does removing it.
+- A request made while the desktop's class is missing, or while a
+  pass fails before the Deployment, waits: it goes in once a pass
+  gets there, and ends whatever session runs then.
+- During a restart the old pod's object lingers a second or two
+  after it ended: two pods listed then are not two desktops.
 - Deleting the pod by hand is no restart: see Known gaps.
 
 ## Owners
