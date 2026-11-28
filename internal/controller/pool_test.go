@@ -244,6 +244,20 @@ func TestSeatClaims(t *testing.T) {
 	if len(s.warm) != 0 || s.makeWarm != 0 || len(s.remove) != 2 {
 		t.Errorf("lowered: kept %d warm, makes %d, removes %d; want the warm and the orphan removed", len(s.warm), s.makeWarm, len(s.remove))
 	}
+
+	// Closed, with seats and a warm desktop to spare: the holder keeps
+	// theirs, the next one waits, and the warm one goes.
+	closed := &vdiv1alpha1.VdiPool{ObjectMeta: pool.ObjectMeta, Spec: vdiv1alpha1.VdiPoolSpec{Seats: 3, Warm: 1, Closed: true}}
+	s = seatClaims(closed, true, sorted(claim("a", "ann", time.Minute), claim("b", "bea", time.Second)), []vdiv1alpha1.VdiInstance{
+		desktop("p-ann", "a", vdiv1alpha1.PhaseReady), desktop("p-1", "", vdiv1alpha1.PhaseReady),
+	})
+	expect("closed", phases(s), map[string]string{"a": "Bound p-ann", "b": "Waiting 1"})
+	if s.seats[1].message != "pool p is closed" {
+		t.Errorf("closed: the waiting claim says %q", s.seats[1].message)
+	}
+	if len(s.warm) != 0 || s.makeWarm != 0 || len(s.remove) != 1 || s.remove[0].Name != "p-1" {
+		t.Errorf("closed: kept %d warm, makes %d, removes %d; want the warm one removed", len(s.warm), s.makeWarm, len(s.remove))
+	}
 }
 
 // managerClient acts with the rights config/rbac gives the manager, and
@@ -1140,6 +1154,36 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		pass("late")
 		Expect(status("l1")).To(Equal(bound("late-lee")))
 		Expect(meta.IsStatusConditionTrue(poolStatus("late").Conditions, ConditionReady)).To(BeTrue())
+	})
+
+	It("gives no desktop to a new claim while closed, and keeps those it gave", func() {
+		makePool("closing", vdiv1alpha1.VdiPoolSpec{Seats: 3, Warm: 1})
+		claim("c1", "closing", "nora")
+		nora := status("c1").DesktopName
+		Expect(status("c1")).To(Equal(bound(nora)))
+		warm := warmOnes("closing")
+		Expect(warm).To(HaveLen(1))
+
+		changePool("closing", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Closed = true })
+		claim("c2", "closing", "omar")
+		Expect(status("c2")).To(Equal(vdiv1alpha1.VdiClaimStatus{
+			Phase: vdiv1alpha1.ClaimWaiting, Position: 1, ObservedGeneration: 1,
+			Message: "pool closing is closed",
+		}))
+		// The warm one is not taken, nor kept: nobody may take it.
+		collect("closing")
+		Expect(gone(&vdiv1alpha1.VdiInstance{}, warm[0])).To(BeTrue())
+		Expect(warmOnes("closing")).To(BeEmpty())
+		// Whoever holds a desktop keeps it, and starts and stops it.
+		setRunning("c1", "closing", false)
+		Expect(*desktop(nora).Spec.Running).To(BeFalse())
+		Expect(status("c1").Phase).To(Equal(vdiv1alpha1.ClaimBound))
+		Expect(counts("closing")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Stopped: 1, Free: 2, Waiting: 1}))
+
+		// Open again, it serves its queue and warms again.
+		changePool("closing", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Closed = false })
+		Expect(status("c2")).To(Equal(bound("closing-omar")))
+		Expect(warmOnes("closing")).To(HaveLen(1))
 	})
 
 	It("takes its desktops and its claims with it when deleted", func() {

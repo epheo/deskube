@@ -92,6 +92,13 @@ spec:
                   class does not exist the pool makes no desktop.
                 minLength: 1
                 type: string
+              closed:
+                description: |-
+                  Closed gives no desktop to a claim that holds none: it waits. The
+                  claims that hold one keep it. A closed pool keeps no warm desktop.
+                  Emptying a pool for good starts here: whoever is entitled
+                  elsewhere could claim again while its claims are deleted.
+                type: boolean
               idleTimeout:
                 description: |-
                   IdleTimeout goes to the pool's desktops, over the class's. A
