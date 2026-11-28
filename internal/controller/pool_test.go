@@ -1460,7 +1460,9 @@ var _ = Describe("Desktop pools", Ordered, func() {
 				})).To(Succeed())
 				Expect(passIn()).To(Succeed())
 			}
-			Expect(sweeper.Delete(ctx, pool, client.DryRunAll)).To(MatchError(ContainSubstring("holds 2 desktops")))
+			// RBAC takes effect a moment after it is created.
+			Eventually(func() error { return sweeper.Delete(ctx, pool, client.DryRunAll) }, "20s", "200ms").
+				Should(MatchError(ContainSubstring("holds 2 desktops")))
 
 			Expect(k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: space}})).To(Succeed())
 			// The policy reads the namespace from a cache.
