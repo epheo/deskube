@@ -384,7 +384,6 @@ Not done:
 
 - A subject removed from a pool keeps the desktop they hold.
 - A Shared claim stopped by its user holds its seat until deleted.
-- The console writes `running` on the desktop, which a pool overrides.
 - Nothing ran on a cluster. envtest runs no garbage collector: that a
   deleted desktop's home goes, and a deleted pool's desktops, rests on
   their owner references.
