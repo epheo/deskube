@@ -1021,6 +1021,9 @@ So a restart is a template change the operator makes.
   UpdatePending clears.
 - At zero replicas the stamp goes in and nothing starts: a restart
   never powers a desktop on.
+- A value over 64 bytes is logged and not stamped. It would be copied
+  into the Deployment, up to 10 ReplicaSets and the pod: an owner
+  churning big values would load etcd for everyone.
 - status.restart is the stamp the Deployment carries, read after the
   write. A client shows the restart as requested until the two match.
 - The controller has no predicate on VdiInstance: an annotation change
