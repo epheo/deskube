@@ -111,7 +111,7 @@ type VdiClaimStatus struct {
 // and stop of a desktop declared for them. It lives in the cluster only,
 // never in git. Deleting a pool's claim gives the desktop back: the
 // desktop and its home are deleted. Deleting a desktop's claim leaves
-// the desktop as declared.
+// the desktop as it was: stopped, it stays stopped.
 type VdiClaim struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

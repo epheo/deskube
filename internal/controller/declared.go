@@ -20,6 +20,7 @@ import (
 	"context"
 	"slices"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -150,13 +151,32 @@ func (r *VdiInstanceReconciler) beginPass(
 	if err != nil {
 		return nil, err
 	}
-	// A claim decides now, or the spec changed since the idle stop: git
-	// turned the desktop off and on, if only in two writes no pass saw
-	// apart. Read spec.running alone, the off went unseen.
-	if claim != nil || !ptr.Deref(vdi.Spec.Running, true) || vdi.Status.IdleStoppedGeneration != vdi.Generation {
-		vdi.Status.IdleStopped, vdi.Status.IdleStoppedGeneration = nil, 0
-	}
+	recordStop(vdi, claim)
 	return claim, nil
+}
+
+// recordStop keeps on the desktop the stop of the claim that holds it:
+// deleted while stopped, the claim leaves the desktop stopped, as the
+// idle stop does with no claim. Else one oc delete vdiclaims --all
+// would start every stopped desktop. One that never had a claim runs
+// as declared.
+func recordStop(vdi *vdiv1alpha1.VdiInstance, claim *vdiv1alpha1.VdiClaim) {
+	st := &vdi.Status
+	switch {
+	case !ptr.Deref(vdi.Spec.Running, true), claim != nil && ptr.Deref(claim.Spec.Running, true):
+		st.IdleStopped, st.IdleStoppedGeneration = nil, 0
+	case claim != nil:
+		if st.IdleStopped == nil {
+			now := metav1.Now()
+			st.IdleStopped = &now
+		}
+		st.IdleStoppedGeneration = vdi.Generation
+	case st.IdleStoppedGeneration != vdi.Generation:
+		// The spec changed since: git turned the desktop off and on, if
+		// only in two writes no pass saw apart. Read from spec.running
+		// alone, the off went unseen.
+		st.IdleStopped, st.IdleStoppedGeneration = nil, 0
+	}
 }
 
 // wantsRunning is the power state a desktop takes. Git declares

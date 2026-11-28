@@ -680,8 +680,11 @@ takes its owner's start and stop from a claim that names it in
 - It runs while its spec.running and the claim's both say so. With no
   claim it runs as declared.
 - releaseAfter stays a pool's: a declared desktop is never released.
-- Deleting the claim leaves the desktop as declared: it starts again
-  if git says running.
+- Deleting the claim leaves the desktop as it was. While a claim holds
+  it stopped, the stop is kept in `status.idleStopped` too, and stays
+  once the claim goes: `oc delete vdiclaims --all` would otherwise
+  start every stopped desktop. A desktop that never had a claim runs
+  as declared.
 
 The idle stop writes no desktop's spec.running, of any desktop.
 Written there, Argo CD's self-heal put it back, and started the
