@@ -22,7 +22,6 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
-	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -53,15 +52,8 @@ func installClaimUserRole() {
 	DeferCleanup(k8sClient.Delete, ctx, role)
 }
 
-func installClaimPolicy() {
-	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-	Expect(readManifest(claimPolicyFile, policy)).To(Succeed())
-	Expect(k8sClient.Create(ctx, policy)).To(Succeed())
-	DeferCleanup(k8sClient.Delete, ctx, policy)
-	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
-	Expect(readManifest(claimPolicyBindingFile, binding)).To(Succeed())
-	Expect(k8sClient.Create(ctx, binding)).To(Succeed())
-	DeferCleanup(k8sClient.Delete, ctx, binding)
+func installClaimPolicy(namespaces ...string) {
+	installPolicy(claimPolicyFile, claimPolicyBindingFile, namespaces...)
 }
 
 var _ = Describe("Claim policy", Ordered, func() {
@@ -111,7 +103,7 @@ var _ = Describe("Claim policy", Ordered, func() {
 
 	BeforeAll(func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
-		installClaimPolicy()
+		installClaimPolicy(ns)
 		installClaimUserRole()
 
 		// The entitlement is the one the reconciler hands out. The pools'

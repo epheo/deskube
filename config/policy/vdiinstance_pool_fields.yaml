@@ -1,0 +1,118 @@
+# A pool reads which desktops are its own, and who holds each, from
+# their pool, claim and claim-uid labels and their VdiPool owner
+# reference, and writes their spec from the claim. Whoever else writes
+# them decides who gets a desktop, its home and its paired clients:
+# relabeled, a desktop goes to another claim; planted, a desktop of any
+# image is handed out warm. RBAC cannot tell those fields from others,
+# and the owner fields policy skips whoever may create desktops.
+# Only whoever holds assign on each pool named, the manager, sets,
+# changes or removes them, on create and on update, and changes the
+# spec of a pool's desktop. Its owner keeps spec.pairing.
+# The garbage collector may delete desktops and create none: it drops
+# the reference of a pool deleted with orphan propagation.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vdiinstance-pool-fields
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["vdi.desku.be"]
+      apiVersions: ["*"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["vdiinstances"]
+  variables:
+  - name: labels
+    expression: object.metadata.?labels.orValue({})
+  - name: oldLabels
+    expression: "request.operation == 'UPDATE' ? oldObject.metadata.?labels.orValue({}) : {}"
+  - name: refs
+    expression: >-
+      object.metadata.?ownerReferences.orValue([]).filter(o, o.kind == 'VdiPool' &&
+      o.apiVersion.startsWith('vdi.desku.be/'))
+  - name: oldRefs
+    expression: >-
+      request.operation == 'UPDATE' ?
+      oldObject.metadata.?ownerReferences.orValue([]).filter(o, o.kind == 'VdiPool' &&
+      o.apiVersion.startsWith('vdi.desku.be/')) : []
+  # Every pool the request names, before and after.
+  - name: pools
+    expression: >-
+      (variables.refs + variables.oldRefs).map(o, o.name) +
+      [variables.labels, variables.oldLabels].filter(l, 'vdi.desku.be/pool' in l)
+      .map(l, l['vdi.desku.be/pool'])
+  # The manager names one pool alike everywhere. Names that disagree are
+  # refused: an authorizer check per name would exceed the cost limit.
+  - name: assigns
+    expression: >-
+      variables.pools.size() == 0 ||
+      (variables.pools.all(p, p == variables.pools[0]) &&
+      authorizer.group('vdi.desku.be').resource('vdipools')
+      .namespace(request.namespace).name(variables.pools[0]).check('assign').allowed())
+  - name: relabeled
+    expression: >-
+      ['vdi.desku.be/pool', 'vdi.desku.be/claim', 'vdi.desku.be/claim-uid']
+      .exists(k, variables.labels[?k] != variables.oldLabels[?k])
+  - name: collects
+    expression: >-
+      variables.refs.size() == 0 &&
+      !authorizer.group('vdi.desku.be').resource('vdiinstances')
+      .namespace(request.namespace).check('create').allowed() &&
+      authorizer.group('vdi.desku.be').resource('vdiinstances')
+      .namespace(request.namespace).name(request.name).check('delete').allowed()
+  # Read as internal/controller pooledBy reads it: the label or the reference.
+  - name: wasPooled
+    expression: >-
+      request.operation == 'UPDATE' &&
+      ('vdi.desku.be/pool' in variables.oldLabels || variables.oldRefs.size() > 0)
+  - name: heldToPool
+    expression: variables.wasPooled && !variables.assigns
+  validations:
+  - expression: "!variables.relabeled || variables.assigns"
+    message: only who may assign on the pool may set, change or remove a desktop's pool and claim labels
+    reason: Forbidden
+  - expression: variables.refs == variables.oldRefs || variables.assigns || variables.collects
+    message: only who may assign on the pool may set, change or remove a desktop's VdiPool owner reference
+    reason: Forbidden
+  # One entry per spec field but pairing.
+  # internal/controller/pool_fields_test.go fails on a field left out.
+  - expression: "!variables.heldToPool || object.spec.?className == oldObject.spec.?className"
+    message: only the pool changes spec.className of its desktop
+    reason: Forbidden
+  - expression: "!variables.heldToPool || object.spec.?image == oldObject.spec.?image"
+    message: only the pool changes spec.image of its desktop
+    reason: Forbidden
+  - expression: "!variables.heldToPool || object.spec.?imagePullPolicy == oldObject.spec.?imagePullPolicy"
+    message: only the pool changes spec.imagePullPolicy of its desktop
+    reason: Forbidden
+  - expression: "!variables.heldToPool || object.spec.?imagePullSecrets == oldObject.spec.?imagePullSecrets"
+    message: only the pool changes spec.imagePullSecrets of its desktop
+    reason: Forbidden
+  - expression: "!variables.heldToPool || object.spec.?resources == oldObject.spec.?resources"
+    message: only the pool changes spec.resources of its desktop
+    reason: Forbidden
+  - expression: "!variables.heldToPool || object.spec.?home == oldObject.spec.?home"
+    message: only the pool changes spec.home of its desktop
+    reason: Forbidden
+  - expression: "!variables.heldToPool || object.spec.?owner == oldObject.spec.?owner"
+    message: only the pool changes spec.owner of its desktop
+    reason: Forbidden
+  - expression: "!variables.heldToPool || object.spec.?running == oldObject.spec.?running"
+    message: only the pool changes spec.running of its desktop
+    reason: Forbidden
+  - expression: "!variables.heldToPool || object.spec.?idleTimeout == oldObject.spec.?idleTimeout"
+    message: only the pool changes spec.idleTimeout of its desktop
+    reason: Forbidden
+  - expression: "!variables.heldToPool || object.spec.?expose == oldObject.spec.?expose"
+    message: only the pool changes spec.expose of its desktop
+    reason: Forbidden
+  - expression: "!variables.heldToPool || object.spec.?stream == oldObject.spec.?stream"
+    message: only the pool changes spec.stream of its desktop
+    reason: Forbidden
+  - expression: "!variables.heldToPool || object.spec.?nestedSandboxes == oldObject.spec.?nestedSandboxes"
+    message: only the pool changes spec.nestedSandboxes of its desktop
+    reason: Forbidden
+  - expression: "!variables.heldToPool || object.spec.?placement == oldObject.spec.?placement"
+    message: only the pool changes spec.placement of its desktop
+    reason: Forbidden

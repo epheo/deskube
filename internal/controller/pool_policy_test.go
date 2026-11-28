@@ -44,15 +44,8 @@ var (
 	subjectsClaimsVerb = regexp.MustCompile(`^variables\.unchanged \|\| variables\.claims\.check\('(\w+)'\)\.allowed\(\)$`)
 )
 
-func installPoolDeletionPolicy() {
-	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-	Expect(readManifest(deletionPolicyFile, policy)).To(Succeed())
-	Expect(k8sClient.Create(ctx, policy)).To(Succeed())
-	DeferCleanup(k8sClient.Delete, ctx, policy)
-	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
-	Expect(readManifest(deletionPolicyBindingFile, binding)).To(Succeed())
-	Expect(k8sClient.Create(ctx, binding)).To(Succeed())
-	DeferCleanup(k8sClient.Delete, ctx, binding)
+func installPoolDeletionPolicy(namespaces ...string) {
+	installPolicy(deletionPolicyFile, deletionPolicyBindingFile, namespaces...)
 }
 
 // A policy left out of the kustomization is proven by the specs, which
@@ -171,14 +164,7 @@ var _ = Describe("Pool subjects policy", Ordered, func() {
 
 	BeforeAll(func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
-		policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-		Expect(readManifest(subjectsPolicyFile, policy)).To(Succeed())
-		Expect(k8sClient.Create(ctx, policy)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, policy)
-		binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
-		Expect(readManifest(subjectsPolicyBindingFile, binding)).To(Succeed())
-		Expect(k8sClient.Create(ctx, binding)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, binding)
+		installPolicy(subjectsPolicyFile, subjectsPolicyBindingFile, ns)
 		installClaimUserRole()
 		editors := &rbacv1.ClusterRole{}
 		Expect(readManifest(filepath.Join("..", "..", "config", "rbac", "vdipool_editor_role.yaml"), editors)).To(Succeed())

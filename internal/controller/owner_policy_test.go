@@ -46,15 +46,8 @@ var (
 		`^!variables\.(grants|grantsClaims) \|\| variables\.(desktop|secret|claims)\.check\('(\w+)'\)\.allowed\(\)$`)
 )
 
-func installOwnerGrantsPolicy() {
-	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-	Expect(readManifest(ownerGrantsPolicyFile, policy)).To(Succeed())
-	Expect(k8sClient.Create(ctx, policy)).To(Succeed())
-	DeferCleanup(k8sClient.Delete, ctx, policy)
-	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
-	Expect(readManifest(ownerGrantsPolicyBindingFile, binding)).To(Succeed())
-	Expect(k8sClient.Create(ctx, binding)).To(Succeed())
-	DeferCleanup(k8sClient.Delete, ctx, binding)
+func installOwnerGrantsPolicy(namespaces ...string) {
+	installPolicy(ownerGrantsPolicyFile, ownerGrantsPolicyBindingFile, namespaces...)
 }
 
 // The policy asks of whoever names an owner every verb the manager then
@@ -218,7 +211,7 @@ var _ = Describe("Owner grants policy", Ordered, func() {
 
 	BeforeAll(func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
-		installOwnerGrantsPolicy()
+		installOwnerGrantsPolicy(ns)
 		for right := range rights {
 			writers[right] = writer("lacks-"+strings.ReplaceAll(right, " ", "-"), right)
 		}

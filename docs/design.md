@@ -282,7 +282,7 @@ A pool's desktop is a VdiInstance:
   predecessor;
 - `className` and `idleTimeout` from the pool, `owner` and `running`
   from the claim. The pool writes those four and leaves the rest:
-  the window, a host an admin added;
+  the window, a host an admin who may assign on the pool added;
 - named `<pool>-<user>` when made for a Personal claim, the user as a
   DNS label. A username the label cannot spell whole, or that is too
   long, ends in 8 hex digits of its SHA-256, so two people never
@@ -297,6 +297,41 @@ dropped the claim label would see their desktop, paired with their
 Moonlight, handed to the next person.
 The pool counts a desktop only when it controls it: the pool label on
 a desktop made by hand is no proof.
+
+The owner policy skips whoever may create desktops, and that was not
+enough. A desktop editor who held none of what an owner is granted:
+
+- relabeled a held desktop to their own claim's name and UID: the
+  next pass handed it, its home and its paired clients to them, named
+  them its owner, and the owner Role gave them its admin Secret;
+- made a desktop with the pool label and a controller reference to
+  the pool, whose UID the view role reads, of any image: the pool
+  took it for warm and handed it to the next claim;
+- changed the image of a pool's desktop under its person.
+
+Kubernetes' own check of owner references stops none of it: any
+reference passes on create, and on update it asks delete, which
+editors hold.
+The pool fields policy, `config/policy/vdiinstance_pool_fields.yaml`,
+applies to create and update of desktops, by anyone:
+
+- the pool, claim and claim-uid labels, and a VdiPool owner reference,
+  are set, changed or removed only by whoever holds `assign` on the
+  pool named. The manager holds it; so does the claim editor role,
+  whose holders may give any claim a desktop already;
+- the spec of a desktop a pool's label or reference names changes
+  only by them too, but `spec.pairing`, its owner's.
+- the garbage collector, which may delete desktops and create none,
+  drops the reference of a pool deleted with orphan propagation. It
+  adds none, and an editor drops none.
+
+The manager names one pool alike in a desktop's label and reference.
+The policy asks `assign` on that one, and refuses names that disagree:
+an authorizer check per name exceeds CEL's cost limit at four.
+A unit test fails when a spec field is neither compared nor the
+owner's.
+Cost: an admin who only edits pools and desktops no longer edits a
+pool's desktop, nor adds a host to it: that takes `assign`.
 
 One pass serves a whole pool, so two claims never race for a seat.
 
