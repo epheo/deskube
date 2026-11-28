@@ -213,6 +213,10 @@ runtimeClassName is how a GPU runtime gets picked.
 Cost: the manager gets, lists and watches every VdiClass. A class holds
 no secret, only the names of pull secrets.
 `config/rbac` has viewer and editor ClusterRoles. Owners get nothing.
+Only the viewer roles are aggregated, into `view`. Aggregated into
+`admin`, the editor roles would let every namespace admin name any
+class, and have the manager bind a desktop to the nested-container
+SCC. `TestOnlyReadIsAggregated` holds that.
 
 ### VdiPool and VdiClaim
 
