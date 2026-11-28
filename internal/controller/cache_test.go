@@ -33,6 +33,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 	"github.com/epheo/deskube/internal/sunshine"
@@ -127,6 +128,26 @@ var _ = Describe("The manager's cache", Ordered, func() {
 			g.Expect(pods.Items[0].Name).To(Equal("desk-0"))
 		}).Should(Succeed())
 		Eventually(func() error { return cached.Get(ctx, client.ObjectKey{Name: "node-cache"}, &corev1.Node{}) }).Should(Succeed())
+	})
+
+	It("holds every pool and claim: people make claims and label nothing", func() {
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiPool{
+			ObjectMeta: metav1.ObjectMeta{Name: "cached", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiPoolSpec{ClassName: "cache-none", Seats: 1},
+		})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "cached", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "cached", User: "erin"},
+		})).To(Succeed())
+		Eventually(func() error { return cached.Get(ctx, key("cached"), &vdiv1alpha1.VdiPool{}) }).Should(Succeed())
+		Eventually(func() error { return cached.Get(ctx, key("cached"), &vdiv1alpha1.VdiClaim{}) }).Should(Succeed())
+
+		// A pass that reads through the cache serves the claim.
+		_, err := r.reconcilePool(ctx, reconcile.Request{NamespacedName: key("cached")})
+		Expect(err).NotTo(HaveOccurred())
+		claim := &vdiv1alpha1.VdiClaim{}
+		Expect(k8sClient.Get(ctx, key("cached"), claim)).To(Succeed())
+		Expect(claim.Status.Phase).To(Equal(vdiv1alpha1.ClaimWaiting))
 	})
 
 	It("adopts the unlabeled children an older manager made, in one pass", func() {

@@ -347,6 +347,65 @@ var _ = Describe("Desktop classes", Ordered, func() {
 		}, "2s", "200ms").Should(Succeed())
 	})
 
+	It("wakes a pool for its claims, its class and its desktops", func() {
+		claimStatus := func() vdiv1alpha1.VdiClaimStatus {
+			c := &vdiv1alpha1.VdiClaim{}
+			Expect(k8sClient.Get(ctx, key("wired"), c)).To(Succeed())
+			return c.Status
+		}
+		pool := &vdiv1alpha1.VdiPool{
+			ObjectMeta: metav1.ObjectMeta{Name: "wired", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiPoolSpec{ClassName: "wired", Seats: 1},
+		}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		claim := &vdiv1alpha1.VdiClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "wired", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "wired", User: "wendy"},
+		}
+		Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+		Eventually(claimStatus, "10s", "100ms").Should(HaveField("Message", "VdiClass wired does not exist"))
+
+		// No node port window: other specs count on the first ones.
+		class("wired", vdiv1alpha1.VdiClassSpec{
+			Image: testImage, Expose: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer},
+		})
+		Eventually(claimStatus, "10s", "100ms").Should(HaveField("DesktopName", "wired-wendy"))
+		// The instance controller takes the pool's desktop as any other.
+		Eventually(func() error {
+			return k8sClient.Get(ctx, key("wired-wendy-home"), &corev1.PersistentVolumeClaim{})
+		}, "10s", "100ms").Should(Succeed())
+
+		// Deleted by hand, the desktop is made again: the claim still asks.
+		desktop := &vdiv1alpha1.VdiInstance{}
+		Expect(k8sClient.Get(ctx, key("wired-wendy"), desktop)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, desktop)).To(Succeed())
+		Eventually(func(g Gomega) {
+			again := &vdiv1alpha1.VdiInstance{}
+			g.Expect(k8sClient.Get(ctx, key("wired-wendy"), again)).To(Succeed())
+			g.Expect(again.UID).NotTo(Equal(desktop.UID))
+		}, "10s", "100ms").Should(Succeed())
+
+		Expect(k8sClient.Delete(ctx, claim)).To(Succeed())
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, key("wired-wendy"), &vdiv1alpha1.VdiInstance{}))
+		}, "10s", "100ms").Should(BeTrue())
+
+		claim = &vdiv1alpha1.VdiClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "wired", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "wired", User: "wendy"},
+		}
+		Expect(k8sClient.Create(ctx, claim)).To(Succeed())
+		Eventually(claimStatus, "10s", "100ms").Should(HaveField("Phase", vdiv1alpha1.ClaimBound))
+		Expect(k8sClient.Delete(ctx, pool)).To(Succeed())
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, key("wired"), &vdiv1alpha1.VdiClaim{}))
+		}, "10s", "100ms").Should(BeTrue())
+		// envtest runs no garbage collector: the desktop would hold its class.
+		Expect(k8sClient.Get(ctx, key("wired-wendy"), desktop)).To(Succeed())
+		Expect(metav1.IsControlledBy(desktop, pool)).To(BeTrue())
+		Expect(k8sClient.Delete(ctx, desktop)).To(Succeed())
+	})
+
 	It("needs patch on classes for the finalizer, not update", func() {
 		role := &rbacv1.ClusterRole{}
 		Expect(readManifest(filepath.Join("..", "..", "config", "rbac", "role.yaml"), role)).To(Succeed())
