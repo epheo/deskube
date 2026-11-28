@@ -86,10 +86,14 @@ rules:
   - vdi.desku.be
   resources:
   - vdiclaims
+  - vdiinstances
   verbs:
+  - create
   - delete
   - get
   - list
+  - patch
+  - update
   - watch
 - apiGroups:
   - vdi.desku.be
@@ -106,18 +110,6 @@ rules:
   - get
   - list
   - patch
-  - watch
-- apiGroups:
-  - vdi.desku.be
-  resources:
-  - vdiinstances
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
   - watch
 - apiGroups:
   - vdi.desku.be
@@ -141,4 +133,5 @@ rules:
   verbs:
   - get
   - list
+  - use
   - watch
