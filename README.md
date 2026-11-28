@@ -220,10 +220,11 @@ Its user owns it as any owner does: they read its address and pair
 Moonlight on it, see Owners.
 
 - `seats` counts every desktop the pool holds, stopped and warm ones
-  included. Held, warm and free add up to it.
-- A desktop given back keeps its seat until its pod and its home are
-  gone: the next person waits those seconds, and no pod runs beyond
-  the seats.
+  included. Held, warm and free add up to it, less the desktops being
+  deleted.
+- A desktop given back leaves `HELD` at once, and keeps its seat until
+  its pod and its home are gone: only then is the seat `FREE`. The
+  next person waits those seconds, and no pod runs beyond the seats.
 - One person holds one desktop per pool. Their oldest claim wins; the
   others are `Refused` and say why.
 - A full pool keeps claims `Waiting`, oldest first.
@@ -256,6 +257,7 @@ Moonlight on it, see Owners.
 - `closed: true` gives no desktop to a claim that holds none: it
   waits, and says the pool is closed. Those that hold one keep it.
   A closed pool keeps no warm desktop.
+  Its `FREE` seats still show, though it gives none.
 - A pool that holds desktops cannot be deleted, see Removing a pool.
 - While its class does not exist the pool makes no desktop: Ready
   False, reason `ClassNotFound`. So waits a claim whose pool does not
