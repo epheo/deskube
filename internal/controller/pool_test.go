@@ -1348,6 +1348,34 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(counts("stale").Held).To(Equal(int32(1)))
 	})
 
+	It("keeps a claim whose desktop outlived its pool, until the desktop goes", func() {
+		pool := makePool("relic", vdiv1alpha1.VdiPoolSpec{Seats: 1})
+		claim("re1", "relic", "tess")
+		// A path around the policy: a cluster admin writes the count, and
+		// orphans the desktop.
+		Expect(k8sClient.Get(ctx, key("relic"), pool)).To(Succeed())
+		before := pool.DeepCopy()
+		pool.Status.Held = 0
+		Expect(k8sClient.Status().Patch(ctx, pool, client.MergeFrom(before))).To(Succeed())
+		Expect(k8sClient.Delete(ctx, pool, client.PropagationPolicy(metav1.DeletePropagationOrphan))).To(Succeed())
+		// The garbage collector orphans the desktop, then lets the pool go:
+		// the test plays it.
+		orphan := desktop("relic-tess")
+		orphan.OwnerReferences = nil
+		Expect(k8sClient.Update(ctx, orphan)).To(Succeed())
+		Expect(k8sClient.Get(ctx, key("relic"), pool)).To(Succeed())
+		pool.Finalizers = nil
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+
+		pass("relic")
+		kept := bound("relic-tess")
+		kept.Message = "VdiPool relic does not exist"
+		Expect(status("re1")).To(Equal(kept))
+		Expect(k8sClient.Delete(ctx, orphan)).To(Succeed())
+		pass("relic")
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "re1")).To(BeTrue())
+	})
+
 	It("lets a pool that holds warm desktops alone be deleted, and takes them with it", func() {
 		pool := makePool("spare", vdiv1alpha1.VdiPoolSpec{Seats: 2, Warm: 2})
 		Expect(counts("spare")).To(Equal(vdiv1alpha1.VdiPoolStatus{Warm: 2}))
