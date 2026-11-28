@@ -419,12 +419,7 @@ func (r *VdiInstanceReconciler) ensureSandboxIdentity(
 	sa := &corev1.ServiceAccount{ObjectMeta: meta}
 	binding := &rbacv1.RoleBinding{ObjectMeta: meta}
 	if !ptr.Deref(settings.NestedSandboxes, false) {
-		for _, obj := range []client.Object{binding, sa} {
-			if err := r.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
-				return nil, err
-			}
-		}
-		return nil, nil
+		return nil, r.deleteOwned(ctx, vdi, binding, sa)
 	}
 	if _, err := r.createOrUpdate(ctx, sa, func() error {
 		labelManaged(sa, vdi.Name)

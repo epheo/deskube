@@ -24,9 +24,11 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -77,4 +79,22 @@ func (c cacheThenAPI) Get(
 		return c.api.Get(ctx, key, obj, opts...)
 	}
 	return err
+}
+
+// deleteOwned deletes what the owner made under these names, and nothing
+// else that bears them.
+// Read from the cache: a pass with nothing to delete sends no request.
+// A child the cache has yet to see wakes its owner when it arrives.
+// An unlabeled child is never in the cache: it goes with its owner.
+func (r *VdiInstanceReconciler) deleteOwned(ctx context.Context, owner metav1.Object, objs ...client.Object) error {
+	for _, obj := range objs {
+		err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+		if err == nil && metav1.IsControlledBy(obj, owner) {
+			err = r.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())})
+		}
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
 }

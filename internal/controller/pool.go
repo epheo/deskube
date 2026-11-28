@@ -780,23 +780,6 @@ func (r *VdiInstanceReconciler) bindSubjects(
 	return err
 }
 
-// deleteOwned deletes what the pool made under these names, and nothing
-// else that bears them.
-func (r *VdiInstanceReconciler) deleteOwned(
-	ctx context.Context, pool *vdiv1alpha1.VdiPool, objs ...client.Object,
-) error {
-	for _, obj := range objs {
-		err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj)
-		if err == nil && metav1.IsControlledBy(obj, pool) {
-			err = r.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())})
-		}
-		if client.IgnoreNotFound(err) != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // poolOf names the pool that made a desktop, empty for one made by hand.
 func poolOf(vdi *vdiv1alpha1.VdiInstance) string {
 	ref := metav1.GetControllerOf(vdi)
