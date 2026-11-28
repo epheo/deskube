@@ -1,0 +1,707 @@
+/*
+Copyright 2025 Thibaut Lapierre.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
+	"github.com/epheo/deskube/internal/sunshine"
+)
+
+func TestPersonalName(t *testing.T) {
+	long := strings.Repeat("p", 40)
+	for _, tc := range []struct{ pool, user, want string }{
+		{"design", "alice", "design-alice"},
+		{"design", "alice-2", "design-alice-2"},
+		// What the label cannot spell costs a hash: Alice is not alice.
+		{"design", "Alice", "design-alice-3bc51062"},
+		{"design", "alice@example.com", "design-alice-example-com-ff8d9819"},
+		{"design", "system:serviceaccount:ci:bot", "design-system-serviceaccount-ci-bot-a642a5a7"},
+		{"design", "-alice", "design-alice-69940822"},
+		{"design", "@@", "design-3330e5ba"},
+		{long, "alice@example.com", long + "-alice-example-ff8d9819"},
+		{long, "abcdefghijklmnopqrstuvwxyz", long + "-abcdefghijklm-71c480df"},
+	} {
+		got := personalName(tc.pool, tc.user)
+		if got != tc.want {
+			t.Errorf("personalName(%q, %q) = %q, want %q", tc.pool, tc.user, got, tc.want)
+		}
+		if len(got) > desktopNameMax {
+			t.Errorf("personalName(%q, %q) is %d characters long", tc.pool, tc.user, len(got))
+		}
+	}
+}
+
+func TestSeatClaims(t *testing.T) {
+	pool := &vdiv1alpha1.VdiPool{
+		ObjectMeta: metav1.ObjectMeta{Name: "p", UID: "pool"},
+		Spec:       vdiv1alpha1.VdiPoolSpec{Seats: 2},
+	}
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	claim := func(name, user string, age time.Duration) *vdiv1alpha1.VdiClaim {
+		return &vdiv1alpha1.VdiClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID(name), CreationTimestamp: metav1.NewTime(start.Add(-age))},
+			Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "p", User: user},
+		}
+	}
+	desktop := func(name, claim string, phase vdiv1alpha1.VdiInstancePhase) vdiv1alpha1.VdiInstance {
+		d := vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{labelPool: "p"}},
+			Status:     vdiv1alpha1.VdiInstanceStatus{Phase: phase},
+		}
+		if claim != "" {
+			d.Labels[labelClaimUID] = claim
+		}
+		d.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: vdiv1alpha1.GroupVersion.String(), Kind: "VdiPool", Name: "p", UID: "pool", Controller: ptr.To(true),
+		}}
+		return d
+	}
+	phases := func(s *seating) map[string]string {
+		out := map[string]string{}
+		for _, st := range s.seats {
+			out[st.claim.Name] = string(st.phase)
+			if st.position > 0 {
+				out[st.claim.Name] += " " + strconv.Itoa(int(st.position))
+			}
+			if st.desktop != nil {
+				out[st.claim.Name] += " " + st.desktop.Name
+			}
+		}
+		return out
+	}
+	sorted := func(claims ...*vdiv1alpha1.VdiClaim) []*vdiv1alpha1.VdiClaim {
+		slices.SortFunc(claims, func(a, b *vdiv1alpha1.VdiClaim) int { return older(a, b) })
+		return claims
+	}
+	expect := func(what string, got, want map[string]string) {
+		t.Helper()
+		if len(got) != len(want) {
+			t.Errorf("%s: got %v, want %v", what, got, want)
+			return
+		}
+		for name, phase := range want {
+			if got[name] != phase {
+				t.Errorf("%s: got %v, want %v", what, got, want)
+				return
+			}
+		}
+	}
+
+	// The oldest first whatever its name, then by name within one second.
+	s := seatClaims(pool, true, sorted(
+		claim("a", "ann", time.Second), claim("z", "zoe", time.Hour), claim("c", "cal", time.Minute), claim("b", "bea", time.Minute),
+	), nil)
+	expect("order", phases(s), map[string]string{"z": "Bound", "b": "Bound", "c": "Waiting 1", "a": "Waiting 2"})
+	if !s.changes {
+		t.Error("making desktops is a change to read past the cache for")
+	}
+
+	// A claim made in the second of the one that holds the desktop sorts
+	// first by name, and still does not take the person's seat.
+	s = seatClaims(pool, true, sorted(claim("a", "ann", time.Minute), claim("b", "ann", time.Minute)),
+		[]vdiv1alpha1.VdiInstance{desktop("p-ann", "b", vdiv1alpha1.PhaseReady)})
+	expect("holder", phases(s), map[string]string{"a": "Refused", "b": "Bound p-ann"})
+	if s.changes {
+		t.Error("nothing to change, yet the pass would read past the cache")
+	}
+
+	// A ready warm desktop goes before an older one still starting.
+	warm := &vdiv1alpha1.VdiPool{ObjectMeta: pool.ObjectMeta, Spec: vdiv1alpha1.VdiPoolSpec{Seats: 3, Warm: 2}}
+	s = seatClaims(warm, true, sorted(claim("a", "ann", time.Minute)), []vdiv1alpha1.VdiInstance{
+		desktop("p-1", "", vdiv1alpha1.PhaseStarting), desktop("p-2", "", vdiv1alpha1.PhaseReady),
+	})
+	expect("warm", phases(s), map[string]string{"a": "Bound p-2"})
+	if len(s.warm) != 1 || s.warm[0].Name != "p-1" || s.makeWarm != 1 || len(s.remove) != 0 {
+		t.Errorf("warm: kept %d, makes %d, removes %d; want p-1 kept and one made", len(s.warm), s.makeWarm, len(s.remove))
+	}
+
+	// Warm desktops never take the pool above its seats, and go first
+	// when seats are lowered.
+	warm.Spec.Seats = 1
+	s = seatClaims(warm, true, sorted(claim("a", "ann", time.Minute), claim("b", "bea", time.Second)), []vdiv1alpha1.VdiInstance{
+		desktop("p-ann", "a", vdiv1alpha1.PhaseReady), desktop("p-1", "", vdiv1alpha1.PhaseReady),
+		// Its claim is gone.
+		desktop("p-old", "gone", vdiv1alpha1.PhaseReady),
+	})
+	expect("lowered", phases(s), map[string]string{"a": "Bound p-ann", "b": "Waiting 1"})
+	if len(s.warm) != 0 || s.makeWarm != 0 || len(s.remove) != 2 {
+		t.Errorf("lowered: kept %d warm, makes %d, removes %d; want the warm and the orphan removed", len(s.warm), s.makeWarm, len(s.remove))
+	}
+}
+
+// managerClient acts with the rights config/rbac gives the manager, and
+// no other: what a spec does through it, the manager may do on a cluster.
+func managerClient(name string) client.Client {
+	role := &rbacv1.ClusterRole{}
+	Expect(readManifest(filepath.Join("..", "..", "config", "rbac", "role.yaml"), role)).To(Succeed())
+	role.Name = name
+	Expect(k8sClient.Create(ctx, role)).To(Succeed())
+	DeferCleanup(k8sClient.Delete, ctx, role)
+	binding := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: name}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name},
+	}
+	Expect(k8sClient.Create(ctx, binding)).To(Succeed())
+	DeferCleanup(k8sClient.Delete, ctx, binding)
+	return userClient(name)
+}
+
+// The reconciler acts with the rights config/rbac gives the manager:
+// every spec here also proves they suffice.
+var _ = Describe("Desktop pools", Ordered, func() {
+	const (
+		ns    = "vdi-pool"
+		class = "pool-desktop"
+	)
+	var (
+		r     *VdiInstanceReconciler
+		probe *sunshine.ServerInfo
+	)
+	free := &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}
+
+	key := func(name string) client.ObjectKey { return client.ObjectKey{Name: name, Namespace: ns} }
+	pass := func(pool string) reconcile.Result {
+		GinkgoHelper()
+		result, err := r.reconcilePool(ctx, reconcile.Request{NamespacedName: key(pool)})
+		Expect(err).NotTo(HaveOccurred())
+		return result
+	}
+	instance := func(name string) {
+		GinkgoHelper()
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key(name)})
+		Expect(err).NotTo(HaveOccurred())
+	}
+	makePool := func(name string, spec vdiv1alpha1.VdiPoolSpec) *vdiv1alpha1.VdiPool {
+		GinkgoHelper()
+		spec.ClassName = cmp.Or(spec.ClassName, class)
+		pool := &vdiv1alpha1.VdiPool{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: spec}
+		Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+		pass(name)
+		return pool
+	}
+	claim := func(name, pool, user string) *vdiv1alpha1.VdiClaim {
+		GinkgoHelper()
+		c := &vdiv1alpha1.VdiClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: pool, User: user},
+		}
+		Expect(k8sClient.Create(ctx, c)).To(Succeed())
+		pass(pool)
+		return c
+	}
+	getClaim := func(name string) *vdiv1alpha1.VdiClaim {
+		GinkgoHelper()
+		c := &vdiv1alpha1.VdiClaim{}
+		Expect(k8sClient.Get(ctx, key(name), c)).To(Succeed())
+		return c
+	}
+	status := func(name string) vdiv1alpha1.VdiClaimStatus { return getClaim(name).Status }
+	bound := func(desktop string) vdiv1alpha1.VdiClaimStatus {
+		return vdiv1alpha1.VdiClaimStatus{Phase: vdiv1alpha1.ClaimBound, DesktopName: desktop, ObservedGeneration: 1}
+	}
+	gone := func(obj client.Object, name string) bool {
+		return apierrors.IsNotFound(k8sClient.Get(ctx, key(name), obj))
+	}
+	leave := func(name, pool string) {
+		GinkgoHelper()
+		Expect(k8sClient.Delete(ctx, getClaim(name))).To(Succeed())
+		pass(pool)
+	}
+	setRunning := func(name, pool string, running bool) {
+		GinkgoHelper()
+		c := getClaim(name)
+		c.Spec.Running = ptr.To(running)
+		Expect(k8sClient.Update(ctx, c)).To(Succeed())
+		pass(pool)
+	}
+	changePool := func(name string, change func(*vdiv1alpha1.VdiPoolSpec)) {
+		GinkgoHelper()
+		pool := &vdiv1alpha1.VdiPool{}
+		Expect(k8sClient.Get(ctx, key(name), pool)).To(Succeed())
+		change(&pool.Spec)
+		Expect(k8sClient.Update(ctx, pool)).To(Succeed())
+		pass(name)
+	}
+	poolStatus := func(name string) vdiv1alpha1.VdiPoolStatus {
+		GinkgoHelper()
+		pool := &vdiv1alpha1.VdiPool{}
+		Expect(k8sClient.Get(ctx, key(name), pool)).To(Succeed())
+		return pool.Status
+	}
+	counts := func(name string) vdiv1alpha1.VdiPoolStatus {
+		GinkgoHelper()
+		s := poolStatus(name)
+		s.Conditions, s.ObservedGeneration = nil, 0
+		return s
+	}
+	desktop := func(name string) *vdiv1alpha1.VdiInstance {
+		GinkgoHelper()
+		d := &vdiv1alpha1.VdiInstance{}
+		Expect(k8sClient.Get(ctx, key(name), d)).To(Succeed())
+		return d
+	}
+	desktops := func(pool string) []vdiv1alpha1.VdiInstance {
+		GinkgoHelper()
+		list := &vdiv1alpha1.VdiInstanceList{}
+		Expect(k8sClient.List(ctx, list, client.InNamespace(ns), client.MatchingLabels{labelPool: pool})).To(Succeed())
+		return list.Items
+	}
+	warmOnes := func(pool string) []string {
+		GinkgoHelper()
+		var names []string
+		for _, d := range desktops(pool) {
+			if d.Labels[labelClaim] == "" {
+				names = append(names, d.Name)
+			}
+		}
+		return names
+	}
+	// envtest runs no kubelet, no deployment controller and no load
+	// balancer: the test plays them, and an admin names the address.
+	ready := func(name string) {
+		GinkgoHelper()
+		d := desktop(name)
+		d.Spec.Expose.Host = "desk.example.org"
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		instance(name)
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: ns, Labels: map[string]string{labelInstance: name}},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: containerName, Image: testImage}}},
+		}
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod.Status.PodIP = "10.128.0.9"
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key(name), dep)).To(Succeed())
+		dep.Status.Replicas, dep.Status.ReadyReplicas = 1, 1
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		probe = free
+		instance(name)
+		Expect(desktop(name).Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
+	}
+
+	BeforeAll(func() {
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		c := &vdiv1alpha1.VdiClass{
+			ObjectMeta: metav1.ObjectMeta{Name: class},
+			Spec: vdiv1alpha1.VdiClassSpec{
+				Image:       testImage,
+				IdleTimeout: &metav1.Duration{Duration: time.Hour},
+				// No node port window: other specs count on the first ones.
+				Expose: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer},
+			},
+		}
+		Expect(k8sClient.Create(ctx, c)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, c)
+
+		manager := managerClient("pool-manager")
+		r = &VdiInstanceReconciler{
+			Client: manager, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
+			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+				if probe == nil {
+					return nil, errors.New("connection refused")
+				}
+				return probe, nil
+			},
+		}
+		// RBAC takes effect a moment after it is created.
+		Eventually(func() error {
+			return manager.List(ctx, &vdiv1alpha1.VdiClaimList{}, client.InNamespace(ns))
+		}, "20s", "200ms").Should(Succeed())
+		makePool("desk", vdiv1alpha1.VdiPoolSpec{
+			Seats:       2,
+			IdleTimeout: &metav1.Duration{Duration: time.Minute},
+		})
+	})
+
+	It("refuses a pool or a claim it could not serve", func() {
+		pool := func(name string, spec vdiv1alpha1.VdiPoolSpec) error {
+			spec.ClassName = class
+			return k8sClient.Create(ctx, &vdiv1alpha1.VdiPool{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: spec,
+			}, client.DryRunAll)
+		}
+		Expect(pool("fine", vdiv1alpha1.VdiPoolSpec{Seats: 1, Warm: 1})).To(Succeed())
+		Expect(apierrors.IsInvalid(pool("empty", vdiv1alpha1.VdiPoolSpec{}))).To(BeTrue())
+		Expect(pool("warm", vdiv1alpha1.VdiPoolSpec{Seats: 1, Warm: 2})).To(MatchError(ContainSubstring("warm cannot exceed seats")))
+		Expect(pool("shared", vdiv1alpha1.VdiPoolSpec{
+			Seats: 1, Assignment: vdiv1alpha1.AssignmentShared, ReleaseAfter: &metav1.Duration{Duration: time.Hour},
+		})).To(MatchError(ContainSubstring("releaseAfter needs assignment Personal")))
+		Expect(pool("robots", vdiv1alpha1.VdiPoolSpec{
+			Seats: 1, Subjects: []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: "default", Namespace: ns}},
+		})).To(MatchError(ContainSubstring("a subject is a User or a Group")))
+		// A desktop's name starts with its pool's and names a Service.
+		for _, name := range []string{"9lives", "team.a", strings.Repeat("p", 41)} {
+			Expect(pool(name, vdiv1alpha1.VdiPoolSpec{Seats: 1})).To(MatchError(ContainSubstring("a pool's name starts its desktops' names")), name)
+		}
+
+		claim := func(name string, spec vdiv1alpha1.VdiClaimSpec) error {
+			return k8sClient.Create(ctx, &vdiv1alpha1.VdiClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Spec: spec,
+			}, client.DryRunAll)
+		}
+		Expect(apierrors.IsInvalid(claim("nobody", vdiv1alpha1.VdiClaimSpec{PoolName: "desk"}))).To(BeTrue())
+		Expect(apierrors.IsInvalid(claim("nowhere", vdiv1alpha1.VdiClaimSpec{User: "pool-alice"}))).To(BeTrue())
+		Expect(claim(strings.Repeat("c", 64), vdiv1alpha1.VdiClaimSpec{PoolName: "desk", User: "pool-alice"})).
+			To(MatchError(ContainSubstring("63 characters at most")))
+	})
+
+	It("accepts the samples", func() {
+		samples := filepath.Join("..", "..", "config", "samples")
+		pool := &vdiv1alpha1.VdiPool{}
+		Expect(readManifest(filepath.Join(samples, "vdi_v1alpha1_vdipool.yaml"), pool)).To(Succeed())
+		pool.Namespace = ns
+		Expect(k8sClient.Create(ctx, pool, client.DryRunAll)).To(Succeed())
+		sampleClass := &vdiv1alpha1.VdiClass{}
+		Expect(readManifest(filepath.Join(samples, "vdi_v1alpha1_vdiclass.yaml"), sampleClass)).To(Succeed())
+		Expect(pool.Spec.ClassName).To(Equal(sampleClass.Name))
+		sample := &vdiv1alpha1.VdiClaim{}
+		Expect(readManifest(filepath.Join(samples, "vdi_v1alpha1_vdiclaim.yaml"), sample)).To(Succeed())
+		Expect(sample.Spec.PoolName).To(Equal(pool.Name))
+		sample.Namespace = ns
+		Expect(k8sClient.Create(ctx, sample, client.DryRunAll)).To(Succeed())
+	})
+
+	It("makes a desktop for a claim", func() {
+		pool := &vdiv1alpha1.VdiPool{}
+		Expect(k8sClient.Get(ctx, key("desk"), pool)).To(Succeed())
+		Expect(counts("desk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Free: 2}))
+
+		c := claim("alice", "desk", "alice")
+		Expect(status("alice")).To(Equal(bound("desk-alice")))
+		d := desktop("desk-alice")
+		Expect(metav1.IsControlledBy(d, pool)).To(BeTrue())
+		Expect(d.Labels).To(Equal(map[string]string{
+			labelManagedBy: managedBy, labelPool: "desk", labelClaim: "alice", labelClaimUID: string(c.UID),
+		}))
+		Expect(d.Spec.ClassName).To(Equal(class))
+		Expect(d.Spec.Image).To(BeEmpty())
+		Expect(d.Spec.Owner).To(Equal("alice"))
+		Expect(*d.Spec.Running).To(BeTrue())
+		Expect(d.Spec.IdleTimeout.Duration).To(Equal(time.Minute))
+		Expect(counts("desk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Free: 1}))
+		Expect(poolStatus("desk").ObservedGeneration).To(Equal(pool.Generation))
+		Expect(meta.IsStatusConditionTrue(poolStatus("desk").Conditions, ConditionReady)).To(BeTrue())
+
+		// Nothing changed: nothing is written.
+		Expect(k8sClient.Get(ctx, key("desk"), pool)).To(Succeed())
+		before, poolBefore := d.ResourceVersion, pool.ResourceVersion
+		pass("desk")
+		Expect(desktop("desk-alice").ResourceVersion).To(Equal(before))
+		Expect(k8sClient.Get(ctx, key("desk"), pool)).To(Succeed())
+		Expect(pool.ResourceVersion).To(Equal(poolBefore))
+
+		// The instance controller gives the person their desktop, as any owner.
+		instance("desk-alice")
+		binding := &rbacv1.RoleBinding{}
+		Expect(k8sClient.Get(ctx, key("desk-alice-owner"), binding)).To(Succeed())
+		Expect(binding.Subjects[0].Name).To(Equal("alice"))
+	})
+
+	It("names a desktop after a username a DNS label cannot spell", func() {
+		claim("corp", "desk", "Bob@Example.com")
+		name := status("corp").DesktopName
+		Expect(name).To(Equal(personalName("desk", "Bob@Example.com")))
+		Expect(name).To(HavePrefix("desk-bob-example-com-"))
+		Expect(desktop(name).Spec.Owner).To(Equal("Bob@Example.com"))
+		leave("corp", "desk")
+		Expect(gone(&vdiv1alpha1.VdiInstance{}, name)).To(BeTrue())
+	})
+
+	It("leaves a desktop made by hand under the name alone", func() {
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "desk-zed", Namespace: ns, Labels: map[string]string{labelPool: "desk"}},
+			Spec:       vdiv1alpha1.VdiInstanceSpec{Image: testImage, Owner: "yan"},
+		})).To(Succeed())
+		pass("desk")
+		// Its label is no proof: the pool neither counts nor deletes it.
+		Expect(counts("desk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Free: 1}))
+
+		claim("zed", "desk", "zed")
+		name := status("zed").DesktopName
+		Expect(name).To(HavePrefix("desk-"))
+		Expect(name).NotTo(Equal("desk-zed"))
+		Expect(desktop(name).Spec.Owner).To(Equal("zed"))
+		byHand := desktop("desk-zed")
+		Expect(byHand.Spec.Owner).To(Equal("yan"))
+		Expect(byHand.OwnerReferences).To(BeEmpty())
+		leave("zed", "desk")
+		Expect(gone(&vdiv1alpha1.VdiInstance{}, name)).To(BeTrue())
+		Expect(k8sClient.Delete(ctx, byHand)).To(Succeed())
+	})
+
+	It("gives one person one desktop", func() {
+		claim("alice-again", "desk", "alice")
+		Expect(status("alice-again")).To(Equal(vdiv1alpha1.VdiClaimStatus{
+			Phase: vdiv1alpha1.ClaimRefused, ObservedGeneration: 1,
+			Message: "alice already has claim alice on pool desk",
+		}))
+		Expect(status("alice")).To(Equal(bound("desk-alice")))
+		Expect(desktops("desk")).To(HaveLen(1))
+		// A refused claim is not in the queue.
+		Expect(counts("desk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Free: 1}))
+		leave("alice-again", "desk")
+		Expect(desktops("desk")).To(HaveLen(1))
+	})
+
+	It("keeps the claims of a full pool waiting in order", func() {
+		makePool("queue", vdiv1alpha1.VdiPoolSpec{Seats: 1})
+		// Names in the order made: creationTimestamp counts in seconds.
+		claim("q1", "queue", "bob")
+		claim("q2", "queue", "carol")
+		claim("q3", "queue", "dave")
+		waiting := func(position int32) vdiv1alpha1.VdiClaimStatus {
+			return vdiv1alpha1.VdiClaimStatus{
+				Phase: vdiv1alpha1.ClaimWaiting, Position: position, ObservedGeneration: 1,
+				Message: "every seat of pool queue is taken",
+			}
+		}
+		Expect(status("q1")).To(Equal(bound("queue-bob")))
+		Expect(status("q2")).To(Equal(waiting(1)))
+		Expect(status("q3")).To(Equal(waiting(2)))
+		Expect(desktops("queue")).To(HaveLen(1))
+		Expect(counts("queue")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Waiting: 2}))
+
+		leave("q1", "queue")
+		Expect(gone(&vdiv1alpha1.VdiInstance{}, "queue-bob")).To(BeTrue())
+		Expect(status("q2")).To(Equal(bound("queue-carol")))
+		Expect(status("q3")).To(Equal(waiting(1)))
+		Expect(counts("queue")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Waiting: 1}))
+	})
+
+	It("carries a claim's running to its desktop", func() {
+		setRunning("alice", "desk", false)
+		Expect(*desktop("desk-alice").Spec.Running).To(BeFalse())
+		Expect(counts("desk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Stopped: 1, Free: 1}))
+		// A stopped desktop keeps its seat: Seats count it.
+		Expect(status("alice")).To(Equal(vdiv1alpha1.VdiClaimStatus{
+			Phase: vdiv1alpha1.ClaimBound, DesktopName: "desk-alice", ObservedGeneration: 2,
+		}))
+
+		// Written on the desktop, a stop does not hold: the claim says.
+		d := desktop("desk-alice")
+		d.Spec.Running = ptr.To(true)
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		pass("desk")
+		Expect(*desktop("desk-alice").Spec.Running).To(BeFalse())
+
+		setRunning("alice", "desk", true)
+		Expect(*desktop("desk-alice").Spec.Running).To(BeTrue())
+		Expect(counts("desk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Free: 1}))
+	})
+
+	It("follows the pool's class and idle timeout", func() {
+		other := &vdiv1alpha1.VdiClass{ObjectMeta: metav1.ObjectMeta{Name: "pool-other"}, Spec: vdiv1alpha1.VdiClassSpec{Image: testImage}}
+		Expect(k8sClient.Create(ctx, other)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, other)
+		changePool("desk", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.ClassName, spec.IdleTimeout = "pool-other", nil })
+		d := desktop("desk-alice")
+		Expect(d.Spec.ClassName).To(Equal("pool-other"))
+		// Unset on the pool, the class's timeout applies.
+		Expect(d.Spec.IdleTimeout).To(BeNil())
+
+		changePool("desk", func(spec *vdiv1alpha1.VdiPoolSpec) {
+			spec.ClassName, spec.IdleTimeout = class, &metav1.Duration{Duration: time.Minute}
+		})
+		d = desktop("desk-alice")
+		Expect(d.Spec.ClassName).To(Equal(class))
+		Expect(d.Spec.IdleTimeout.Duration).To(Equal(time.Minute))
+	})
+
+	It("deletes the desktop and its home when its claim is deleted", func() {
+		old := desktop("desk-alice")
+		// Whatever a desktop is made of goes with it: garbage collection
+		// follows the owner references.
+		for _, list := range []client.ObjectList{
+			&corev1.PersistentVolumeClaimList{}, &corev1.SecretList{}, &appsv1.DeploymentList{}, &corev1.ServiceList{},
+			&networkingv1.NetworkPolicyList{}, &rbacv1.RoleList{}, &rbacv1.RoleBindingList{},
+		} {
+			Expect(k8sClient.List(ctx, list, client.InNamespace(ns), client.MatchingLabels{labelInstance: "desk-alice"})).To(Succeed())
+			items, err := meta.ExtractList(list)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(items).To(HaveLen(1), "%T", list)
+			Expect(metav1.IsControlledBy(items[0].(client.Object), old)).To(BeTrue(), "%T", list)
+		}
+
+		leave("alice", "desk")
+		Expect(gone(&vdiv1alpha1.VdiInstance{}, "desk-alice")).To(BeTrue())
+		Expect(counts("desk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Free: 2}))
+
+		// The person is back before the old home is collected: the new
+		// desktop of that name does not take it.
+		claim("alice", "desk", "alice")
+		Expect(desktop("desk-alice").UID).NotTo(Equal(old.UID))
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("desk-alice")})
+		Expect(err).To(MatchError(ContainSubstring("home desk-alice-home still belongs to a deleted desktop")))
+		leave("alice", "desk")
+	})
+
+	It("keeps warm desktops ahead of claims, within its seats", func() {
+		makePool("lab", vdiv1alpha1.VdiPoolSpec{Seats: 2, Warm: 1, IdleTimeout: &metav1.Duration{Duration: time.Minute}})
+		Expect(counts("lab")).To(Equal(vdiv1alpha1.VdiPoolStatus{Warm: 1, Free: 1}))
+		first := warmOnes("lab")
+		Expect(first).To(HaveLen(1))
+		warm := desktop(first[0])
+		Expect(warm.Name).To(HavePrefix("lab-"))
+		Expect(warm.Spec.Owner).To(BeEmpty())
+		Expect(*warm.Spec.Running).To(BeTrue())
+		Expect(warm.Labels).NotTo(HaveKey(labelClaimUID))
+		pass("lab")
+		Expect(desktops("lab")).To(HaveLen(1))
+
+		ready(warm.Name)
+		pass("lab")
+		Expect(counts("lab")).To(Equal(vdiv1alpha1.VdiPoolStatus{Warm: 1, Ready: 1, Free: 1}))
+
+		// A claim takes the warm one, and the pool makes the next.
+		c := claim("frank", "lab", "frank")
+		Expect(status("frank")).To(Equal(bound(warm.Name)))
+		taken := desktop(warm.Name)
+		Expect(taken.UID).To(Equal(warm.UID))
+		Expect(taken.Spec.Owner).To(Equal("frank"))
+		Expect(taken.Labels).To(HaveKeyWithValue(labelClaim, "frank"))
+		Expect(taken.Labels).To(HaveKeyWithValue(labelClaimUID, string(c.UID)))
+		Expect(counts("lab")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Warm: 1, Ready: 1}))
+		second := warmOnes("lab")
+		Expect(second).To(HaveLen(1))
+		Expect(second).NotTo(Equal(first))
+
+		// Warm desktops never take the pool above its seats.
+		claim("gina", "lab", "gina")
+		Expect(status("gina")).To(Equal(bound(second[0])))
+		Expect(desktops("lab")).To(HaveLen(2))
+		Expect(counts("lab")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 2, Ready: 1}))
+
+		// A seat comes back: so does a warm desktop.
+		leave("gina", "lab")
+		Expect(gone(&vdiv1alpha1.VdiInstance{}, second[0])).To(BeTrue())
+		Expect(warmOnes("lab")).To(HaveLen(1))
+		// Warm lowered: the spare goes.
+		changePool("lab", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Warm = 0 })
+		Expect(warmOnes("lab")).To(BeEmpty())
+		Expect(counts("lab")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Ready: 1, Free: 1}))
+	})
+
+	It("takes nobody's desktop when seats are lowered, and binds nothing until under them", func() {
+		makePool("shrink", vdiv1alpha1.VdiPoolSpec{Seats: 2})
+		claim("s1", "shrink", "ivan")
+		claim("s2", "shrink", "judy")
+		changePool("shrink", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Seats = 1 })
+		claim("s3", "shrink", "kim")
+
+		Expect(status("s1")).To(Equal(bound("shrink-ivan")))
+		Expect(status("s2")).To(Equal(bound("shrink-judy")))
+		Expect(status("s3").Phase).To(Equal(vdiv1alpha1.ClaimWaiting))
+		Expect(desktops("shrink")).To(HaveLen(2))
+		Expect(counts("shrink")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 2, Waiting: 1}))
+
+		// One gone, the pool is at its seats, not under them.
+		leave("s1", "shrink")
+		Expect(status("s3")).To(Equal(vdiv1alpha1.VdiClaimStatus{
+			Phase: vdiv1alpha1.ClaimWaiting, Position: 1, ObservedGeneration: 1,
+			Message: "every seat of pool shrink is taken",
+		}))
+		Expect(desktops("shrink")).To(HaveLen(1))
+
+		leave("s2", "shrink")
+		Expect(status("s3")).To(Equal(bound("shrink-kim")))
+		Expect(counts("shrink")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1}))
+	})
+
+	It("makes no desktop while its class does not exist", func() {
+		makePool("late", vdiv1alpha1.VdiPoolSpec{ClassName: "pool-late", Seats: 1, Warm: 1})
+		cond := meta.FindStatusCondition(poolStatus("late").Conditions, ConditionReady)
+		Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+		Expect(cond.Reason).To(Equal("ClassNotFound"))
+		Expect(cond.Message).To(Equal("VdiClass pool-late does not exist"))
+		Expect(desktops("late")).To(BeEmpty())
+
+		claim("l1", "late", "lee")
+		Expect(status("l1")).To(Equal(vdiv1alpha1.VdiClaimStatus{
+			Phase: vdiv1alpha1.ClaimWaiting, Position: 1, ObservedGeneration: 1,
+			Message: "VdiClass pool-late does not exist",
+		}))
+		Expect(desktops("late")).To(BeEmpty())
+
+		late := &vdiv1alpha1.VdiClass{ObjectMeta: metav1.ObjectMeta{Name: "pool-late"}, Spec: vdiv1alpha1.VdiClassSpec{Image: testImage}}
+		Expect(k8sClient.Create(ctx, late)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, late)
+		// On a cluster the class watch brings this pass.
+		Expect(r.poolsOfClass(ctx, late)).To(ConsistOf(reconcile.Request{NamespacedName: key("late")}))
+		pass("late")
+		Expect(status("l1")).To(Equal(bound("late-lee")))
+		Expect(meta.IsStatusConditionTrue(poolStatus("late").Conditions, ConditionReady)).To(BeTrue())
+	})
+
+	It("takes its desktops and its claims with it when deleted", func() {
+		pool := makePool("gone", vdiv1alpha1.VdiPoolSpec{Seats: 2, Warm: 1})
+		claim("g1", "gone", "mona")
+		Expect(k8sClient.Get(ctx, key("gone"), pool)).To(Succeed())
+		owned := desktops("gone")
+		Expect(owned).To(HaveLen(2))
+		// Garbage collection deletes what the pool controls.
+		for i := range owned {
+			Expect(metav1.IsControlledBy(&owned[i], pool)).To(BeTrue())
+		}
+		// A claim for a pool that was never there.
+		c := &vdiv1alpha1.VdiClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "early", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "to-come", User: "mona"},
+		}
+		Expect(k8sClient.Create(ctx, c)).To(Succeed())
+		Expect(poolOfClaim(ctx, c)).To(ConsistOf(reconcile.Request{NamespacedName: key("to-come")}))
+
+		Expect(k8sClient.Delete(ctx, pool)).To(Succeed())
+		pass("gone")
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "g1")).To(BeTrue())
+
+		// No pool ever served it: it waits, and says for what.
+		pass("to-come")
+		Expect(status("early")).To(Equal(vdiv1alpha1.VdiClaimStatus{
+			Phase: vdiv1alpha1.ClaimWaiting, Message: "VdiPool to-come does not exist",
+		}))
+		makePool("to-come", vdiv1alpha1.VdiPoolSpec{Seats: 1})
+		Expect(status("early")).To(Equal(bound("to-come-mona")))
+	})
+})

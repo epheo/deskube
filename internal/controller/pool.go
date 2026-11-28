@@ -1,0 +1,509 @@
+/*
+Copyright 2025 Thibaut Lapierre.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"cmp"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"slices"
+	"strings"
+	"time"
+
+	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+
+	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
+)
+
+const (
+	labelPool  = "vdi.desku.be/pool"
+	labelClaim = "vdi.desku.be/claim"
+	// The name alone would hand a desktop to a new claim made under the
+	// name of a deleted one.
+	labelClaimUID = "vdi.desku.be/claim-uid"
+
+	// A desktop's name is its pod's hostname and a label value.
+	desktopNameMax = 63
+)
+
+// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools,verbs=get;list;watch
+// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools/status,verbs=patch
+// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools/finalizers,verbs=update
+// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiclaims,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiclaims/status,verbs=patch
+
+// reconcilePool seats a pool's claims on its desktops. One pass serves
+// every claim of the pool, in order, so two claims never race for a seat.
+func (r *VdiInstanceReconciler) reconcilePool(ctx context.Context, req reconcile.Request) (reconcile.Result, error) {
+	pool := &vdiv1alpha1.VdiPool{}
+	err := r.Get(ctx, req.NamespacedName, pool)
+	if apierrors.IsNotFound(err) {
+		return reconcile.Result{}, r.poolGone(ctx, req.NamespacedName)
+	}
+	// Its desktops carry owner references, garbage collection removes them.
+	if err != nil || !pool.DeletionTimestamp.IsZero() {
+		return reconcile.Result{}, err
+	}
+	err = r.servePool(ctx, pool)
+	if isTransient(err) {
+		logf.FromContext(ctx).V(1).Info("retrying after a stale read", "cause", err.Error())
+		return reconcile.Result{RequeueAfter: time.Second}, nil
+	}
+	return reconcile.Result{}, err
+}
+
+func (r *VdiInstanceReconciler) servePool(ctx context.Context, pool *vdiv1alpha1.VdiPool) error {
+	err := r.Get(ctx, client.ObjectKey{Name: pool.Spec.ClassName}, &vdiv1alpha1.VdiClass{})
+	if client.IgnoreNotFound(err) != nil {
+		return err
+	}
+	classFound := err == nil
+
+	s, err := seatPool(ctx, r.Client, pool, classFound)
+	if err == nil && s.changes {
+		// Past the cache: on a stale read a desktop is handed out twice,
+		// one too many is made, or a home is deleted under its claim.
+		s, err = seatPool(ctx, r.reader(), pool, classFound)
+	}
+	if err != nil {
+		return err
+	}
+	if err := r.applySeating(ctx, pool, s); err != nil {
+		return err
+	}
+	for i := range s.seats {
+		if err := r.reportSeat(ctx, &s.seats[i]); err != nil {
+			return err
+		}
+	}
+	return r.reportPool(ctx, pool, s, classFound)
+}
+
+// seat is where one claim stands after a pass.
+type seat struct {
+	claim *vdiv1alpha1.VdiClaim
+	phase vdiv1alpha1.VdiClaimPhase
+	// desktop is the one the claim holds or takes. Nil on a Bound seat:
+	// one is to be made.
+	desktop  *vdiv1alpha1.VdiInstance
+	position int32
+	message  string
+}
+
+// seating is one pass's reading of a pool.
+type seating struct {
+	// seats has one entry per live claim, in the pool's order.
+	seats []seat
+	// warm desktops are held by no claim; remove lists the ones over the
+	// count and those whose claim is gone.
+	warm, remove []*vdiv1alpha1.VdiInstance
+	makeWarm     int
+	// leaving desktops are being deleted: their seat is not free yet.
+	leaving int
+	// changes says the pass binds, makes or deletes a desktop.
+	changes bool
+}
+
+func (s *seating) count(phase vdiv1alpha1.VdiClaimPhase) int {
+	n := 0
+	for i := range s.seats {
+		if s.seats[i].phase == phase {
+			n++
+		}
+	}
+	return n
+}
+
+func seatPool(
+	ctx context.Context, reader client.Reader, pool *vdiv1alpha1.VdiPool, classFound bool,
+) (*seating, error) {
+	claims, err := claimsOf(ctx, reader, client.ObjectKeyFromObject(pool))
+	if err != nil {
+		return nil, err
+	}
+	desktops := &vdiv1alpha1.VdiInstanceList{}
+	err = reader.List(ctx, desktops, client.InNamespace(pool.Namespace), client.MatchingLabels{labelPool: pool.Name})
+	if err != nil {
+		return nil, err
+	}
+	return seatClaims(pool, classFound, claims, desktops.Items), nil
+}
+
+// seatClaims decides who holds which desktop. A claim keeps the desktop
+// it has. A new one takes a warm desktop, else a new one while the pool
+// is under its seats, else it waits.
+func seatClaims(
+	pool *vdiv1alpha1.VdiPool, classFound bool, claims []*vdiv1alpha1.VdiClaim, desktops []vdiv1alpha1.VdiInstance,
+) *seating {
+	s := &seating{}
+	live := make(map[types.UID]bool, len(claims))
+	for _, c := range claims {
+		live[c.UID] = true
+	}
+	slices.SortFunc(desktops, func(a, b vdiv1alpha1.VdiInstance) int { return older(&a, &b) })
+	held := map[types.UID]*vdiv1alpha1.VdiInstance{}
+	for i := range desktops {
+		d := &desktops[i]
+		uid := types.UID(d.Labels[labelClaimUID])
+		switch {
+		// A desktop made by hand may carry the label; it is not the pool's.
+		case !metav1.IsControlledBy(d, pool):
+		case !d.DeletionTimestamp.IsZero():
+			s.leaving++
+		case uid == "":
+			s.warm = append(s.warm, d)
+		case !live[uid] || held[uid] != nil:
+			s.remove = append(s.remove, d)
+		default:
+			held[uid] = d
+		}
+	}
+	// A ready one saves the person the wait warm desktops are for.
+	slices.SortStableFunc(s.warm, func(a, b *vdiv1alpha1.VdiInstance) int {
+		return cmp.Compare(btoi(a.Status.Phase != vdiv1alpha1.PhaseReady), btoi(b.Status.Phase != vdiv1alpha1.PhaseReady))
+	})
+
+	// creationTimestamp counts in seconds: a claim made in the second of
+	// an older one may sort before it. The one that holds a desktop wins.
+	winner := map[string]*vdiv1alpha1.VdiClaim{}
+	for _, c := range claims {
+		if w := winner[c.Spec.User]; w == nil || (held[w.UID] == nil && held[c.UID] != nil) {
+			winner[c.Spec.User] = c
+		}
+	}
+	seats, people, makes, queue := int(pool.Spec.Seats), len(held), 0, int32(0)
+	for _, c := range claims {
+		st := seat{claim: c, phase: vdiv1alpha1.ClaimBound, desktop: held[c.UID]}
+		switch w := winner[c.Spec.User]; {
+		case w != c:
+			st.phase = vdiv1alpha1.ClaimRefused
+			st.message = c.Spec.User + " already has claim " + w.Name + " on pool " + pool.Name
+		case st.desktop != nil:
+		case people < seats && len(s.warm) > 0:
+			st.desktop, s.warm = s.warm[0], s.warm[1:]
+			people++
+			s.changes = true
+		case classFound && people+len(s.warm)+s.leaving < seats:
+			people++
+			makes++
+		default:
+			queue++
+			st.phase, st.position = vdiv1alpha1.ClaimWaiting, queue
+			st.message = "every seat of pool " + pool.Name + " is taken"
+			if !classFound && people+len(s.warm)+s.leaving < seats {
+				st.message = "VdiClass " + pool.Spec.ClassName + " does not exist"
+			}
+		}
+		s.seats = append(s.seats, st)
+	}
+
+	keep := max(0, min(int(pool.Spec.Warm), seats-people-s.leaving))
+	if len(s.warm) > keep {
+		s.remove = append(s.remove, s.warm[keep:]...)
+		s.warm = s.warm[:keep]
+	} else if classFound {
+		s.makeWarm = keep - len(s.warm)
+	}
+	s.changes = s.changes || makes+s.makeWarm+len(s.remove) > 0
+	return s
+}
+
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// older is the order claims are served in. Names break the ties of a
+// creationTimestamp that counts in seconds.
+func older(a, b client.Object) int {
+	return cmp.Or(
+		a.GetCreationTimestamp().Compare(b.GetCreationTimestamp().Time),
+		strings.Compare(a.GetName(), b.GetName()),
+	)
+}
+
+// claimsOf lists the claims that name a pool, in the order they are
+// served. A claim being deleted has given its desktop back already.
+func claimsOf(ctx context.Context, reader client.Reader, pool client.ObjectKey) ([]*vdiv1alpha1.VdiClaim, error) {
+	list := &vdiv1alpha1.VdiClaimList{}
+	if err := reader.List(ctx, list, client.InNamespace(pool.Namespace)); err != nil {
+		return nil, err
+	}
+	var claims []*vdiv1alpha1.VdiClaim
+	for i := range list.Items {
+		if c := &list.Items[i]; c.Spec.PoolName == pool.Name && c.DeletionTimestamp.IsZero() {
+			claims = append(claims, c)
+		}
+	}
+	slices.SortFunc(claims, func(a, b *vdiv1alpha1.VdiClaim) int { return older(a, b) })
+	return claims, nil
+}
+
+func (r *VdiInstanceReconciler) applySeating(ctx context.Context, pool *vdiv1alpha1.VdiPool, s *seating) error {
+	for _, d := range s.remove {
+		logf.FromContext(ctx).Info("deleting a desktop no claim holds", "desktop", d.Name, "claim", d.Labels[labelClaim])
+		err := r.Delete(ctx, d, client.Preconditions{UID: &d.UID})
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	for i := range s.seats {
+		st := &s.seats[i]
+		var err error
+		switch {
+		case st.phase != vdiv1alpha1.ClaimBound:
+		case st.desktop == nil:
+			st.desktop, err = r.makeDesktop(ctx, pool, st.claim)
+		default:
+			err = r.syncDesktop(ctx, pool, st.desktop, st.claim)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	for _, d := range s.warm {
+		if err := r.syncDesktop(ctx, pool, d, nil); err != nil {
+			return err
+		}
+	}
+	for range s.makeWarm {
+		d, err := r.makeDesktop(ctx, pool, nil)
+		if err != nil {
+			return err
+		}
+		s.warm = append(s.warm, d)
+	}
+	return nil
+}
+
+// fillDesktop sets what the pool decides on a desktop, for a claim or,
+// with none, warm. The rest stays: its window, and what an admin added.
+func (r *VdiInstanceReconciler) fillDesktop(
+	pool *vdiv1alpha1.VdiPool, desktop *vdiv1alpha1.VdiInstance, claim *vdiv1alpha1.VdiClaim,
+) error {
+	labelManaged(desktop, "")
+	desktop.Labels[labelPool] = pool.Name
+	desktop.Spec.ClassName = pool.Spec.ClassName
+	desktop.Spec.IdleTimeout = pool.Spec.IdleTimeout
+	desktop.Spec.Running = ptr.To(true)
+	if claim != nil {
+		desktop.Labels[labelClaim] = claim.Name
+		desktop.Labels[labelClaimUID] = string(claim.UID)
+		desktop.Spec.Owner = claim.Spec.User
+		desktop.Spec.Running = ptr.To(ptr.Deref(claim.Spec.Running, true))
+	}
+	return controllerutil.SetControllerReference(pool, desktop, r.Scheme)
+}
+
+func (r *VdiInstanceReconciler) syncDesktop(
+	ctx context.Context, pool *vdiv1alpha1.VdiPool, desktop *vdiv1alpha1.VdiInstance, claim *vdiv1alpha1.VdiClaim,
+) error {
+	before := desktop.DeepCopy()
+	if err := r.fillDesktop(pool, desktop, claim); err != nil {
+		return err
+	}
+	if equality.Semantic.DeepEqual(before.ObjectMeta, desktop.ObjectMeta) &&
+		equality.Semantic.DeepEqual(before.Spec, desktop.Spec) {
+		return nil
+	}
+	// The lock keeps a desktop two passes read as warm from going to two claims.
+	return r.Patch(ctx, desktop, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+}
+
+func (r *VdiInstanceReconciler) makeDesktop(
+	ctx context.Context, pool *vdiv1alpha1.VdiPool, claim *vdiv1alpha1.VdiClaim,
+) (*vdiv1alpha1.VdiInstance, error) {
+	generated := metav1.ObjectMeta{Namespace: pool.Namespace, GenerateName: pool.Name + "-"}
+	desktop := &vdiv1alpha1.VdiInstance{ObjectMeta: generated}
+	if claim != nil && pool.Spec.Assignment != vdiv1alpha1.AssignmentShared {
+		desktop.GenerateName, desktop.Name = "", personalName(pool.Name, claim.Spec.User)
+	}
+	if err := r.fillDesktop(pool, desktop, claim); err != nil {
+		return nil, err
+	}
+	err := r.Create(ctx, desktop)
+	if apierrors.IsAlreadyExists(err) && desktop.Name != "" {
+		// Another pool's desktop, or one made by hand, holds the name.
+		desktop.ObjectMeta = generated
+		if err := r.fillDesktop(pool, desktop, claim); err != nil {
+			return nil, err
+		}
+		err = r.Create(ctx, desktop)
+	}
+	if err != nil {
+		return nil, err
+	}
+	logf.FromContext(ctx).Info("made a desktop", "desktop", desktop.Name, "user", desktop.Spec.Owner)
+	return desktop, nil
+}
+
+// personalName is <pool>-<user>, the user as a DNS label. A username the
+// label does not spell whole ends in a hash of it, so two people never
+// share a name.
+func personalName(pool, user string) string {
+	var b strings.Builder
+	dash := false
+	for _, c := range strings.ToLower(user) {
+		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') {
+			if dash && b.Len() > 0 {
+				b.WriteByte('-')
+			}
+			b.WriteRune(c)
+			dash = false
+			continue
+		}
+		dash = true
+	}
+	slug := b.String()
+	room := desktopNameMax - len(pool) - 1
+	if slug != user || len(slug) > room {
+		sum := sha256.Sum256([]byte(user))
+		hash := hex.EncodeToString(sum[:4])
+		slug = strings.TrimSuffix(slug[:min(len(slug), room-len(hash)-1)], "-")
+		slug = strings.TrimPrefix(slug+"-"+hash, "-")
+	}
+	return pool + "-" + slug
+}
+
+func (r *VdiInstanceReconciler) reportSeat(ctx context.Context, st *seat) error {
+	want := vdiv1alpha1.VdiClaimStatus{
+		Phase: st.phase, Position: st.position, Message: st.message, ObservedGeneration: st.claim.Generation,
+	}
+	if st.desktop != nil {
+		want.DesktopName = st.desktop.Name
+	}
+	return r.setClaimStatus(ctx, st.claim, want)
+}
+
+func (r *VdiInstanceReconciler) setClaimStatus(
+	ctx context.Context, claim *vdiv1alpha1.VdiClaim, want vdiv1alpha1.VdiClaimStatus,
+) error {
+	if claim.Status == want {
+		return nil
+	}
+	before := claim.DeepCopy()
+	claim.Status = want
+	return client.IgnoreNotFound(r.Status().Patch(ctx, claim, client.MergeFrom(before)))
+}
+
+func (r *VdiInstanceReconciler) reportPool(
+	ctx context.Context, pool *vdiv1alpha1.VdiPool, s *seating, classFound bool,
+) error {
+	before := pool.DeepCopy()
+	status := &pool.Status
+	*status = vdiv1alpha1.VdiPoolStatus{
+		ObservedGeneration: pool.Generation,
+		Held:               int32(s.count(vdiv1alpha1.ClaimBound)),
+		Warm:               int32(len(s.warm)),
+		Waiting:            int32(s.count(vdiv1alpha1.ClaimWaiting)),
+		Conditions:         status.Conditions,
+	}
+	status.Free = max(0, pool.Spec.Seats-status.Held-status.Warm-int32(s.leaving))
+	desktops := slices.Clone(s.warm)
+	for i := range s.seats {
+		if d := s.seats[i].desktop; d != nil {
+			desktops = append(desktops, d)
+			if !ptr.Deref(d.Spec.Running, true) {
+				status.Stopped++
+			}
+		}
+	}
+	for _, d := range desktops {
+		if d.Status.Phase == vdiv1alpha1.PhaseReady {
+			status.Ready++
+		}
+		if d.Status.SessionState == sessionBusy {
+			status.InSession++
+		}
+	}
+	ready := metav1.Condition{
+		Type: ConditionReady, Status: metav1.ConditionTrue, Reason: "ClassFound", ObservedGeneration: pool.Generation,
+	}
+	if !classFound {
+		ready.Status, ready.Reason = metav1.ConditionFalse, "ClassNotFound"
+		ready.Message = "VdiClass " + pool.Spec.ClassName + " does not exist"
+	}
+	meta.SetStatusCondition(&status.Conditions, ready)
+	if equality.Semantic.DeepEqual(before.Status, pool.Status) {
+		return nil
+	}
+	return r.Status().Patch(ctx, pool, client.MergeFrom(before))
+}
+
+// poolGone deletes the claims of a pool that no longer exists. Its
+// desktops went with it. A claim no pool ever saw is kept and says why
+// it waits: its pool may be yet to come.
+func (r *VdiInstanceReconciler) poolGone(ctx context.Context, pool client.ObjectKey) error {
+	claims, err := claimsOf(ctx, r.Client, pool)
+	if err != nil || len(claims) == 0 {
+		return err
+	}
+	// Past the cache: it may hold a claim before the pool the claim names.
+	err = r.reader().Get(ctx, pool, &vdiv1alpha1.VdiPool{})
+	if !apierrors.IsNotFound(err) {
+		return err
+	}
+	for _, claim := range claims {
+		if claim.Status.ObservedGeneration == 0 {
+			err = r.setClaimStatus(ctx, claim, vdiv1alpha1.VdiClaimStatus{
+				Phase: vdiv1alpha1.ClaimWaiting, Message: "VdiPool " + pool.Name + " does not exist",
+			})
+		} else {
+			logf.FromContext(ctx).Info("the pool is gone, deleting its claim", "claim", claim.Name)
+			err = client.IgnoreNotFound(r.Delete(ctx, claim, client.Preconditions{UID: &claim.UID}))
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// poolOfClaim names the pool a claim event concerns.
+func poolOfClaim(_ context.Context, obj client.Object) []reconcile.Request {
+	claim := obj.(*vdiv1alpha1.VdiClaim)
+	pool := types.NamespacedName{Name: claim.Spec.PoolName, Namespace: claim.Namespace}
+	return []reconcile.Request{{NamespacedName: pool}}
+}
+
+// poolsOfClass names the pools that wait for a class or follow it.
+func (r *VdiInstanceReconciler) poolsOfClass(ctx context.Context, class client.Object) []reconcile.Request {
+	pools := &vdiv1alpha1.VdiPoolList{}
+	if err := r.List(ctx, pools); err != nil {
+		logf.FromContext(ctx).Error(err, "cannot list the pools of a class", "class", class.GetName())
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range pools.Items {
+		if pools.Items[i].Spec.ClassName == class.GetName() {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&pools.Items[i])})
+		}
+	}
+	return requests
+}

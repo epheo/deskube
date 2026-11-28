@@ -1105,7 +1105,8 @@ func labelManaged(obj metav1.Object, instance string) {
 
 // SetupWithManager registers the controller, its owned resources, and
 // the classes its instances name. A second controller keeps those
-// classes from going away; both read the one index.
+// classes from going away; both read the one index. A third seats the
+// claims of each pool.
 func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	err := mgr.GetFieldIndexer().IndexField(
 		context.Background(), &vdiv1alpha1.VdiInstance{}, classNameField, indexClassName)
@@ -1117,6 +1118,18 @@ func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(&vdiv1alpha1.VdiInstance{}, handler.EnqueueRequestsFromMapFunc(classOfInstance)).
 		Named("vdiclass").
 		Complete(reconcile.Func(r.reconcileClass))
+	if err != nil {
+		return err
+	}
+	err = ctrl.NewControllerManagedBy(mgr).
+		For(&vdiv1alpha1.VdiPool{}).
+		Owns(&vdiv1alpha1.VdiInstance{}).
+		Owns(&rbacv1.Role{}).
+		Owns(&rbacv1.RoleBinding{}).
+		Watches(&vdiv1alpha1.VdiClaim{}, handler.EnqueueRequestsFromMapFunc(poolOfClaim)).
+		Watches(&vdiv1alpha1.VdiClass{}, handler.EnqueueRequestsFromMapFunc(r.poolsOfClass)).
+		Named("vdipool").
+		Complete(reconcile.Func(r.reconcilePool))
 	if err != nil {
 		return err
 	}

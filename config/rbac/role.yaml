@@ -85,6 +85,22 @@ rules:
 - apiGroups:
   - vdi.desku.be
   resources:
+  - vdiclaims
+  verbs:
+  - delete
+  - get
+  - list
+  - watch
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdiclaims/status
+  - vdipools/status
+  verbs:
+  - patch
+- apiGroups:
+  - vdi.desku.be
+  resources:
   - vdiclasses
   verbs:
   - get
@@ -107,6 +123,7 @@ rules:
   - vdi.desku.be
   resources:
   - vdiinstances/finalizers
+  - vdipools/finalizers
   verbs:
   - update
 - apiGroups:
@@ -117,3 +134,11 @@ rules:
   - get
   - patch
   - update
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdipools
+  verbs:
+  - get
+  - list
+  - watch
