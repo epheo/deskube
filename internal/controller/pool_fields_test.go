@@ -349,18 +349,40 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		Expect(dora.Delete(ctx, mine)).To(Succeed())
 	})
 
-	It("leaves the garbage collector its finalizer, and the orphaning of a pool's desktop", func() {
-		collector := systemClient("pool-fields-collector", "system:controller:generic-garbage-collector")
+	It("leaves the garbage collector, by its name, its finalizer and the orphaning of a pool's desktop", func() {
+		// The name kube-controller-manager runs it under, with
+		// --use-service-account-credentials.
+		gc := &rbacv1.ClusterRoleBinding{}
+		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "system:controller:generic-garbage-collector"}, gc)).To(Succeed())
+		Expect(gc.Subjects).To(ConsistOf(rbacv1.Subject{
+			Kind: rbacv1.ServiceAccountKind, Name: "generic-garbage-collector", Namespace: "kube-system",
+		}))
+		collector := collectorClient()
 		foreground := map[string]any{"metadata": map[string]any{"finalizers": []string{metav1.FinalizerDeleteDependents}}}
 		Eventually(func() error { return patch(collector, "one-pf-alice", foreground) }, "20s", "200ms").Should(Succeed())
 		Expect(patch(collector, "one-pf-alice", map[string]any{"metadata": map[string]any{"finalizers": nil}})).To(Succeed())
+
+		// Its verbs under another name are no proof. Dropped by one, the
+		// pool made alice a second desktop while the first kept her home.
+		bind("pf-collector-alike", rbacv1.PolicyRule{
+			APIGroups: []string{group}, Resources: []string{"vdiinstances"}, Verbs: []string{"get", "patch", "update", "delete"},
+		})
+		alike := userClient("pf-collector-alike")
+		Eventually(func() error {
+			return patch(alike, "one-pf-alice", map[string]any{"metadata": map[string]any{"ownerReferences": nil}})
+		}, "20s", "200ms").Should(rereference)
+		poolPass("one")
+		held := &vdiv1alpha1.VdiInstanceList{}
+		Expect(k8sClient.List(ctx, held, client.InNamespace(ns), client.MatchingLabels{labelPool: "one"})).To(Succeed())
+		Expect(held.Items).To(ConsistOf(HaveField("Name", "one-pf-alice")))
 
 		list := &vdiv1alpha1.VdiInstanceList{}
 		Expect(k8sClient.List(ctx, list, client.InNamespace(ns), client.MatchingLabels{labelPool: "design"})).To(Succeed())
 		warm := list.Items[0].Name
 		// It drops the reference of a pool deleted with orphan propagation.
-		// It sets none, and nor does a desktop editor drop one.
+		// It sets none, and nor does a desktop editor, or its alike, drop one.
 		Expect(patch(mallory, warm, map[string]any{"metadata": map[string]any{"ownerReferences": nil}})).To(rereference)
+		Expect(patch(alike, warm, map[string]any{"metadata": map[string]any{"ownerReferences": nil}})).To(rereference)
 		Expect(patch(collector, warm, map[string]any{"metadata": map[string]any{"ownerReferences": nil}})).To(Succeed())
 		Expect(desktop(warm).OwnerReferences).To(BeEmpty())
 		seen := &vdiv1alpha1.VdiPool{}

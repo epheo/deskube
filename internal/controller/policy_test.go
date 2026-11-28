@@ -110,6 +110,12 @@ func installPolicy(policyFile, bindingFile string, namespaces ...string) {
 	DeferCleanup(k8sClient.Delete, ctx, binding)
 }
 
+// collectorClient acts as the garbage collector, under the name its
+// bootstrap ClusterRoleBinding gives it: the policies name it.
+func collectorClient() client.Client {
+	return userClient("system:serviceaccount:kube-system:generic-garbage-collector")
+}
+
 // systemClient acts with one of the API server's bootstrap ClusterRoles.
 func systemClient(name, role string) client.Client {
 	binding := &rbacv1.ClusterRoleBinding{

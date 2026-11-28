@@ -13,8 +13,9 @@
 # start, stop and release other people's claims, and with it a claim
 # admin relabeled a desktop to a claim of their own, home and paired
 # clients included.
-# The garbage collector may delete desktops and create none: it drops
-# the reference of a pool deleted with orphan propagation.
+# The garbage collector drops the reference of a pool deleted with
+# orphan propagation. It is named: a role of its verbs is no proof, and
+# a desktop dropped by another is no longer served by its pool.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -59,13 +60,12 @@ spec:
     expression: >-
       ['vdi.desku.be/pool', 'vdi.desku.be/claim', 'vdi.desku.be/claim-uid']
       .exists(k, variables.labels[?k] != variables.oldLabels[?k])
+  # kube-controller-manager runs it as this service account with
+  # --use-service-account-credentials, as kubeadm and OpenShift set.
+  - name: collector
+    expression: request.userInfo.username == 'system:serviceaccount:kube-system:generic-garbage-collector'
   - name: collects
-    expression: >-
-      variables.refs.size() == 0 &&
-      !authorizer.group('vdi.desku.be').resource('vdiinstances')
-      .namespace(request.namespace).check('create').allowed() &&
-      authorizer.group('vdi.desku.be').resource('vdiinstances')
-      .namespace(request.namespace).name(request.name).check('delete').allowed()
+    expression: variables.collector && variables.refs.size() == 0
   # Read as internal/controller pooledBy reads it: the label or the reference.
   - name: wasPooled
     expression: >-
