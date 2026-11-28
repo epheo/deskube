@@ -442,6 +442,44 @@ No list and no watch: both ignore the name, and would show the owner
 every desktop of the namespace.
 They read their desktop by name, and find their desktops through
 their claims, which they may list.
+On a desktop no pool controls the operator also binds them to the
+claim verbs, to claim it.
+
+An owner reads no other desktop, and no pending `spec.pairing.pin`
+but their own.
+Whoever may read every desktop of the namespace, an admin or a holder
+of `deskube-vdiinstance-viewer-role`, reads every pending PIN, and can
+pair a client of their own with it before the owner's Moonlight does.
+
+### Who may name an owner
+
+Whoever sets or changes `spec.owner` has the operator make those
+RoleBindings for them.
+A policy from `config/policy` asks of them what RBAC asks of whoever
+makes such a binding: that they may create a RoleBinding in the
+namespace, and that they hold what the bindings grant.
+
+- get, update and patch on the desktop;
+- get on its admin Secret, `<desktop>-sunshine-admin`, web UI on or
+  not: a class can turn it on later;
+- on a desktop no pool controls, every verb of the claim user role on
+  the namespace's claims.
+
+Emptying `spec.owner` grants nothing and is free. So is every other
+field of a desktop whose owner stays.
+That goes for the account a GitOps tool applies desktops with. An
+admin who declares desktops with owners needs, in the namespace:
+
+- the desktop editor role, `deskube-vdiinstance-editor-role`;
+- get on Secrets, as the stock `edit` and `admin` roles grant;
+- create on rolebindings;
+- the claim user role, `deskube-vdiclaim-user-role`, or its verbs.
+
+The manager names the owner of every pool's desktop. It holds bind on
+the claim user role, not its verbs: the policy asks none there, as it
+binds none there.
+
+### What an owner may change
 
 RBAC cannot tell one field from another.
 A ValidatingAdmissionPolicy from `config/policy`, installed by
@@ -458,12 +496,6 @@ its own and who holds each.
 Whoever may delete a desktop may change its finalizers and owner
 references: the garbage collector does, and can create none.
 The policy needs Kubernetes 1.30 or later, OpenShift 4.17 or later.
-
-An owner reads no other desktop, and no pending `spec.pairing.pin`
-but their own.
-Whoever may read every desktop of the namespace, an admin or a holder
-of `deskube-vdiinstance-viewer-role`, reads every pending PIN, and can
-pair a client of their own with it before the owner's Moonlight does.
 
 ## Limits per desktop
 
@@ -600,11 +632,6 @@ cluster: the deskube-images README.
   an admin deletes the claim.
   Asking the API server whether each claim's user still holds `use`
   would catch a removed User, not a Group: its members are not known.
-- `spec.owner` makes the manager a deputy: whoever may create or
-  update a VdiInstance has it bind any user to the owner Role in the
-  namespace, with no right to create a RoleBinding themselves.
-  `spec.subjects` of a pool is checked for that right; `spec.owner`
-  is not yet.
 - A desktop deleted and made again under its name reports `HomeApply`
   until garbage collection has removed the old home.
 

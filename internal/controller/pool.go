@@ -785,9 +785,12 @@ func (r *VdiInstanceReconciler) bindSubjects(
 }
 
 // poolOf names the pool that made a desktop, empty for one made by hand.
+// Any version of the group, as config/policy reads it: the owner grants
+// policy asks no claim verbs for a pool's desktop because the manager
+// binds none there, and the two must agree on which desktops those are.
 func poolOf(vdi *vdiv1alpha1.VdiInstance) string {
 	ref := metav1.GetControllerOf(vdi)
-	if ref == nil || ref.Kind != "VdiPool" || ref.APIVersion != vdiv1alpha1.GroupVersion.String() {
+	if ref == nil || ref.Kind != "VdiPool" || !strings.HasPrefix(ref.APIVersion, vdiv1alpha1.GroupVersion.Group+"/") {
 		return ""
 	}
 	return ref.Name
