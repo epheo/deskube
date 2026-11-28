@@ -39,6 +39,8 @@ const (
 	// A Moonlight pairing request times out on its own, the PIN is useless after this.
 	pairingTTL     = 10 * time.Minute
 	requeuePairing = 5 * time.Second
+
+	pairingExpired = "expired, Moonlight gave up waiting for the PIN"
 )
 
 // PairingClient is the slice of the Sunshine admin API the controller uses.
@@ -86,27 +88,46 @@ func desktopOfPairing(_ context.Context, obj client.Object) []reconcile.Request 
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: p.Spec.DesktopName, Namespace: p.Namespace}}}
 }
 
-// reconcilePairing serves the owner's newest request for the desktop,
-// fails the others, records the outcome in status.pairing, and deletes
-// each request once final.
-// It runs after the instance status is written, with its own merge patch:
-// a conflict on the instance must not lose an approval Sunshine accepted.
-// A request's final phase is written after the instance's: a final
-// request is never served again, so its outcome must be on the desktop
-// first.
-func (r *VdiInstanceReconciler) reconcilePairing(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, result ctrl.Result,
-) (ctrl.Result, error) {
+// settlePairings runs before anything else in a pass, which may end
+// early, at a missing class say: kept, a request holds its PIN for
+// admins and wildcard accounts to read. It fails and deletes every
+// request but the owner's newest, and that one too once older than
+// Moonlight's own wait. It returns the one left to serve, and how long
+// it may still wait.
+func (r *VdiInstanceReconciler) settlePairings(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
+) (*vdiv1alpha1.VdiPairing, time.Duration, error) {
 	requests, err := pairingsOf(ctx, r.Client, client.ObjectKeyFromObject(vdi))
 	if err != nil {
-		return ctrl.Result{}, err
+		return nil, 0, err
 	}
 	served := servedPairing(vdi, requests)
+	var left time.Duration
+	if served != nil {
+		left = pairingTTL - r.clock().Sub(served.CreationTimestamp.Time)
+	}
+	before := vdi.DeepCopy()
+	st := vdi.Status.Pairing
+	if served != nil && left <= 0 {
+		if tracks(st, served) && !pairingFinal(st.Phase) {
+			setPairing(st, vdiv1alpha1.PairingFailed, pairingExpired)
+		}
+	} else if served == nil && st != nil && st.Phase == vdiv1alpha1.PairingPending {
+		setPairing(st, vdiv1alpha1.PairingFailed, "withdrawn before Sunshine accepted it")
+	}
+	// The outcome reaches the desktop before its request goes.
+	if !equality.Semantic.DeepEqual(before.Status.Pairing, vdi.Status.Pairing) {
+		if err := r.Status().Patch(ctx, vdi, client.MergeFrom(before)); err != nil {
+			return nil, 0, err
+		}
+	}
 	for _, p := range requests {
 		var message string
 		switch {
-		case p == served:
+		case p == served && left > 0:
 			continue
+		case p == served:
+			message = pairingExpired
 		case pairingFinal(p.Status.Phase):
 			// endPairing keeps the phase it has.
 		case !ownersRequest(vdi, p):
@@ -117,10 +138,28 @@ func (r *VdiInstanceReconciler) reconcilePairing(
 			message = "superseded by VdiPairing " + served.Name
 		}
 		if err := r.endPairing(ctx, p, vdiv1alpha1.PairingFailed, message); err != nil {
-			return ctrl.Result{}, err
+			return nil, 0, err
 		}
 	}
+	if left <= 0 {
+		return nil, 0, nil
+	}
+	return served, left, nil
+}
 
+// reconcilePairing hands the served request's PIN to Sunshine, records
+// the outcome in status.pairing, and deletes the request once final.
+// It runs after the instance status is written, with its own merge patch:
+// a conflict on the instance must not lose an approval Sunshine accepted.
+// A request's final phase is written after the instance's: a final
+// request is never served again, so its outcome must be on the desktop
+// first.
+func (r *VdiInstanceReconciler) reconcilePairing(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, served *vdiv1alpha1.VdiPairing, result ctrl.Result,
+) (ctrl.Result, error) {
+	if served == nil {
+		return result, nil
+	}
 	before := vdi.DeepCopy()
 	again, detail := r.stepPairing(ctx, vdi, served)
 	if !equality.Semantic.DeepEqual(before.Status.Pairing, vdi.Status.Pairing) {
@@ -128,15 +167,14 @@ func (r *VdiInstanceReconciler) reconcilePairing(
 			return ctrl.Result{}, err
 		}
 	}
-	if st := vdi.Status.Pairing; served != nil {
-		if st.Phase == vdiv1alpha1.PairingPending {
-			err = r.reportPairing(ctx, served, st.Phase, cmp.Or(detail, st.Message))
-		} else {
-			err = r.endPairing(ctx, served, st.Phase, st.Message)
-		}
-		if err != nil {
-			return ctrl.Result{}, err
-		}
+	var err error
+	if st := vdi.Status.Pairing; st.Phase == vdiv1alpha1.PairingPending {
+		err = r.reportPairing(ctx, served, st.Phase, cmp.Or(detail, st.Message))
+	} else {
+		err = r.endPairing(ctx, served, st.Phase, st.Message)
+	}
+	if err != nil {
+		return ctrl.Result{}, err
 	}
 	if again > 0 && (result.RequeueAfter == 0 || again < result.RequeueAfter) {
 		result.RequeueAfter = again
@@ -202,12 +240,6 @@ func (r *VdiInstanceReconciler) stepPairing(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, req *vdiv1alpha1.VdiPairing,
 ) (time.Duration, string) {
 	st := vdi.Status.Pairing
-	if req == nil {
-		if st != nil && st.Phase == vdiv1alpha1.PairingPending {
-			setPairing(st, vdiv1alpha1.PairingFailed, "withdrawn before Sunshine accepted it")
-		}
-		return 0, ""
-	}
 	if !tracks(st, req) {
 		seen := metav1.Now()
 		// tracks needs it: a manager clock behind the API server's would
@@ -223,7 +255,7 @@ func (r *VdiInstanceReconciler) stepPairing(
 	}
 	left := pairingTTL - time.Since(st.RequestedAt.Time)
 	if left <= 0 {
-		setPairing(st, vdiv1alpha1.PairingFailed, "expired, Moonlight gave up waiting for the PIN")
+		setPairing(st, vdiv1alpha1.PairingFailed, pairingExpired)
 		return 0, ""
 	}
 	if vdi.Status.Phase != vdiv1alpha1.PhaseReady {
@@ -323,19 +355,27 @@ func (r *VdiInstanceReconciler) endPairing(
 	return client.IgnoreNotFound(r.Delete(ctx, p, client.Preconditions{UID: ptr.To(p.UID)}))
 }
 
-// pairingsGone fails the requests naming a desktop that does not exist.
-// Kept, each would hold its PIN until a desktop of that name came.
-func (r *VdiInstanceReconciler) pairingsGone(ctx context.Context, desktop client.ObjectKey) error {
+// pairingsGone fails the requests naming a desktop that does not exist,
+// or is being deleted. Kept, each would hold its PIN until a desktop of
+// that name came.
+func (r *VdiInstanceReconciler) pairingsGone(ctx context.Context, desktop client.ObjectKey, why string) error {
 	requests, err := pairingsOf(ctx, r.Client, desktop)
 	if err != nil {
 		return err
 	}
 	for _, p := range requests {
-		if err := r.endPairing(ctx, p, vdiv1alpha1.PairingFailed, "VdiInstance "+desktop.Name+" does not exist"); err != nil {
+		if err := r.endPairing(ctx, p, vdiv1alpha1.PairingFailed, "VdiInstance "+desktop.Name+" "+why); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (r *VdiInstanceReconciler) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
 }
 
 func setPairing(st *vdiv1alpha1.PairingStatus, phase vdiv1alpha1.PairingPhase, message string) {

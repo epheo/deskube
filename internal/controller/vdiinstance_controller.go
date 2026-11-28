@@ -108,6 +108,8 @@ type VdiInstanceReconciler struct {
 	// ClusterRoles too: the manager may get one by name, not watch them all.
 	// Port allocation too: it must see every Service in the cluster, fresh.
 	APIReader client.Reader
+	// now is the pairing requests' clock; tests move it on.
+	now func() time.Time
 	// SandboxSeccompProfile names a seccomp profile already on the
 	// nodes, relative to the kubelet's seccomp directory, for sandbox
 	// desktops. It overrides the profile the manager would otherwise
@@ -140,24 +142,34 @@ func (r *VdiInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 			if err := r.desktopGone(ctx, req.NamespacedName); err != nil {
 				return ctrl.Result{}, err
 			}
-			return ctrl.Result{}, r.pairingsGone(ctx, req.NamespacedName)
+			return ctrl.Result{}, r.pairingsGone(ctx, req.NamespacedName, "does not exist")
 		}
 		return ctrl.Result{}, err
 	}
 	// Children carry owner references, garbage collection removes them.
 	if !vdi.DeletionTimestamp.IsZero() {
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.pairingsGone(ctx, req.NamespacedName, "is being deleted")
 	}
-	result, err := r.reconcile(ctx, vdi)
+	served, left, err := r.settlePairings(ctx, vdi)
+	var result ctrl.Result
+	if err == nil {
+		result, err = r.reconcile(ctx, vdi, served)
+	}
 	if isTransient(err) {
 		// The cache lags one write behind; the next pass sees it.
 		log.V(1).Info("retrying after a stale read", "cause", err.Error())
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
+	// A pass that ends early asks for none: the served request still expires.
+	if err == nil && left > 0 && (result.RequeueAfter == 0 || left < result.RequeueAfter) {
+		result.RequeueAfter = left
+	}
 	return result, err
 }
 
-func (r *VdiInstanceReconciler) reconcile(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) (ctrl.Result, error) {
+func (r *VdiInstanceReconciler) reconcile(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, served *vdiv1alpha1.VdiPairing,
+) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
 	// Before the class: a desktop whose class went away still stops.
@@ -261,7 +273,7 @@ func (r *VdiInstanceReconciler) reconcile(ctx context.Context, vdi *vdiv1alpha1.
 		// This pass saw the session end; the next one changes the pod.
 		result.RequeueAfter = time.Second
 	}
-	return r.reconcilePairing(ctx, vdi, result)
+	return r.reconcilePairing(ctx, vdi, served, result)
 }
 
 // chooseBasePort honours a pinned port, else takes the lowest free window.
