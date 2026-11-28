@@ -298,9 +298,10 @@ Moonlight on it, see Owners.
   their labels `vdi.desku.be/pool`, `vdi.desku.be/claim` and
   `vdi.desku.be/claim-uid` and their VdiPool owner reference. A policy
   from `config/policy` keeps those, on create and on update, and the
-  spec of a pool's desktop, to whoever holds `assign` on the pool: the
-  manager, and the claim editor role. The owner keeps `spec.pairing`.
-  A desktop editor can neither hand a desktop to another claim nor
+  spec of a pool's desktop, to whoever holds the verb `seat` on the
+  pool: the manager alone, and no role `config/rbac` ships. The owner
+  keeps `spec.pairing`. Neither a desktop editor nor an admin of
+  claims can hand a desktop to another claim, change its spec, or
   plant one, of any image, as a pool's warm desktop.
 - `idleTimeout` goes to the desktops, over the class's. On a Personal
   pool the idle stop writes `running: false` on the claim: no field

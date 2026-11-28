@@ -69,7 +69,11 @@ var errOtherRole = errors.New("the binding refers to another role")
 // only what it holds.
 // assign is how config/policy tells it from a person: it stops and
 // releases desktops for them.
-// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools,verbs=get;list;watch;use;assign
+// seat is how config/policy tells it from everyone else: only who holds
+// it writes the labels, owner reference and spec of a pool's desktop.
+// No shipped role grants it, and only that policy reads it, so it
+// gives nothing else.
+// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools,verbs=get;list;watch;use;assign;seat
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools/status,verbs=patch
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools/finalizers,verbs=update
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiclaims,verbs=get;list;watch;patch;delete
@@ -795,8 +799,8 @@ func poolOf(vdi *vdiv1alpha1.VdiInstance) string {
 }
 
 // pooledBy names the pool a desktop counts as its, by its controller
-// reference or by its pool label alone: only who may assign on the pool
-// writes either. The owner grants policy asks no claim verb for such a
+// reference or by its pool label alone: only the manager, which holds
+// seat on the pool, writes either. The owner grants policy asks no claim verb for such a
 // desktop because the manager binds none there: the two must read the
 // same desktops so. One orphaned with its pool keeps the label, and the
 // garbage collector that orphans it is asked no claim verb.

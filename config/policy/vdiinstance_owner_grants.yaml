@@ -28,8 +28,8 @@ spec:
     expression: >-
       request.operation == 'UPDATE' && variables.owner == oldObject.spec.?owner.orValue('')
   # Read as internal/controller pooledBy reads it: the pool label, or a
-  # controller reference of any version of the group. Only who may
-  # assign on the pool writes either, see vdiinstance_pool_fields.yaml.
+  # controller reference of any version of the group. Only the manager,
+  # which holds seat on the pool, writes either: vdiinstance_pool_fields.yaml.
   - name: pooled
     expression: >-
       'vdi.desku.be/pool' in object.metadata.?labels.orValue({}) ||

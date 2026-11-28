@@ -289,7 +289,7 @@ A pool's desktop is a VdiInstance:
   predecessor;
 - `className` and `idleTimeout` from the pool, `owner` and `running`
   from the claim. The pool writes those four and leaves the rest:
-  the window, a host an admin who may assign on the pool added;
+  the window, and nothing else: only the manager may write more;
 - named `<pool>-<user>` when made for a Personal claim, the user as a
   DNS label. A username the label cannot spell whole, or that is too
   long, ends in 8 hex digits of its SHA-256, so two people never
@@ -323,22 +323,31 @@ The pool fields policy, `config/policy/vdiinstance_pool_fields.yaml`,
 applies to create and update of desktops, by anyone:
 
 - the pool, claim and claim-uid labels, and a VdiPool owner reference,
-  are set, changed or removed only by whoever holds `assign` on the
-  pool named. The manager holds it; so does the claim editor role,
-  whose holders may give any claim a desktop already;
+  are set, changed or removed only by whoever holds `seat` on the pool
+  named: the manager;
 - the spec of a desktop a pool's label or reference names changes
   only by them too, but `spec.pairing`, its owner's.
 - the garbage collector, which may delete desktops and create none,
   drops the reference of a pool deleted with orphan propagation. It
   adds none, and an editor drops none.
 
+`seat` is a verb on pools only this policy reads, and only the
+manager's role grants. It changes nothing else, so the manager holding
+it gains no right: `TestOnlyTheManagerSeats` fails when any other role
+of `config/rbac` holds it.
+Not `assign`: the claim editor role holds it, to start, stop and
+release other people's claims. With it a claim admin relabeled alice's
+desktop to a claim of their own, and took her home, her paired clients
+and, with the web UI, its admin Secret; or changed its image. For the
+same reason the owner grants policy does not take `assign` for the
+manager.
 The manager names one pool alike in a desktop's label and reference.
-The policy asks `assign` on that one, and refuses names that disagree:
+The policy asks `seat` on that one, and refuses names that disagree:
 an authorizer check per name exceeds CEL's cost limit at four.
 A unit test fails when a spec field is neither compared nor the
 owner's.
-Cost: an admin who only edits pools and desktops no longer edits a
-pool's desktop, nor adds a host to it: that takes `assign`.
+Cost: no admin, but a cluster admin, edits a pool's desktop or adds a
+host to it. They change the pool or its class instead.
 
 One pass serves a whole pool, so two claims never race for a seat.
 
@@ -790,9 +799,9 @@ on the claim user role, not its verbs.
 On a pool's desktop the policy asks no claim verb because the manager
 binds none there: no exemption, the policy asks what is granted.
 A pool's desktop is one with the pool label, or a VdiPool controller
-reference of any version of the group. Only whoever may assign on the
-pool writes either, see the pool fields policy above, so neither is
-forged.
+reference of any version of the group. Only the manager, which holds
+`seat` on the pool, writes either, see the pool fields policy above,
+so neither is forged.
 Losing both grants the claim verbs, so the policy asks for them then
 too, with the owner unchanged.
 The label alone counts: a desktop orphaned with its pool keeps it.

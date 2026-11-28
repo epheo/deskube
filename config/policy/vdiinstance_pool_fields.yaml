@@ -5,9 +5,14 @@
 # relabeled, a desktop goes to another claim; planted, a desktop of any
 # image is handed out warm. RBAC cannot tell those fields from others,
 # and the owner fields policy skips whoever may create desktops.
-# Only whoever holds assign on each pool named, the manager, sets,
-# changes or removes them, on create and on update, and changes the
-# spec of a pool's desktop. Its owner keeps spec.pairing.
+# Only whoever holds seat on the pool named, the manager, sets, changes
+# or removes them, on create and on update, and changes the spec of a
+# pool's desktop. Its owner keeps spec.pairing.
+# seat is read here alone, and no role config/rbac ships but the
+# manager's grants it. Not assign: the claim editor role holds it, to
+# start, stop and release other people's claims, and with it a claim
+# admin relabeled a desktop to a claim of their own, home and paired
+# clients included.
 # The garbage collector may delete desktops and create none: it drops
 # the reference of a pool deleted with orphan propagation.
 apiVersion: admissionregistration.k8s.io/v1
@@ -44,12 +49,12 @@ spec:
       .map(l, l['vdi.desku.be/pool'])
   # The manager names one pool alike everywhere. Names that disagree are
   # refused: an authorizer check per name would exceed the cost limit.
-  - name: assigns
+  - name: seats
     expression: >-
       variables.pools.size() == 0 ||
       (variables.pools.all(p, p == variables.pools[0]) &&
       authorizer.group('vdi.desku.be').resource('vdipools')
-      .namespace(request.namespace).name(variables.pools[0]).check('assign').allowed())
+      .namespace(request.namespace).name(variables.pools[0]).check('seat').allowed())
   - name: relabeled
     expression: >-
       ['vdi.desku.be/pool', 'vdi.desku.be/claim', 'vdi.desku.be/claim-uid']
@@ -67,13 +72,13 @@ spec:
       request.operation == 'UPDATE' &&
       ('vdi.desku.be/pool' in variables.oldLabels || variables.oldRefs.size() > 0)
   - name: heldToPool
-    expression: variables.wasPooled && !variables.assigns
+    expression: variables.wasPooled && !variables.seats
   validations:
-  - expression: "!variables.relabeled || variables.assigns"
-    message: only who may assign on the pool may set, change or remove a desktop's pool and claim labels
+  - expression: "!variables.relabeled || variables.seats"
+    message: only the pool's manager, which holds seat on it, sets, changes or removes a desktop's pool and claim labels
     reason: Forbidden
-  - expression: variables.refs == variables.oldRefs || variables.assigns || variables.collects
-    message: only who may assign on the pool may set, change or remove a desktop's VdiPool owner reference
+  - expression: variables.refs == variables.oldRefs || variables.seats || variables.collects
+    message: only the pool's manager, which holds seat on it, sets, changes or removes a desktop's VdiPool owner reference
     reason: Forbidden
   # One entry per spec field but pairing.
   # internal/controller/pool_fields_test.go fails on a field left out.
