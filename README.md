@@ -532,6 +532,20 @@ or not, by how it applies:
 
 Owners write the PIN with `oc patch`; sync without `Replace=true`.
 
+### The account a GitOps tool applies with
+
+It must not hold `*` on vdipools.
+`*` includes `seat`, the verb only the manager may hold: with it,
+whoever writes the repository could relabel a pool's desktop to
+another claim, change its image, or plant one of any image as a
+pool's warm desktop, all through a sync.
+Argo CD's application controller holds `*` on everything by default.
+Bind it to roles scoped to what it applies, the shipped editor roles
+among them, or have it sync as such an account: Argo CD's sync
+impersonation, `application.sync.impersonation.enabled` in
+`argocd-cm` and `destinationServiceAccounts` on the AppProject.
+A cluster admin holds `*` too, and may do all of that by hand.
+
 ## Limits per desktop
 
 - CPU and memory: `spec.resources`, enforced by the kubelet. Request
