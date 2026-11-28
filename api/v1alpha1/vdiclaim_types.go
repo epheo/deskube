@@ -20,19 +20,33 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// VdiClaimSpec asks a pool for one desktop for one person.
+// VdiClaimSpec asks for one desktop for one person: a desktop of a
+// pool, or the start and stop of one declared for them.
+// +kubebuilder:validation:XValidation:rule="has(self.poolName) != has(self.desktopName)",message="a claim names one of poolName and desktopName"
+// +kubebuilder:validation:XValidation:rule="has(self.poolName) == has(oldSelf.poolName)",message="a claim cannot move between a pool and a desktop"
 type VdiClaimSpec struct {
 	// PoolName names the VdiPool, in the claim's namespace.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="poolName is immutable"
-	PoolName string `json:"poolName"`
+	// +optional
+	PoolName string `json:"poolName,omitempty"`
+	// DesktopName names a VdiInstance no pool controls, in the claim's
+	// namespace. Only its owner's claim counts: the desktop then runs
+	// while both its spec.running and the claim's say so. It is never
+	// released.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="desktopName is immutable"
+	// +optional
+	DesktopName string `json:"desktopName,omitempty"`
 	// User is the Kubernetes username the desktop is for. One person
-	// holds one desktop per pool: their oldest claim wins.
+	// holds one desktop per pool, and one claim per desktop: their
+	// oldest claim wins. On a desktop it must be its spec.owner.
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="user is immutable"
 	User string `json:"user"`
-	// Running is the person's start and stop. The idle stop of a
-	// Personal pool writes false here, never on the desktop.
+	// Running is the person's start and stop. The idle stop writes false
+	// here, never on the desktop, except on a Shared pool, whose desktop
+	// it gives back.
 	// +kubebuilder:default=true
 	// +optional
 	Running *bool `json:"running,omitempty"`
@@ -43,11 +57,13 @@ type VdiClaimPhase string
 
 // Claim phases.
 const (
-	// ClaimWaiting has no desktop yet: the pool is full, or does not exist.
+	// ClaimWaiting has no desktop yet: the pool is full, or the pool or
+	// the desktop does not exist.
 	ClaimWaiting VdiClaimPhase = "Waiting"
 	// ClaimBound holds the desktop status.desktopName names.
 	ClaimBound VdiClaimPhase = "Bound"
-	// ClaimRefused gets none: its user already has a claim on the pool.
+	// ClaimRefused gets none: its user already has a claim on the pool
+	// or the desktop, or the desktop is not theirs to claim.
 	ClaimRefused VdiClaimPhase = "Refused"
 )
 
@@ -71,13 +87,15 @@ type VdiClaimStatus struct {
 	// the time it last got Ready count when later still.
 	// +optional
 	LastUsed *metav1.Time `json:"lastUsed,omitempty"`
-	// ObservedGeneration stays empty until the claim's pool has seen it.
+	// ObservedGeneration stays empty until the claim's pool, or its
+	// desktop, has seen it.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 }
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:selectablefield:JSONPath=".spec.desktopName"
 // +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.spec.poolName`
 // +kubebuilder:printcolumn:name="User",type=string,JSONPath=`.spec.user`
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
@@ -89,9 +107,11 @@ type VdiClaimStatus struct {
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="self.metadata.name.size() <= 63",message="a claim's name labels its desktop: 63 characters at most"
 
-// VdiClaim is a person's request for a desktop of a pool. It lives in
-// the cluster only, never in git. Deleting it gives the desktop back:
-// the desktop and its home are deleted.
+// VdiClaim is a person's request for a desktop of a pool, or their start
+// and stop of a desktop declared for them. It lives in the cluster only,
+// never in git. Deleting a pool's claim gives the desktop back: the
+// desktop and its home are deleted. Deleting a desktop's claim leaves
+// the desktop as declared.
 type VdiClaim struct {
 	metav1.TypeMeta   `json:",inline"`
 	metav1.ObjectMeta `json:"metadata,omitempty"`

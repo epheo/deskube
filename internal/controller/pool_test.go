@@ -565,7 +565,11 @@ var _ = Describe("Desktop pools", Ordered, func() {
 			}, client.DryRunAll)
 		}
 		Expect(apierrors.IsInvalid(claim("nobody", vdiv1alpha1.VdiClaimSpec{PoolName: "desk"}))).To(BeTrue())
-		Expect(apierrors.IsInvalid(claim("nowhere", vdiv1alpha1.VdiClaimSpec{User: "pool-alice"}))).To(BeTrue())
+		Expect(claim("nowhere", vdiv1alpha1.VdiClaimSpec{User: "pool-alice"})).
+			To(MatchError(ContainSubstring("a claim names one of poolName and desktopName")))
+		Expect(claim("both", vdiv1alpha1.VdiClaimSpec{PoolName: "desk", DesktopName: "desk-alice", User: "pool-alice"})).
+			To(MatchError(ContainSubstring("a claim names one of poolName and desktopName")))
+		Expect(claim("declared", vdiv1alpha1.VdiClaimSpec{DesktopName: "alice-desk", User: "pool-alice"})).To(Succeed())
 		Expect(claim(strings.Repeat("c", 64), vdiv1alpha1.VdiClaimSpec{PoolName: "desk", User: "pool-alice"})).
 			To(MatchError(ContainSubstring("63 characters at most")))
 	})

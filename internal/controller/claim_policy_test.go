@@ -224,6 +224,53 @@ var _ = Describe("Claim policy", Ordered, func() {
 		Expect(dana.Delete(ctx, claim("erin", "", ""))).To(Succeed())
 	})
 
+	It("lets a desktop's owner claim it, and nobody else in their own name", func() {
+		// As an admin declares it, with the owner Role the reconciler hands out.
+		desk := &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "alice-desk", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiInstanceSpec{Image: testImage, Owner: "alice"},
+		}
+		Expect(k8sClient.Create(ctx, desk)).To(Succeed())
+		settings := resolve(desk, nil)
+		r := &VdiInstanceReconciler{Client: k8sClient, Scheme: scheme.Scheme}
+		Expect(r.ensureOwnerRBAC(ctx, desk, &settings)).To(Succeed())
+		onDesk := func(name, user string) *vdiv1alpha1.VdiClaim {
+			return &vdiv1alpha1.VdiClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Spec:       vdiv1alpha1.VdiClaimSpec{DesktopName: "alice-desk", User: user},
+			}
+		}
+
+		// RBAC takes effect a moment after it is created.
+		Eventually(func() error { return alice.Create(ctx, onDesk("alice-desk", "alice")) }, "20s", "200ms").Should(Succeed())
+		// mallory holds the claim verbs, through render, and no right on the desktop.
+		Expect(mallory.Create(ctx, onDesk("mallory-desk", "mallory"))).
+			To(byPolicy("only the owner of VdiInstance alice-desk may claim it"))
+		Expect(mallory.Create(ctx, onDesk("for-alice", "alice"))).To(byPolicy("spec.user must be your own username"))
+		Expect(patch(mallory, "alice-desk", running(false))).To(byPolicy("spec.user must be your own username"))
+		Expect(mallory.Delete(ctx, onDesk("alice-desk", ""))).To(byPolicy("only its user may delete a claim"))
+
+		// Its owner starts and stops it, and changes nothing else.
+		Expect(patch(alice, "alice-desk", running(false))).To(Succeed())
+		Expect(*stored("alice-desk").Spec.Running).To(BeFalse())
+		spec := func(fields map[string]any) map[string]any { return map[string]any{"spec": fields} }
+		Expect(patch(alice, "alice-desk", spec(map[string]any{"desktopName": "bob-desk"}))).
+			To(MatchError(ContainSubstring("desktopName is immutable")))
+		Expect(patch(alice, "alice-desk", spec(map[string]any{"desktopName": nil, "poolName": "design"}))).
+			To(MatchError(ContainSubstring("a claim cannot move between a pool and a desktop")))
+		Expect(patch(alice, "alice-desk", spec(map[string]any{"poolName": "design"}))).
+			To(MatchError(ContainSubstring("a claim names one of poolName and desktopName")))
+
+		// Whoever may assign every pool of the namespace acts for anyone
+		// here too. The manager stops a desktop's claim as a pool's, and
+		// makes none.
+		Expect(dana.Create(ctx, onDesk("for-erin", "erin"))).To(Succeed())
+		Expect(patch(manager, "alice-desk", running(true))).To(Succeed())
+		Expect(manager.Create(ctx, onDesk("by-manager", "alice"))).To(byRBAC("create"))
+		Expect(dana.Delete(ctx, onDesk("for-erin", ""))).To(Succeed())
+		Expect(alice.Delete(ctx, onDesk("alice-desk", ""))).To(Succeed())
+	})
+
 	It("lets whoever edits pools use them, as far as the claim verbs they hold", func() {
 		// The shipped pool editor role carries use: whoever sets a pool's
 		// subjects must hold it. This is all else it brings.

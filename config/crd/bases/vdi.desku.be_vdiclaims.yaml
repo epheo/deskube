@@ -48,9 +48,11 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          VdiClaim is a person's request for a desktop of a pool. It lives in
-          the cluster only, never in git. Deleting it gives the desktop back:
-          the desktop and its home are deleted.
+          VdiClaim is a person's request for a desktop of a pool, or their start
+          and stop of a desktop declared for them. It lives in the cluster only,
+          never in git. Deleting a pool's claim gives the desktop back: the
+          desktop and its home are deleted. Deleting a desktop's claim leaves
+          the desktop as declared.
         properties:
           apiVersion:
             description: |-
@@ -70,8 +72,21 @@ spec:
           metadata:
             type: object
           spec:
-            description: VdiClaimSpec asks a pool for one desktop for one person.
+            description: |-
+              VdiClaimSpec asks for one desktop for one person: a desktop of a
+              pool, or the start and stop of one declared for them.
             properties:
+              desktopName:
+                description: |-
+                  DesktopName names a VdiInstance no pool controls, in the claim's
+                  namespace. Only its owner's claim counts: the desktop then runs
+                  while both its spec.running and the claim's say so. It is never
+                  released.
+                minLength: 1
+                type: string
+                x-kubernetes-validations:
+                - message: desktopName is immutable
+                  rule: self == oldSelf
               poolName:
                 description: PoolName names the VdiPool, in the claim's namespace.
                 minLength: 1
@@ -82,22 +97,28 @@ spec:
               running:
                 default: true
                 description: |-
-                  Running is the person's start and stop. The idle stop of a
-                  Personal pool writes false here, never on the desktop.
+                  Running is the person's start and stop. The idle stop writes false
+                  here, never on the desktop, except on a Shared pool, whose desktop
+                  it gives back.
                 type: boolean
               user:
                 description: |-
                   User is the Kubernetes username the desktop is for. One person
-                  holds one desktop per pool: their oldest claim wins.
+                  holds one desktop per pool, and one claim per desktop: their
+                  oldest claim wins. On a desktop it must be its spec.owner.
                 minLength: 1
                 type: string
                 x-kubernetes-validations:
                 - message: user is immutable
                   rule: self == oldSelf
             required:
-            - poolName
             - user
             type: object
+            x-kubernetes-validations:
+            - message: a claim names one of poolName and desktopName
+              rule: has(self.poolName) != has(self.desktopName)
+            - message: a claim cannot move between a pool and a desktop
+              rule: has(self.poolName) == has(oldSelf.poolName)
           status:
             description: VdiClaimStatus reports the desktop the claim got, or why
               it has none.
@@ -118,8 +139,9 @@ spec:
               message:
                 type: string
               observedGeneration:
-                description: ObservedGeneration stays empty until the claim's pool
-                  has seen it.
+                description: |-
+                  ObservedGeneration stays empty until the claim's pool, or its
+                  desktop, has seen it.
                 format: int64
                 type: integer
               phase:
@@ -138,6 +160,8 @@ spec:
         x-kubernetes-validations:
         - message: 'a claim''s name labels its desktop: 63 characters at most'
           rule: self.metadata.name.size() <= 63
+    selectableFields:
+    - jsonPath: .spec.desktopName
     served: true
     storage: true
     subresources:
