@@ -37,6 +37,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
@@ -198,46 +199,131 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		Expect(*dep.Spec.Replicas).To(BeZero())
 	})
 
-	It("takes from a former owner the bindings an older manager left unlabeled", func() {
-		gone := &vdiv1alpha1.VdiInstance{
+	It("reads no binding past the cache on the passes of a desktop without an owner", func() {
+		var gets int
+		counted, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme.Scheme})
+		Expect(err).NotTo(HaveOccurred())
+		counting := *r
+		counting.APIReader = interceptor.NewClient(counted, interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*rbacv1.RoleBinding); ok {
+					gets++
+				}
+				return c.Get(ctx, k, obj, opts...)
+			},
+		})
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "kim", Namespace: ns},
+			Spec: vdiv1alpha1.VdiInstanceSpec{
+				Image: testImage,
+				// No node port window: other specs count on the first ones.
+				Expose: vdiv1alpha1.ExposeSpec{ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer}},
+			},
+		})).To(Succeed())
+		Eventually(func() error { return cached.Get(ctx, key("kim"), &vdiv1alpha1.VdiInstance{}) }).Should(Succeed())
+		for range 5 {
+			_, err := counting.Reconcile(ctx, ctrl.Request{NamespacedName: key("kim")})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		Expect(gets).To(BeZero())
+	})
+
+	It("labels once at start what an older manager left unlabeled, and a pass then cleans it", func() {
+		hal := &vdiv1alpha1.VdiInstance{
 			ObjectMeta: metav1.ObjectMeta{Name: "hal", Namespace: ns},
 			Spec: vdiv1alpha1.VdiInstanceSpec{
-				Image: testImage, Owner: "hal",
+				Image: testImage, Owner: "hal", NestedSandboxes: ptr.To(true),
 				// No node port window: other specs count on the first ones.
 				Expose: vdiv1alpha1.ExposeSpec{ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer}},
 			},
 		}
-		Expect(k8sClient.Create(ctx, gone)).To(Succeed())
+		Expect(k8sClient.Create(ctx, hal)).To(Succeed())
 		older := *r
 		older.Client = k8sClient
 		_, err := older.Reconcile(ctx, ctrl.Request{NamespacedName: key("hal")})
 		Expect(err).NotTo(HaveOccurred())
-		names := []string{"hal-owner", "hal-owner-claim"}
 		// As a manager before labels left them: the cache never holds them.
-		for _, name := range names {
-			b := &rbacv1.RoleBinding{}
-			Expect(k8sClient.Get(ctx, key(name), b)).To(Succeed())
-			b.Labels = nil
-			Expect(k8sClient.Update(ctx, b)).To(Succeed())
-			Eventually(func() bool {
-				return apierrors.IsNotFound(cached.Get(ctx, key(name), &rbacv1.RoleBinding{}))
-			}).Should(BeTrue())
+		left := []client.Object{
+			&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "hal-owner"}},
+			&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "hal-owner-claim"}},
+			&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: "hal-owner"}},
+			&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "hal-desktop"}},
+			&corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: "hal-desktop"}},
 		}
+		for _, obj := range left {
+			Expect(k8sClient.Get(ctx, key(obj.GetName()), obj)).To(Succeed())
+			obj.SetLabels(nil)
+			Expect(k8sClient.Update(ctx, obj)).To(Succeed())
+			Eventually(func() bool { return apierrors.IsNotFound(cached.Get(ctx, key(obj.GetName()), fresh(obj))) }).
+				Should(BeTrue(), obj.GetName())
+		}
+		// A binding of such a name no desktop controls is not the sweep's.
+		theirs := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "ghost-owner", Namespace: ns},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "hal"}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"},
+		}
+		Expect(k8sClient.Create(ctx, theirs)).To(Succeed())
 
-		// Another owner, and a pass that stops at a missing class.
-		Expect(k8sClient.Get(ctx, key("hal"), gone)).To(Succeed())
-		gone.Spec.Owner, gone.Spec.ClassName = "ian", "cache-gone"
-		Expect(k8sClient.Update(ctx, gone)).To(Succeed())
-		Eventually(func(g Gomega) {
-			seen := &vdiv1alpha1.VdiInstance{}
-			g.Expect(cached.Get(ctx, key("hal"), seen)).To(Succeed())
-			g.Expect(seen.Spec.Owner).To(Equal("ian"))
-		}).Should(Succeed())
-		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: key("hal")})
-		Expect(err).NotTo(HaveOccurred())
-		for _, name := range names {
+		// Another owner, and a pass that stops at a missing class. Unseen,
+		// the former owner's bindings stay.
+		pass := func() {
+			GinkgoHelper()
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("hal")})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		change := func(edit func(*vdiv1alpha1.VdiInstanceSpec)) {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, key("hal"), hal)).To(Succeed())
+			edit(&hal.Spec)
+			Expect(k8sClient.Update(ctx, hal)).To(Succeed())
+			Eventually(func(g Gomega) {
+				seen := &vdiv1alpha1.VdiInstance{}
+				g.Expect(cached.Get(ctx, key("hal"), seen)).To(Succeed())
+				g.Expect(seen.Generation).To(Equal(hal.Generation))
+			}).Should(Succeed())
+		}
+		change(func(spec *vdiv1alpha1.VdiInstanceSpec) { spec.Owner, spec.ClassName = "ian", "cache-gone" })
+		pass()
+		Expect(k8sClient.Get(ctx, key("hal-owner"), &rbacv1.RoleBinding{})).To(Succeed())
+
+		sweep := &unlabeledSweep{r: r, synced: func(context.Context) bool { return true }}
+		Expect(sweep.NeedLeaderElection()).To(BeTrue())
+		Expect(sweep.Start(ctx)).To(Succeed())
+		for _, obj := range left {
+			Eventually(func() error { return cached.Get(ctx, key(obj.GetName()), fresh(obj)) }).Should(Succeed(), obj.GetName())
+		}
+		pass()
+		for _, name := range []string{"hal-owner", "hal-owner-claim"} {
 			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key(name), &rbacv1.RoleBinding{}))).To(BeTrue(), name)
 		}
+		// deleteOwned sees them now too: sandboxes turned off take their identity.
+		change(func(spec *vdiv1alpha1.VdiInstanceSpec) { spec.ClassName, spec.NestedSandboxes = "", ptr.To(false) })
+		pass()
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("hal-desktop"), &rbacv1.RoleBinding{}))).To(BeTrue())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("hal-desktop"), &corev1.ServiceAccount{}))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, key("ghost-owner"), theirs)).To(Succeed())
+		Expect(theirs.Labels).To(BeEmpty())
+	})
+
+	It("tries the sweep again until it succeeds, and gives up only when the manager stops", func() {
+		failed := 0
+		listed, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme.Scheme})
+		Expect(err).NotTo(HaveOccurred())
+		flaky := *r
+		flaky.APIReader = interceptor.NewClient(listed, interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if failed == 0 {
+					failed++
+					return errors.New("etcdserver: request timed out")
+				}
+				return c.List(ctx, list, opts...)
+			},
+		})
+		Expect((&unlabeledSweep{r: &flaky, synced: func(context.Context) bool { return true }}).Start(ctx)).To(Succeed())
+		Expect(failed).To(Equal(1))
+		// The cache never synced: the manager is stopping.
+		Expect((&unlabeledSweep{r: &flaky, synced: func(context.Context) bool { return false }}).Start(ctx)).To(Succeed())
 	})
 
 	It("adopts the unlabeled children an older manager made, in one pass", func() {

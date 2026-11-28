@@ -752,20 +752,13 @@ func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 // class or a child that fails to apply would leave a former owner
 // reading the new owner's pending PIN. ensureOwnerRBAC binds the new
 // owner once the pass gets there.
-// A desktop no pool made may hold bindings a manager made before it
-// labeled them, which the cache never holds: a miss reads past it.
-// Cost: an uncached read of each binding a desktop lacks, on each
-// pass, for desktops without an owner. Every manager that made pools
-// labeled what it made.
+// From the cache: bindings an older manager left unlabeled reach it
+// through unlabeledSweep, once at start, not through a read per pass.
 func (r *VdiInstanceReconciler) revokeFormerOwner(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
 	owner := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: vdi.Spec.Owner}}
-	var reader client.Reader = r.Client
-	if pooledBy(vdi) == "" {
-		reader = cacheThenAPI{Client: r.Client, api: r.reader()}
-	}
 	for _, name := range []string{ownerName(vdi), ownerClaimName(vdi)} {
 		binding := &rbacv1.RoleBinding{}
-		err := reader.Get(ctx, client.ObjectKey{Name: name, Namespace: vdi.Namespace}, binding)
+		err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: vdi.Namespace}, binding)
 		if apierrors.IsNotFound(err) {
 			continue
 		}
@@ -1191,6 +1184,9 @@ func labelManaged(obj metav1.Object, instance string) {
 // index. A third seats the claims of each pool.
 func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if err := indexFields(context.Background(), mgr.GetFieldIndexer()); err != nil {
+		return err
+	}
+	if err := mgr.Add(&unlabeledSweep{r: r, synced: mgr.GetCache().WaitForCacheSync}); err != nil {
 		return err
 	}
 	err := ctrl.NewControllerManagedBy(mgr).
