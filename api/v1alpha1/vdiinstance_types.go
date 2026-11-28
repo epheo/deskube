@@ -241,10 +241,13 @@ type VdiInstanceStatus struct {
 	// +optional
 	LastActive *metav1.Time `json:"lastActive,omitempty"`
 	// IdleStopped is when the idle stop turned off a desktop no claim
-	// holds. It stays off until a claim holds it, or spec.running is
-	// set to false.
+	// holds. It stays off until a claim holds it, or its spec changes.
 	// +optional
 	IdleStopped *metav1.Time `json:"idleStopped,omitempty"`
+	// IdleStoppedGeneration is the generation of the spec idleStopped
+	// stopped: a power cycle from git moves it, however it is synced.
+	// +optional
+	IdleStoppedGeneration int64 `json:"idleStoppedGeneration,omitempty"`
 	// Pairing reports the last PIN handed over in spec.pairing.
 	// +optional
 	Pairing *PairingStatus `json:"pairing,omitempty"`

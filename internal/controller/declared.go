@@ -150,9 +150,11 @@ func (r *VdiInstanceReconciler) beginPass(
 	if err != nil {
 		return nil, err
 	}
-	if claim != nil || !ptr.Deref(vdi.Spec.Running, true) {
-		// A claim decides now, or git turned the desktop off: the idle stop is over.
-		vdi.Status.IdleStopped = nil
+	// A claim decides now, or the spec changed since the idle stop: git
+	// turned the desktop off and on, if only in two writes no pass saw
+	// apart. Read spec.running alone, the off went unseen.
+	if claim != nil || !ptr.Deref(vdi.Spec.Running, true) || vdi.Status.IdleStoppedGeneration != vdi.Generation {
+		vdi.Status.IdleStopped, vdi.Status.IdleStoppedGeneration = nil, 0
 	}
 	return claim, nil
 }
