@@ -133,10 +133,17 @@ func (r *VdiInstanceReconciler) desktopGone(ctx context.Context, desktop client.
 }
 
 // wantsRunning is the power state a desktop takes. Git declares
-// spec.running; its owner's claim stops it on top. A pool carries its
-// claim's running onto spec.running itself.
+// spec.running; its owner's claim stops it on top, or the idle stop when
+// no claim holds it. A pool carries its claim's running onto
+// spec.running itself.
 func wantsRunning(vdi *vdiv1alpha1.VdiInstance, claim *vdiv1alpha1.VdiClaim) bool {
-	return ptr.Deref(vdi.Spec.Running, true) && (claim == nil || ptr.Deref(claim.Spec.Running, true))
+	switch {
+	case !ptr.Deref(vdi.Spec.Running, true):
+		return false
+	case claim != nil:
+		return ptr.Deref(claim.Spec.Running, true)
+	}
+	return vdi.Status.IdleStopped == nil
 }
 
 // desktopOfClaim names the desktop a claim event concerns.

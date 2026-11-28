@@ -832,6 +832,10 @@ func (r *VdiInstanceReconciler) idleClaim(ctx context.Context, vdi *vdiv1alpha1.
 		return nil
 	}
 	log.Info("idle timeout reached, stopping the claim")
+	return r.stopClaim(ctx, claim)
+}
+
+func (r *VdiInstanceReconciler) stopClaim(ctx context.Context, claim *vdiv1alpha1.VdiClaim) error {
 	stopped := client.MergeFrom(claim.DeepCopy())
 	claim.Spec.Running = ptr.To(false)
 	return r.Patch(ctx, claim, stopped)

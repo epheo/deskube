@@ -729,14 +729,32 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		probe = &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}
 		reconcile("alice")
 		get("alice", vdi)
-		Expect(*vdi.Spec.Running).To(BeFalse())
+		// No claim holds it: the stop goes to the status, never to the
+		// spec git declares.
+		Expect(*vdi.Spec.Running).To(BeTrue())
+		Expect(vdi.Status.IdleStopped.Time).To(BeTemporally("~", time.Now(), 10*time.Second))
 		Expect(vdi.Status.Phase).To(Equal(vdiv1alpha1.PhaseStopping))
 		Expect(meta.FindStatusCondition(vdi.Status.Conditions, ConditionReady).Reason).To(Equal("IdleShutdown"))
-		// The spec change queues one more reconcile, that one scales down.
+		// The status change queues one more reconcile, that one scales down.
 		reconcile("alice")
 		dep := &appsv1.Deployment{}
 		get("alice", dep)
 		Expect(*dep.Spec.Replicas).To(Equal(int32(0)))
+		get("alice", vdi)
+		Expect(vdi.Status.IdleStopped).NotTo(BeNil())
+
+		// Turned off and on again where it is declared, it runs again.
+		stopPod("alice")
+		vdi.Spec.Running = ptr.To(false)
+		Expect(k8sClient.Update(ctx, vdi)).To(Succeed())
+		reconcile("alice")
+		get("alice", vdi)
+		Expect(vdi.Status.IdleStopped).To(BeNil())
+		vdi.Spec.Running = ptr.To(true)
+		Expect(k8sClient.Update(ctx, vdi)).To(Succeed())
+		reconcile("alice")
+		get("alice", dep)
+		Expect(*dep.Spec.Replicas).To(Equal(int32(1)))
 	})
 
 	Context("while a session runs", Ordered, func() {
