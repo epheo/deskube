@@ -442,6 +442,20 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(k8sClient.Status().Update(ctx, c)).To(Succeed())
 	}
 	about := func(d time.Duration) OmegaMatcher { return BeNumerically("~", d, time.Minute) }
+	// What the instance controller would report of a desktop Ready, or
+	// not, for that long.
+	readyFor := func(name string, ready bool, d time.Duration) {
+		GinkgoHelper()
+		reported(name, func(s *vdiv1alpha1.VdiInstanceStatus) {
+			cond := metav1.Condition{Type: ConditionReady, Status: metav1.ConditionFalse, Reason: "Aggregate", LastTransitionTime: *ago(d)}
+			s.Phase = vdiv1alpha1.PhaseStarting
+			if ready {
+				cond.Status, s.Phase = metav1.ConditionTrue, vdiv1alpha1.PhaseReady
+			}
+			meta.RemoveStatusCondition(&s.Conditions, ConditionReady)
+			s.Conditions = append(s.Conditions, cond)
+		})
+	}
 
 	BeforeAll(func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
@@ -961,10 +975,15 @@ var _ = Describe("Desktop pools", Ordered, func() {
 	It("deletes a Personal claim whose desktop saw no session for releaseAfter", func() {
 		makePool("lease", vdiv1alpha1.VdiPoolSpec{Seats: 1, ReleaseAfter: &metav1.Duration{Duration: time.Hour}})
 		claim("hana", "lease", "hana")
-		// Nobody used the desktop yet: it is dated from when the claim got it.
 		Expect(lastUsed("hana")).To(BeTemporally("~", time.Now(), 10*time.Second))
-		Expect(pass("lease").RequeueAfter).To(about(time.Hour))
 		ready("lease-hana")
+
+		// Nobody used the desktop yet: it counts from when the claim got
+		// it, however long it was Ready before, warm.
+		readyFor("lease-hana", true, 2*time.Hour)
+		reported("lease-hana", func(s *vdiv1alpha1.VdiInstanceStatus) { s.LastActive = ago(2 * time.Hour) })
+		usedAgo("hana", 50*time.Minute)
+		Expect(pass("lease").RequeueAfter).To(about(10 * time.Minute))
 
 		// A session the desktop saw since counts, whatever the claim kept.
 		usedAgo("hana", 2*time.Hour)
@@ -1000,32 +1019,35 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(counts("lease")).To(Equal(vdiv1alpha1.VdiPoolStatus{Free: 1}))
 	})
 
-	It("starts the clock of releaseAfter again when the claim is stopped or started", func() {
+	It("stops the clock of releaseAfter while a running desktop is not Ready", func() {
 		claim("hana", "lease", "hana")
-		// Its class's image broke two hours ago: the desktop never got Ready.
-		reported("lease-hana", func(s *vdiv1alpha1.VdiInstanceStatus) {
-			s.Conditions = []metav1.Condition{{
-				Type: ConditionReady, Status: metav1.ConditionFalse, Reason: "Aggregate", LastTransitionTime: *ago(2 * time.Hour),
-			}}
-		})
-		usedAgo("hana", 50*time.Minute)
-		Expect(pass("lease").RequeueAfter).To(about(10 * time.Minute))
+		// Its class's image is bad: the desktop never got Ready, and its
+		// person could not use it. Their home does not go for that.
+		readyFor("lease-hana", false, 3*time.Hour)
+		usedAgo("hana", 2*time.Hour)
+		Expect(pass("lease").RequeueAfter).To(BeZero())
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "hana")).To(BeFalse())
+		// The seat stays held.
+		Expect(counts("lease")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1}))
 
-		// Stopped now, it is dated from now: not from when it lost Ready,
-		// which would delete the claim and its home at once.
+		// Ready at last, it counts from then, not from before it could be used.
+		readyFor("lease-hana", true, 10*time.Minute)
+		Expect(pass("lease").RequeueAfter).To(about(50 * time.Minute))
+
+		// Its node lost, it stops counting again, however old its last session.
+		reported("lease-hana", func(s *vdiv1alpha1.VdiInstanceStatus) { s.LastActive = ago(3 * time.Hour) })
+		readyFor("lease-hana", false, 2*time.Hour)
+		Expect(pass("lease").RequeueAfter).To(BeZero())
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "hana")).To(BeFalse())
+
+		// Stopped by its person, it counts from the stop: not from when it
+		// lost Ready, which would take the claim and its home at once.
 		setRunning("hana", "lease", false)
 		Expect(gone(&vdiv1alpha1.VdiClaim{}, "hana")).To(BeFalse())
 		Expect(lastUsed("hana")).To(BeTemporally("~", time.Now(), 10*time.Second))
 		Expect(pass("lease").RequeueAfter).To(about(time.Hour))
 
-		// Started as its time is up, it is not taken from under its person.
-		usedAgo("hana", 2*time.Hour)
-		setRunning("hana", "lease", true)
-		Expect(gone(&vdiv1alpha1.VdiClaim{}, "hana")).To(BeFalse())
-		Expect(lastUsed("hana")).To(BeTemporally("~", time.Now(), 10*time.Second))
-
-		// Stopped and left for releaseAfter, it goes. No pod, no Sunshine to ask.
-		setRunning("hana", "lease", false)
+		// It goes releaseAfter after the stop. No pod, no Sunshine to ask.
 		usedAgo("hana", 50*time.Minute)
 		Expect(pass("lease").RequeueAfter).To(about(10 * time.Minute))
 		usedAgo("hana", 2*time.Hour)
@@ -1038,27 +1060,34 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(gone(&vdiv1alpha1.VdiInstance{}, "lease-hana")).To(BeTrue())
 	})
 
-	It("keeps on the claim the lastActive a stopping desktop drops", func() {
+	It("takes no desktop while it comes up", func() {
 		claim("ines", "lease", "ines")
-		ready("lease-ines")
-		usedAgo("ines", 50*time.Minute)
-		reported("lease-ines", func(s *vdiv1alpha1.VdiInstanceStatus) { s.LastActive = ago(30 * time.Minute) })
-		Expect(pass("lease").RequeueAfter).To(about(30 * time.Minute))
+		setRunning("ines", "lease", false)
+		usedAgo("ines", 2*time.Hour)
+		// Started as its time is up: the clock starts again, then waits
+		// for the desktop to be Ready.
+		setRunning("ines", "lease", true)
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "ines")).To(BeFalse())
+		Expect(lastUsed("ines")).To(BeTemporally("~", time.Now(), 10*time.Second))
+		Expect(pass("lease").RequeueAfter).To(BeZero())
 
-		// Stopped on the desktop, by an admin's hand: no stop on the claim
-		// restarts its clock, and the desktop forgets its last session.
+		ready("lease-ines")
+		readyFor("lease-ines", true, 2*time.Hour)
+		reported("lease-ines", func(s *vdiv1alpha1.VdiInstanceStatus) { s.LastActive = ago(50 * time.Minute) })
+		usedAgo("ines", 2*time.Hour)
+		Expect(pass("lease").RequeueAfter).To(about(10 * time.Minute))
+
+		// Stopped on the desktop, by an admin's hand, it forgets its last
+		// session and no stop on the claim dates it. The pool starts it
+		// again, as the claim says, and does not take it meanwhile.
 		d := desktop("lease-ines")
 		d.Spec.Running = ptr.To(false)
 		Expect(k8sClient.Update(ctx, d)).To(Succeed())
 		instance("lease-ines")
 		Expect(desktop("lease-ines").Status.LastActive).To(BeNil())
-		Expect(lastUsed("ines")).To(BeTemporally("~", time.Now().Add(-30*time.Minute), 10*time.Second))
-
-		// The pool starts it again, as its claim says. Dated from the
-		// claim's last start, it would go while it comes back up.
-		Expect(pass("lease").RequeueAfter).To(about(30 * time.Minute))
-		Expect(*desktop("lease-ines").Spec.Running).To(BeTrue())
+		Expect(pass("lease").RequeueAfter).To(BeZero())
 		Expect(gone(&vdiv1alpha1.VdiClaim{}, "ines")).To(BeFalse())
+		Expect(*desktop("lease-ines").Spec.Running).To(BeTrue())
 		leave("ines", "lease")
 	})
 

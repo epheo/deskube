@@ -244,10 +244,13 @@ Moonlight on it, see Owners.
   pool the idle stop writes `running: false` on the claim: no field
   git declares is written.
 - `releaseAfter`, Personal only: no session for that long deletes the
-  claim, the desktop and its home. It counts from the claim's
-  `status.lastUsed`: when the claim got its desktop, when its user
-  last started or stopped it, or the last session seen, whichever is
-  latest. A desktop nobody used yet counts from when the claim got it.
+  claim, the desktop and its home. A desktop nobody used yet counts
+  from when the claim got it, a stopped one from when it was stopped:
+  the claim's `status.lastUsed`.
+  The clock does not run while the claim wants the desktop running
+  and it is not Ready: nobody loses a home for a desktop they could
+  not use, and the seat stays held. It starts again when the desktop
+  gets Ready, or when its person stops the claim.
 - Seats lowered below what is held take nobody's desktop. Nothing new
   is bound until the pool is under its seats.
 - Deleting the pool deletes its desktops and the claims it served.

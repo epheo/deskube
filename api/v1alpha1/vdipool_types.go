@@ -70,9 +70,13 @@ type VdiPoolSpec struct {
 	// +optional
 	IdleTimeout *metav1.Duration `json:"idleTimeout,omitempty"`
 	// ReleaseAfter deletes a Personal claim, its desktop and its home
-	// once the desktop saw no session for this long, counted from the
-	// claim's status.lastUsed. A desktop nobody used yet counts from
-	// when the claim got it. Unset or 0s never does.
+	// once the desktop saw no session for this long. A desktop nobody
+	// used yet counts from when the claim got it, a stopped one from
+	// when it was stopped. The clock does not run while the claim wants
+	// the desktop running and it is not Ready: nobody loses a home for
+	// a desktop they could not use, and the seat stays held. It starts
+	// again when the desktop gets Ready, or when the claim is stopped.
+	// Unset or 0s never does.
 	// +optional
 	ReleaseAfter *metav1.Duration `json:"releaseAfter,omitempty"`
 }
