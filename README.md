@@ -268,6 +268,11 @@ The operator binds them, in the namespace, to a Role with the verb
 `use` on this pool, and to the ClusterRole
 `deskube-vdiclaim-user-role`: create, read, update, patch and delete
 on claims.
+Whoever sets or changes the list has those RoleBindings made for
+them: a policy from `config/policy` asks that they may create a
+RoleBinding in the namespace themselves. That goes for the account a
+GitOps tool applies the pool with. The rest of a pool takes no more
+than the right to edit pools.
 
 Or leave `spec.subjects` empty and grant the same yourself, as a
 platform does for its own users: `use` on the pool by name, and a
@@ -276,7 +281,7 @@ The operator then makes no Role and no RoleBinding for the pool, and
 removes those it made when the list is emptied.
 
 RBAC cannot keep a person to their own claims, nor to the pools they
-may use. A second policy from `config/policy` does:
+may use. Another policy from `config/policy` does:
 
 - `spec.user` is the requester's own username;
 - the requester holds `use` on the named pool;

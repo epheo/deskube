@@ -1,0 +1,27 @@
+# The manager binds a pool's subjects to roles in the pool's namespace.
+# Whoever writes the list has those RoleBindings made for them, so they
+# must be allowed to make one there themselves. Without this, the right
+# to edit a pool was the right to entitle anyone.
+# The rest of a pool, and a pool that names nobody, are free of it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vdipool-subjects
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["vdi.desku.be"]
+      apiVersions: ["*"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["vdipools"]
+  variables:
+  - name: before
+    expression: "request.operation == 'UPDATE' ? oldObject.spec.?subjects.orValue([]) : []"
+  validations:
+  - expression: >-
+      object.spec.?subjects.orValue([]) == variables.before ||
+      authorizer.group('rbac.authorization.k8s.io').resource('rolebindings')
+      .namespace(request.namespace).check('create').allowed()
+    message: only who may create RoleBindings in the namespace may set or change spec.subjects
+    reason: Forbidden
