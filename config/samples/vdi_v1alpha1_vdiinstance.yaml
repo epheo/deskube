@@ -5,6 +5,8 @@ metadata:
 spec:
   # Image, resources, home and idle timeout come from the class.
   className: desktop
+  # alice starts and stops it with a VdiClaim:
+  # vdi_v1alpha1_vdiclaim_desktop.yaml.
   owner: alice
   # Moonlight shows a PIN when you add the desktop's address. Put it here
   # instead of typing it inside the desktop; the operator removes it once

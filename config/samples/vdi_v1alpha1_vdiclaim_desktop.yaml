@@ -1,0 +1,13 @@
+# Its owner's start and stop of a desktop declared for them. Not for
+# git: git declares the desktop's own spec.running.
+apiVersion: vdi.desku.be/v1alpha1
+kind: VdiClaim
+metadata:
+  name: alice-desk
+spec:
+  desktopName: alice-desk
+  # The desktop's spec.owner: no other claim counts.
+  user: alice
+  # false stops the desktop and keeps its home. Deleted, the claim
+  # leaves the desktop as declared.
+  running: true

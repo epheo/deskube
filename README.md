@@ -104,8 +104,9 @@ the session ends.
 ## Starting and stopping
 
 `spec.running: false` removes the pod and keeps the home.
-Git declares it. The owner starts and stops their desktop on top of
-it, with a VdiClaim that names it:
+Git declares it, or an admin, and the owner may not write it.
+The owner starts and stops their desktop on top of it, with a VdiClaim
+that names it:
 
     apiVersion: vdi.desku.be/v1alpha1
     kind: VdiClaim
@@ -126,14 +127,22 @@ it, with a VdiClaim that names it:
   it again. So does `spec.running` set to false, then true.
 - `idleTimeout: 0s` never stops a desktop, even when its class sets a
   timeout.
-- Nothing writes the desktop's `spec`: Argo CD's self-heal has nothing
-  to put back.
+- Nothing writes the desktop's `spec.running`: Argo CD's self-heal has
+  nothing to put back.
 - Only the owner's claim counts, their oldest. Any other is `Refused`
   and says why, as is a claim on a pool's desktop.
 - A claim on a desktop that does not exist waits for it.
 - `releaseAfter` is a pool's: a declared desktop is never released.
 - A pool's desktop takes `running` and `idleTimeout` from its claim
   and its pool, see Pools.
+
+A desktop made by hand, with `oc apply` and no git, goes the same way.
+What its owner loses:
+
+- `oc patch` of `spec.running` on the desktop: a claim takes its place,
+  one more object to write;
+- the idle stop no longer flips `spec.running`, so `running: true` on
+  the desktop wakes nothing. A claim does.
 
 The operator binds the owner of a desktop no pool controls to
 `deskube-vdiclaim-user-role`, the claim verbs pools give their users.
@@ -432,9 +441,9 @@ RBAC cannot tell one field from another.
 A ValidatingAdmissionPolicy from `config/policy`, installed by
 `make deploy`, narrows the writes.
 Whoever may not create desktops in the namespace may change only
-`spec.running` and `spec.pairing`.
-On a pool's desktop only `spec.pairing`: its claim starts and stops
-it.
+`spec.pairing`.
+`spec.running` is declared: the owner starts and stops the desktop on
+a claim, see Starting and stopping.
 Every other field, the labels, the owner references and the
 finalizers stay with admins: whoever may create desktops there, the
 manager included.
@@ -540,7 +549,7 @@ address that arrives later.
 
     make test                  # envtest
     make lint
-    hack/e2e-operator.sh       # a desktop, pairing, a stream, on a cluster
+    hack/e2e-operator.sh       # a desktop, pairing, a stream, a claim's stop and start, on a cluster
 
 Desktop images: github.com/epheo/deskube-images.
 `hack/e2e-operator.sh` streams with its `deskube-moonlight-cli` image.
