@@ -50,7 +50,7 @@ var (
 	ownerMutable = map[string]bool{"running": true, "pairing": true}
 
 	specCompare       = regexp.MustCompile(`^object\.spec\.\?(\w+) == oldObject\.spec\.\?(\w+)$`)
-	finalizersCompare = "object.metadata.?finalizers == oldObject.metadata.?finalizers"
+	finalizersCompare = "variables.mayDelete || object.metadata.?finalizers == oldObject.metadata.?finalizers"
 )
 
 func readManifest(path string, into any) error {
@@ -232,6 +232,25 @@ var _ = Describe("Owner policy", Ordered, func() {
 		Expect(vdi.Spec.NestedSandboxes).To(BeNil())
 		Expect(vdi.Spec.Expose.WebUI).To(BeNil())
 		Expect(vdi.Finalizers).To(BeEmpty())
+	})
+
+	It("leaves the garbage collector its finalizer", func() {
+		// The API server's own role for it: delete and update on
+		// everything, create on nothing. To the policy it is no admin.
+		create(&rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "policy-collector"},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "policy-collector"}},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "system:controller:generic-garbage-collector",
+			},
+		})
+		collector := userClient("policy-collector")
+		foreground := map[string]any{"metadata": map[string]any{"finalizers": []string{metav1.FinalizerDeleteDependents}}}
+		Eventually(func() error { return patch(collector, "bob-desk", foreground) }, "20s", "200ms").Should(Succeed())
+		// Left there, a desktop deleted in the foreground never goes.
+		Expect(patch(collector, "bob-desk", map[string]any{"metadata": map[string]any{"finalizers": nil}})).To(Succeed())
+		Expect(stored("bob-desk").Finalizers).To(BeEmpty())
+		Expect(patch(collector, "bob-desk", spec(map[string]any{"image": "evil.example/x:1"}))).To(byPolicy("spec.image"))
 	})
 
 	It("keeps an owner off another owner's desktop", func() {
