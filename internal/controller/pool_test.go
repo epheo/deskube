@@ -502,11 +502,18 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(k8sClient.Create(ctx, c)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, c)
 
-		installClaimPolicy()
-		installPoolDeletionPolicy()
+		// And the namespaces a spec deletes.
+		spaces := make([]string, 0, 5)
+		spaces = append(spaces, ns)
+		for i := range 4 {
+			spaces = append(spaces, "vdi-pool-end-"+strconv.Itoa(i))
+		}
+		installClaimPolicy(spaces...)
+		installPoolDeletionPolicy(spaces...)
 		installClaimUserRole()
 		// The manager names the owner of every desktop it makes for a claim.
-		installOwnerGrantsPolicy()
+		installOwnerGrantsPolicy(spaces...)
+		installPoolFieldsPolicy(spaces...)
 		manager := managerClient("pool-manager")
 		r = &VdiInstanceReconciler{
 			Client: manager, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",

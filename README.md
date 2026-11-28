@@ -288,6 +288,14 @@ Moonlight on it, see Owners.
   stopped desktop keeps its seat and its home. On the desktop the
   policy refuses it to its owner, and written there by an admin it
   does not hold: the claim says.
+- A pool reads which desktops are its own, and who holds each, from
+  their labels `vdi.desku.be/pool`, `vdi.desku.be/claim` and
+  `vdi.desku.be/claim-uid` and their VdiPool owner reference. A policy
+  from `config/policy` keeps those, on create and on update, and the
+  spec of a pool's desktop, to whoever holds `assign` on the pool: the
+  manager, and the claim editor role. The owner keeps `spec.pairing`.
+  A desktop editor can neither hand a desktop to another claim nor
+  plant one, of any image, as a pool's warm desktop.
 - `idleTimeout` goes to the desktops, over the class's. On a Personal
   pool the idle stop writes `running: false` on the claim: no field
   git declares is written.

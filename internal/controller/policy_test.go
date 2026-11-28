@@ -89,6 +89,27 @@ func userClient(name string, groups ...string) client.Client {
 	return c
 }
 
+// installPolicy binds a policy from config/policy to these namespaces
+// alone: one another container deleted a moment ago may still be
+// enforced, and would answer in place of this one.
+func installPolicy(policyFile, bindingFile string, namespaces ...string) {
+	GinkgoHelper()
+	Expect(namespaces).NotTo(BeEmpty())
+	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
+	Expect(readManifest(policyFile, policy)).To(Succeed())
+	Expect(k8sClient.Create(ctx, policy)).To(Succeed())
+	DeferCleanup(k8sClient.Delete, ctx, policy)
+	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
+	Expect(readManifest(bindingFile, binding)).To(Succeed())
+	binding.Spec.MatchResources = &admissionregistrationv1.MatchResources{
+		NamespaceSelector: &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+			Key: corev1.LabelMetadataName, Operator: metav1.LabelSelectorOpIn, Values: namespaces,
+		}}},
+	}
+	Expect(k8sClient.Create(ctx, binding)).To(Succeed())
+	DeferCleanup(k8sClient.Delete, ctx, binding)
+}
+
 // systemClient acts with one of the API server's bootstrap ClusterRoles.
 func systemClient(name, role string) client.Client {
 	binding := &rbacv1.ClusterRoleBinding{
@@ -227,12 +248,7 @@ var _ = Describe("Owner policy", Ordered, func() {
 	BeforeAll(func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 
-		policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-		Expect(readManifest(policyFile, policy)).To(Succeed())
-		create(policy)
-		binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
-		Expect(readManifest(policyBindingFile, binding)).To(Succeed())
-		create(binding)
+		installPolicy(policyFile, policyBindingFile, ns)
 
 		// An admin here is whoever holds the shipped editor role.
 		editor := &rbacv1.ClusterRole{}
