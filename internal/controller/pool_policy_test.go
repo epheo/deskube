@@ -18,6 +18,9 @@ package controller
 
 import (
 	"path/filepath"
+	"regexp"
+	"slices"
+	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -31,9 +34,65 @@ import (
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 )
 
+var (
+	subjectsPolicyFile        = filepath.Join("..", "..", "config", "policy", "vdipool_subjects.yaml")
+	subjectsPolicyBindingFile = filepath.Join("..", "..", "config", "policy", "vdipool_subjects_binding.yaml")
+
+	subjectsClaims     = "authorizer.group('vdi.desku.be').resource('vdiclaims').namespace(request.namespace)"
+	subjectsClaimsVerb = regexp.MustCompile(`^variables\.unchanged \|\| variables\.claims\.check\('(\w+)'\)\.allowed\(\)$`)
+)
+
+// The policy asks of whoever writes a pool's subjects every verb the
+// subjects are bound to. A verb added to the role and not to the policy
+// would be one a pool grants for people who do not hold it.
+func TestSubjectsPolicyAsksWhatTheClaimUserRoleGrants(t *testing.T) {
+	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
+	if err := readManifest(subjectsPolicyFile, policy); err != nil {
+		t.Fatal(err)
+	}
+	if fp := policy.Spec.FailurePolicy; fp == nil || *fp != admissionregistrationv1.Fail {
+		t.Errorf("failurePolicy %v, want Fail", fp)
+	}
+	claims := ""
+	for _, v := range policy.Spec.Variables {
+		if v.Name == "claims" {
+			claims = v.Expression
+		}
+	}
+	if claims != subjectsClaims {
+		t.Errorf("variables.claims is %q, want %q", claims, subjectsClaims)
+	}
+	var asked []string
+	for _, v := range policy.Spec.Validations {
+		if m := subjectsClaimsVerb.FindStringSubmatch(v.Expression); m != nil {
+			asked = append(asked, m[1])
+		}
+	}
+
+	role := &rbacv1.ClusterRole{}
+	if err := readManifest(claimUserRoleFile, role); err != nil {
+		t.Fatal(err)
+	}
+	var granted []string
+	for _, rule := range role.Rules {
+		// Another resource, or a name, is more than the policy's one
+		// check per verb on claims can vouch for.
+		if !slices.Equal(rule.APIGroups, []string{vdiv1alpha1.GroupVersion.Group}) ||
+			!slices.Equal(rule.Resources, []string{"vdiclaims"}) || len(rule.ResourceNames)+len(rule.NonResourceURLs) > 0 {
+			t.Errorf("the claim user role has a rule the policy does not ask for: %+v", rule)
+		}
+		granted = append(granted, rule.Verbs...)
+	}
+	slices.Sort(asked)
+	slices.Sort(granted)
+	if !slices.Equal(asked, granted) {
+		t.Errorf("the policy asks for %v on claims, the claim user role grants %v", asked, granted)
+	}
+}
+
 var _ = Describe("Pool subjects policy", Ordered, func() {
 	const ns = "vdi-pool-policy"
-	var editor, binder client.Client
+	var editor, binder, user, claimer, granter client.Client
 
 	alice := []rbacv1.Subject{{Kind: rbacv1.UserKind, Name: "alice"}}
 	everyone := []rbacv1.Subject{{Kind: rbacv1.GroupKind, Name: "system:authenticated"}}
@@ -57,53 +116,73 @@ var _ = Describe("Pool subjects policy", Ordered, func() {
 		Expect(k8sClient.Get(ctx, client.ObjectKey{Name: name, Namespace: ns}, p)).To(Succeed())
 		return p.Spec.Subjects
 	}
-	byPolicy := SatisfyAll(
-		WithTransform(apierrors.IsForbidden, BeTrue()),
-		MatchError(ContainSubstring("ValidatingAdmissionPolicy")),
-		MatchError(ContainSubstring("only who may create RoleBindings in the namespace may set or change spec.subjects")),
-	)
+	byPolicy := func(message string) OmegaMatcher {
+		return SatisfyAll(
+			WithTransform(apierrors.IsForbidden, BeTrue()),
+			MatchError(ContainSubstring("ValidatingAdmissionPolicy")),
+			MatchError(ContainSubstring(message)),
+		)
+	}
+	needsBinding := byPolicy("only who may create RoleBindings in the namespace may set or change spec.subjects")
+	needsUse := byPolicy("spec.subjects grants use on the pool, only who holds it may set or change the list")
+	needsClaims := byPolicy("spec.subjects grants create on claims, only who holds it may set or change the list")
 
 	BeforeAll(func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
-		policies := filepath.Join("..", "..", "config", "policy")
 		policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-		Expect(readManifest(filepath.Join(policies, "vdipool_subjects.yaml"), policy)).To(Succeed())
+		Expect(readManifest(subjectsPolicyFile, policy)).To(Succeed())
 		Expect(k8sClient.Create(ctx, policy)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, policy)
 		binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
-		Expect(readManifest(filepath.Join(policies, "vdipool_subjects_binding.yaml"), binding)).To(Succeed())
+		Expect(readManifest(subjectsPolicyBindingFile, binding)).To(Succeed())
 		Expect(k8sClient.Create(ctx, binding)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, binding)
+		installClaimUserRole()
+		editors := &rbacv1.ClusterRole{}
+		Expect(readManifest(filepath.Join("..", "..", "config", "rbac", "vdipool_editor_role.yaml"), editors)).To(Succeed())
+		Expect(k8sClient.Create(ctx, editors)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, editors)
 
-		// Both hold the shipped pool editor role. Only the second may
-		// make a RoleBinding in the namespace.
-		role := &rbacv1.ClusterRole{}
-		Expect(readManifest(filepath.Join("..", "..", "config", "rbac", "vdipool_editor_role.yaml"), role)).To(Succeed())
-		Expect(k8sClient.Create(ctx, role)).To(Succeed())
-		DeferCleanup(k8sClient.Delete, ctx, role)
-		Expect(k8sClient.Create(ctx, &rbacv1.Role{
-			ObjectMeta: metav1.ObjectMeta{Name: "binders", Namespace: ns},
-			Rules: []rbacv1.PolicyRule{{
-				APIGroups: []string{rbacv1.GroupName}, Resources: []string{"rolebindings"}, Verbs: []string{"create"},
-			}},
-		})).To(Succeed())
-		bind := func(name string, ref rbacv1.RoleRef, users ...string) {
-			b := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, RoleRef: ref}
-			for _, user := range users {
-				b.Subjects = append(b.Subjects, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: user})
+		role := func(name string, rule rbacv1.PolicyRule) rbacv1.RoleRef {
+			Expect(k8sClient.Create(ctx, &rbacv1.Role{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Rules: []rbacv1.PolicyRule{rule},
+			})).To(Succeed())
+			return rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}
+		}
+		clusterRole := func(name string) rbacv1.RoleRef {
+			return rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name}
+		}
+		bind := func(ref rbacv1.RoleRef, users ...string) {
+			b := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: ref.Name, Namespace: ns}, RoleRef: ref}
+			for _, name := range users {
+				b.Subjects = append(b.Subjects, rbacv1.Subject{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: name})
 			}
 			Expect(k8sClient.Create(ctx, b)).To(Succeed())
 		}
-		bind("pool-editors", rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role.Name}, "pool-editor", "pool-binder")
-		bind("binders", rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "binders"}, "pool-binder")
-		editor, binder = userClient("pool-editor"), userClient("pool-binder")
+		group := vdiv1alpha1.GroupVersion.Group
+		// All five may edit pools. What else each holds is what the specs turn on.
+		bind(clusterRole(editors.Name), "pool-editor", "pool-binder", "pool-user", "pool-claimer", "pool-granter")
+		// As a namespace admin does.
+		bind(role("binders", rbacv1.PolicyRule{
+			APIGroups: []string{rbacv1.GroupName}, Resources: []string{"rolebindings"}, Verbs: []string{"create"},
+		}), "pool-binder", "pool-user", "pool-claimer", "pool-granter")
+		bind(role("users-of-all", rbacv1.PolicyRule{
+			APIGroups: []string{group}, Resources: []string{"vdipools"}, Verbs: []string{"use"},
+		}), "pool-user")
+		// On the one pool, by name.
+		bind(role("users-of-design", rbacv1.PolicyRule{
+			APIGroups: []string{group}, Resources: []string{"vdipools"}, ResourceNames: []string{"design"}, Verbs: []string{"use"},
+		}), "pool-granter")
+		bind(clusterRole(DefaultClaimUserRole), "pool-claimer", "pool-granter")
+		editor, binder, user = userClient("pool-editor"), userClient("pool-binder"), userClient("pool-user")
+		claimer, granter = userClient("pool-claimer"), userClient("pool-granter")
 
 		// RBAC and the policy take effect a moment after they are created.
 		Eventually(func() error {
-			return editor.Create(ctx, pool("probe", alice), client.DryRunAll)
-		}, "20s", "200ms").Should(byPolicy)
+			return editor.Create(ctx, pool("design", alice), client.DryRunAll)
+		}, "20s", "200ms").Should(needsBinding)
 		Eventually(func() error {
-			return binder.Create(ctx, pool("probe", alice), client.DryRunAll)
+			return granter.Create(ctx, pool("design", alice), client.DryRunAll)
 		}, "20s", "200ms").Should(Succeed())
 	})
 
@@ -114,15 +193,28 @@ var _ = Describe("Pool subjects policy", Ordered, func() {
 
 	It("refuses the subjects to whoever may not create a RoleBinding", func() {
 		// The manager would bind them for the editor, who may bind nobody.
-		Expect(editor.Create(ctx, pool("mine", alice))).To(byPolicy)
-		Expect(editor.Create(ctx, pool("open-house", everyone))).To(byPolicy)
-		Expect(change(editor, "plain", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = alice })).To(byPolicy)
+		Expect(editor.Create(ctx, pool("mine", alice))).To(needsBinding)
+		Expect(change(editor, "plain", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = alice })).To(needsBinding)
 		Expect(subjects("plain")).To(BeEmpty())
 	})
 
-	It("lets whoever may create a RoleBinding set and change them", func() {
-		Expect(binder.Create(ctx, pool("design", alice))).To(Succeed())
-		Expect(change(binder, "design", func(spec *vdiv1alpha1.VdiPoolSpec) {
+	It("refuses them to whoever does not hold what the subjects are granted", func() {
+		// A namespace admin: RoleBindings are theirs to make, and nothing
+		// of DeskuBe's to grant. RBAC would refuse them this binding.
+		Expect(binder.Create(ctx, pool("mine", everyone))).To(needsUse)
+		Expect(change(binder, "plain", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = everyone })).To(needsUse)
+		// Half of it is not enough either.
+		Expect(user.Create(ctx, pool("mine", alice))).To(needsClaims)
+		Expect(claimer.Create(ctx, pool("mine", alice))).To(needsUse)
+		// use is asked on this pool, by name: the granter holds it on design alone.
+		Expect(granter.Create(ctx, pool("mine", alice))).To(needsUse)
+		Expect(change(granter, "plain", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = alice })).To(needsUse)
+		Expect(subjects("plain")).To(BeEmpty())
+	})
+
+	It("lets whoever holds what is granted set and change them", func() {
+		Expect(granter.Create(ctx, pool("design", alice))).To(Succeed())
+		Expect(change(granter, "design", func(spec *vdiv1alpha1.VdiPoolSpec) {
 			spec.Subjects = append(spec.Subjects, rbacv1.Subject{Kind: rbacv1.UserKind, Name: "bob"})
 		})).To(Succeed())
 		Expect(subjects("design")).To(HaveLen(2))
@@ -130,9 +222,11 @@ var _ = Describe("Pool subjects policy", Ordered, func() {
 
 	It("holds a list already set, and nothing else of its pool", func() {
 		Expect(change(editor, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Seats = 9 })).To(Succeed())
-		Expect(change(editor, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = everyone })).To(byPolicy)
-		Expect(change(editor, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = spec.Subjects[:1] })).To(byPolicy)
-		Expect(change(editor, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = nil })).To(byPolicy)
+		Expect(change(binder, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Seats = 8 })).To(Succeed())
+		Expect(change(editor, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = everyone })).To(needsBinding)
+		Expect(change(binder, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = everyone })).To(needsUse)
+		Expect(change(binder, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = spec.Subjects[:1] })).To(needsUse)
+		Expect(change(binder, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = nil })).To(needsUse)
 		Expect(subjects("design")).To(HaveLen(2))
 	})
 })

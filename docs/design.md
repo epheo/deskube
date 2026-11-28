@@ -443,14 +443,26 @@ The manager binds whoever `spec.subjects` names, with its own rights.
 Unchecked, the right to edit a pool was the right to entitle anyone
 to the pool and to every claim verb of the namespace: the manager as
 a confused deputy.
-Setting or changing the list now takes the right to create a
-RoleBinding in the namespace, asked of the authorizer. An emptied
-list counts as a change. Any other field, and a pool whose list stays
-as it was, takes no more than the right to write pools.
-Cost: RBAC asks more of whoever creates a RoleBinding, that they hold
-what the role grants or may bind it. The policy does not: someone who
-may create RoleBindings and holds neither gets through a pool what
-RBAC would refuse them.
+Setting or changing the list takes what RBAC asks of whoever makes a
+RoleBinding, asked of the authorizer:
+
+- `create` on rolebindings in the namespace;
+- what the bindings grant: `use` on this pool, by name, and each verb
+  of the claim user role on the namespace's claims.
+
+A namespace admin, who may create RoleBindings and holds nothing of
+DeskuBe's, is refused: they would grant through the manager what RBAC
+refuses them to grant.
+An emptied list counts as a change. Any other field, and a pool whose
+list stays as it was, takes no more than the right to write pools.
+RBAC also takes `bind` on a role in place of holding its verbs. The
+policy asks for the verbs alone: the role's name carries the prefix a
+deployment chooses, which a policy cannot know, and the verbs are the
+same under any prefix.
+Cost: someone who holds `bind` on the role and not its verbs is
+refused here, where RBAC would let them bind.
+A unit test fails when the verbs the policy asks for and those the
+role grants differ.
 
 The claim policy, `config/policy/vdiclaim_entitlement.yaml`, applies
 to create, update and delete of claims.

@@ -272,10 +272,12 @@ The operator binds them, in the namespace, to a Role with the verb
 `deskube-vdiclaim-user-role`: create, read, update, patch and delete
 on claims.
 Whoever sets or changes the list has those RoleBindings made for
-them: a policy from `config/policy` asks that they may create a
-RoleBinding in the namespace themselves. That goes for the account a
-GitOps tool applies the pool with. The rest of a pool takes no more
-than the right to edit pools.
+them. A policy from `config/policy` asks of them what RBAC asks of
+whoever makes such a binding: that they may create a RoleBinding in
+the namespace, and that they hold what the list grants, `use` on the
+pool and every claim verb in the namespace.
+That goes for the account a GitOps tool applies the pool with. The
+rest of a pool takes no more than the right to edit pools.
 
 Or leave `spec.subjects` empty and grant the same yourself, as a
 platform does for its own users: `use` on the pool by name, and a
