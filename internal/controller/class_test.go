@@ -385,7 +385,16 @@ var _ = Describe("Desktop classes", Ordered, func() {
 			g.Expect(again.UID).NotTo(Equal(desktop.UID))
 		}, "10s", "100ms").Should(Succeed())
 
+		// Given back, it is deleted in the foreground. envtest runs no
+		// garbage collector: the test takes its finalizer off.
 		Expect(k8sClient.Delete(ctx, claim)).To(Succeed())
+		Eventually(func(g Gomega) {
+			leaving := &vdiv1alpha1.VdiInstance{}
+			g.Expect(k8sClient.Get(ctx, key("wired-wendy"), leaving)).To(Succeed())
+			g.Expect(leaving.Finalizers).To(ConsistOf(metav1.FinalizerDeleteDependents))
+			leaving.Finalizers = nil
+			g.Expect(k8sClient.Update(ctx, leaving)).To(Succeed())
+		}, "10s", "100ms").Should(Succeed())
 		Eventually(func() bool {
 			return apierrors.IsNotFound(k8sClient.Get(ctx, key("wired-wendy"), &vdiv1alpha1.VdiInstance{}))
 		}, "10s", "100ms").Should(BeTrue())

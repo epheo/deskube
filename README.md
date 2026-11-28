@@ -221,6 +221,9 @@ Moonlight on it, see Owners.
 
 - `seats` counts every desktop the pool holds, stopped and warm ones
   included. Held, warm and free add up to it.
+- A desktop given back keeps its seat until its pod and its home are
+  gone: the next person waits those seconds, and no pod runs beyond
+  the seats.
 - One person holds one desktop per pool. Their oldest claim wins; the
   others are `Refused` and say why.
 - A full pool keeps claims `Waiting`, oldest first.

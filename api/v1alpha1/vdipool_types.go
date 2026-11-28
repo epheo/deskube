@@ -76,7 +76,8 @@ type VdiPoolSpec struct {
 }
 
 // VdiPoolStatus counts the pool's seats. Held, warm and free add up to
-// spec.seats, unless seats were lowered below what is held.
+// spec.seats, less the desktops being deleted, unless seats were
+// lowered below what is held.
 type VdiPoolStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
@@ -95,7 +96,8 @@ type VdiPoolStatus struct {
 	// Warm is the desktops no claim holds yet.
 	// +optional
 	Warm int32 `json:"warm"`
-	// Free is the seats without a desktop.
+	// Free is the seats without a desktop. A desktop being deleted still
+	// has its seat.
 	// +optional
 	Free int32 `json:"free"`
 	// Waiting is the claims the pool has no seat for.
