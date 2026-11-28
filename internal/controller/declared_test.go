@@ -176,6 +176,7 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		manager := managerClient("declared-manager")
 		r = &VdiInstanceReconciler{
 			Client: manager, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
+			AdminClient: func(string, int32, string, string) PairingClient { return &fakeSunshine{} },
 			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
 				if probe == nil {
 					return nil, errors.New("connection refused")
@@ -459,6 +460,39 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		Expect(desktop("ada-desk").Status.IdleStopped).To(BeNil())
 		Expect(replicas("ada-desk")).To(Equal(int32(1)))
 		Expect(status("ada")).To(Equal(bound("ada-desk", 1)))
+	})
+
+	It("ends an idle stop on a change to its spec, and not on its own removal of an expired PIN", func() {
+		declare("pin-desk", "")
+		d := desktop("pin-desk")
+		d.Spec.IdleTimeout = &metav1.Duration{Duration: time.Minute}
+		d.Spec.Pairing = &vdiv1alpha1.PairingSpec{PIN: "4693"}
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		startPod("pin-desk")
+		// Idle for two minutes, and the PIN waited ten.
+		d = desktop("pin-desk")
+		d.Status.LastActive = &metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
+		d.Status.Pairing.RequestedAt = &metav1.Time{Time: time.Now().Add(-11 * time.Minute)}
+		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
+		pass("pin-desk")
+		d = desktop("pin-desk")
+		Expect(d.Status.IdleStopped).NotTo(BeNil())
+		Expect(d.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingFailed))
+		Expect(d.Spec.Pairing).To(BeNil())
+		pass("pin-desk")
+		Expect(replicas("pin-desk")).To(BeZero())
+		stopPod("pin-desk")
+		Expect(replicas("pin-desk")).To(BeZero())
+
+		// Off and on in git, synced as two writes no pass sees apart.
+		d = desktop("pin-desk")
+		d.Spec.Running = ptr.To(false)
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		d.Spec.Running = ptr.To(true)
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		pass("pin-desk")
+		Expect(replicas("pin-desk")).To(Equal(int32(1)))
+		Expect(desktop("pin-desk").Status.IdleStopped).To(BeNil())
 	})
 
 	It("stops an idle desktop on its owner's claim, not on the desktop", func() {
