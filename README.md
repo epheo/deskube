@@ -278,6 +278,15 @@ the namespace, and that they hold what the list grants, `use` on the
 pool and every claim verb in the namespace.
 That goes for the account a GitOps tool applies the pool with. The
 rest of a pool takes no more than the right to edit pools.
+An admin who sets subjects needs three things in the namespace:
+
+- the pool editor role, `deskube-vdipool-editor-role`, which carries
+  `use`;
+- the claim user role, `deskube-vdiclaim-user-role`, or its verbs;
+- create on rolebindings.
+
+Whoever may edit pools may use them: with the claim verbs, they can
+claim a desktop of their own from a pool they edit.
 
 Or leave `spec.subjects` empty and grant the same yourself, as a
 platform does for its own users: `use` on the pool by name, and a
@@ -301,7 +310,7 @@ Whoever may delete the pool may change and delete its claims, not
 make one: the namespace controller empties a namespace that way, and
 the garbage collector takes its finalizer off a claim.
 `config/rbac` has viewer and editor ClusterRoles for pools and claims;
-the claim editor carries `assign`.
+the pool editor carries `use`, the claim editor `assign`.
 
 Without the policy a pool's users can claim in each other's name, and
 change and delete each other's claims.

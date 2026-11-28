@@ -464,6 +464,23 @@ refused here, where RBAC would let them bind.
 A unit test fails when the verbs the policy asks for and those the
 role grants differ.
 
+The shipped pool editor role carries `use`.
+An admin bound to it and to the claim user role, who may create
+RoleBindings, then sets subjects with shipped roles alone. On create
+the pool does not exist yet: only a rule that names no pool grants
+`use` on it.
+What the verb brings its holder besides:
+
+- with the claim verbs, a desktop of their own from the pools they
+  edit, whether the subjects name them or not. Seats and one desktop
+  per person hold for them as for anyone;
+- nothing in another's name, which takes `assign`;
+- nothing without the claim verbs: only the two policies read `use`;
+- as with any right, RBAC lets them grant it on.
+
+They could already stop and delete the claims of a pool they may
+delete, given the claim verbs.
+
 The claim policy, `config/policy/vdiclaim_entitlement.yaml`, applies
 to create, update and delete of claims.
 

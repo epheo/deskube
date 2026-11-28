@@ -92,7 +92,7 @@ func TestSubjectsPolicyAsksWhatTheClaimUserRoleGrants(t *testing.T) {
 
 var _ = Describe("Pool subjects policy", Ordered, func() {
 	const ns = "vdi-pool-policy"
-	var editor, binder, user, claimer, granter client.Client
+	var editor, binder, admin, writer, user, claimer, granter client.Client
 
 	alice := []rbacv1.Subject{{Kind: rbacv1.UserKind, Name: "alice"}}
 	everyone := []rbacv1.Subject{{Kind: rbacv1.GroupKind, Name: "system:authenticated"}}
@@ -160,12 +160,21 @@ var _ = Describe("Pool subjects policy", Ordered, func() {
 			Expect(k8sClient.Create(ctx, b)).To(Succeed())
 		}
 		group := vdiv1alpha1.GroupVersion.Group
-		// All five may edit pools. What else each holds is what the specs turn on.
-		bind(clusterRole(editors.Name), "pool-editor", "pool-binder", "pool-user", "pool-claimer", "pool-granter")
-		// As a namespace admin does.
-		bind(role("binders", rbacv1.PolicyRule{
+		// What a namespace admin holds that matters here.
+		binders := role("binders", rbacv1.PolicyRule{
 			APIGroups: []string{rbacv1.GroupName}, Resources: []string{"rolebindings"}, Verbs: []string{"create"},
-		}), "pool-binder", "pool-user", "pool-claimer", "pool-granter")
+		})
+		// The shipped roles alone, as files: the pool editor, then with
+		// create on rolebindings, then with the claim user role too.
+		bind(clusterRole(editors.Name), "pool-editor", "pool-binder", "pool-admin")
+		bind(clusterRole(DefaultClaimUserRole), "pool-admin", "pool-claimer", "pool-granter")
+		// The others write pools through a role of their own, without the
+		// use the editor role carries: what each holds of what a pool
+		// grants is what the specs turn on.
+		bind(role("writers", rbacv1.PolicyRule{
+			APIGroups: []string{group}, Resources: []string{"vdipools"}, Verbs: []string{"create", "get", "update"},
+		}), "pool-writer", "pool-user", "pool-claimer", "pool-granter")
+		bind(binders, "pool-binder", "pool-admin", "pool-writer", "pool-user", "pool-claimer", "pool-granter")
 		bind(role("users-of-all", rbacv1.PolicyRule{
 			APIGroups: []string{group}, Resources: []string{"vdipools"}, Verbs: []string{"use"},
 		}), "pool-user")
@@ -173,8 +182,8 @@ var _ = Describe("Pool subjects policy", Ordered, func() {
 		bind(role("users-of-design", rbacv1.PolicyRule{
 			APIGroups: []string{group}, Resources: []string{"vdipools"}, ResourceNames: []string{"design"}, Verbs: []string{"use"},
 		}), "pool-granter")
-		bind(clusterRole(DefaultClaimUserRole), "pool-claimer", "pool-granter")
-		editor, binder, user = userClient("pool-editor"), userClient("pool-binder"), userClient("pool-user")
+		editor, binder, admin = userClient("pool-editor"), userClient("pool-binder"), userClient("pool-admin")
+		writer, user = userClient("pool-writer"), userClient("pool-user")
 		claimer, granter = userClient("pool-claimer"), userClient("pool-granter")
 
 		// RBAC and the policy take effect a moment after they are created.
@@ -199,13 +208,16 @@ var _ = Describe("Pool subjects policy", Ordered, func() {
 	})
 
 	It("refuses them to whoever does not hold what the subjects are granted", func() {
-		// A namespace admin: RoleBindings are theirs to make, and nothing
-		// of DeskuBe's to grant. RBAC would refuse them this binding.
-		Expect(binder.Create(ctx, pool("mine", everyone))).To(needsUse)
-		Expect(change(binder, "plain", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = everyone })).To(needsUse)
+		// A namespace admin who can write pools: RoleBindings are theirs to
+		// make, and nothing of what a pool grants. RBAC would refuse them
+		// the bindings the manager makes.
+		Expect(writer.Create(ctx, pool("mine", everyone))).To(needsUse)
+		Expect(change(writer, "plain", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = everyone })).To(needsUse)
 		// Half of it is not enough either.
 		Expect(user.Create(ctx, pool("mine", alice))).To(needsClaims)
 		Expect(claimer.Create(ctx, pool("mine", alice))).To(needsUse)
+		// The pool editor role carries use, not the claim verbs.
+		Expect(binder.Create(ctx, pool("mine", alice))).To(needsClaims)
 		// use is asked on this pool, by name: the granter holds it on design alone.
 		Expect(granter.Create(ctx, pool("mine", alice))).To(needsUse)
 		Expect(change(granter, "plain", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = alice })).To(needsUse)
@@ -220,13 +232,25 @@ var _ = Describe("Pool subjects policy", Ordered, func() {
 		Expect(subjects("design")).To(HaveLen(2))
 	})
 
+	It("lets an admin set them with the shipped roles and create on rolebindings", func() {
+		// The pool editor role, the claim user role, and nothing made for
+		// the occasion. On a pool that does not exist yet, use by name
+		// could not have been granted ahead.
+		Expect(admin.Create(ctx, pool("studio", alice))).To(Succeed())
+		Expect(subjects("studio")).To(HaveLen(1))
+		// And on one that exists.
+		Expect(change(admin, "plain", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = everyone })).To(Succeed())
+		Expect(subjects("plain")).To(Equal(everyone))
+		Expect(change(admin, "plain", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = nil })).To(Succeed())
+	})
+
 	It("holds a list already set, and nothing else of its pool", func() {
 		Expect(change(editor, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Seats = 9 })).To(Succeed())
-		Expect(change(binder, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Seats = 8 })).To(Succeed())
+		Expect(change(writer, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Seats = 8 })).To(Succeed())
 		Expect(change(editor, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = everyone })).To(needsBinding)
-		Expect(change(binder, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = everyone })).To(needsUse)
-		Expect(change(binder, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = spec.Subjects[:1] })).To(needsUse)
-		Expect(change(binder, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = nil })).To(needsUse)
+		Expect(change(writer, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = everyone })).To(needsUse)
+		Expect(change(writer, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = spec.Subjects[:1] })).To(needsUse)
+		Expect(change(writer, "design", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = nil })).To(needsUse)
 		Expect(subjects("design")).To(HaveLen(2))
 	})
 })

@@ -224,6 +224,40 @@ var _ = Describe("Claim policy", Ordered, func() {
 		Expect(dana.Delete(ctx, claim("erin", "", ""))).To(Succeed())
 	})
 
+	It("lets whoever edits pools use them, as far as the claim verbs they hold", func() {
+		// The shipped pool editor role carries use: whoever sets a pool's
+		// subjects must hold it. This is all else it brings.
+		editors := &rbacv1.ClusterRole{}
+		Expect(readManifest(filepath.Join("..", "..", "config", "rbac", "vdipool_editor_role.yaml"), editors)).To(Succeed())
+		Expect(k8sClient.Create(ctx, editors)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, editors)
+		ref := func(name string) rbacv1.RoleRef {
+			return rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: name}
+		}
+		bind("pool-editor-alone", ref(editors.Name), "pool-editor-alone")
+		bind("pool-admins", ref(editors.Name), "pool-admin")
+		bind("pool-admins-claims", ref(DefaultClaimUserRole), "pool-admin")
+		alone, admin := userClient("pool-editor-alone"), userClient("pool-admin")
+
+		// With the claim verbs: a desktop of their own, from any pool there.
+		Eventually(func() error {
+			return admin.Create(ctx, claim("pool-admin", "render", "pool-admin"))
+		}, "20s", "200ms").Should(Succeed())
+		// Not in another's name: that takes assign.
+		Expect(admin.Create(ctx, claim("for-zoe", "design", "zoe"))).To(byPolicy("spec.user must be your own username"))
+		// Another's claim they stop and delete, as before the role carried
+		// use: they may delete the pool it is on.
+		Expect(k8sClient.Create(ctx, claim("zoe", "design", "zoe"))).To(Succeed())
+		Expect(patch(admin, "zoe", running(false))).To(Succeed())
+		Expect(admin.Delete(ctx, claim("zoe", "", ""))).To(Succeed())
+		Expect(admin.Delete(ctx, claim("pool-admin", "", ""))).To(Succeed())
+
+		// Without the claim verbs use brings nothing: no claim to make, read or change.
+		Expect(alone.Create(ctx, claim("pool-editor-alone", "design", "pool-editor-alone"))).To(byRBAC("create"))
+		Expect(patch(alone, "alice", running(false))).To(byRBAC("patch"))
+		Expect(apierrors.IsForbidden(alone.Get(ctx, key("alice"), &vdiv1alpha1.VdiClaim{}))).To(BeTrue())
+	})
+
 	It("leaves the manager free to stop a claim and to delete it", func() {
 		Expect(patch(manager, "alice", running(true))).To(Succeed())
 		Expect(patch(manager, "alice", running(false))).To(Succeed())
