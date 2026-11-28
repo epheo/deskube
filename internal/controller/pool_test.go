@@ -352,6 +352,10 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		makePool("desk", vdiv1alpha1.VdiPoolSpec{
 			Seats:       2,
 			IdleTimeout: &metav1.Duration{Duration: time.Minute},
+			Subjects: []rbacv1.Subject{
+				{Kind: rbacv1.UserKind, Name: "pool-alice"},
+				{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "designers"},
+			},
 		})
 	})
 
@@ -401,6 +405,37 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(sample.Spec.PoolName).To(Equal(pool.Name))
 		sample.Namespace = ns
 		Expect(k8sClient.Create(ctx, sample, client.DryRunAll)).To(Succeed())
+	})
+
+	It("entitles the pool's subjects to the pool and to claims", func() {
+		pool := &vdiv1alpha1.VdiPool{}
+		Expect(k8sClient.Get(ctx, key("desk"), pool)).To(Succeed())
+		role := &rbacv1.Role{}
+		Expect(k8sClient.Get(ctx, key("desk-users"), role)).To(Succeed())
+		Expect(role.Rules).To(Equal([]rbacv1.PolicyRule{
+			{APIGroups: []string{"vdi.desku.be"}, Resources: []string{"vdipools"}, ResourceNames: []string{"desk"}, Verbs: []string{"use"}},
+			{APIGroups: []string{"vdi.desku.be"}, Resources: []string{"vdiclaims"}, Verbs: []string{"create", "get", "list", "watch", "update", "patch", "delete"}},
+		}))
+		binding := &rbacv1.RoleBinding{}
+		Expect(k8sClient.Get(ctx, key("desk-users"), binding)).To(Succeed())
+		Expect(binding.RoleRef.Name).To(Equal("desk-users"))
+		Expect(binding.Subjects).To(Equal([]rbacv1.Subject{
+			{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "pool-alice"},
+			{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "designers"},
+		}))
+		for _, obj := range []client.Object{role, binding} {
+			Expect(metav1.IsControlledBy(obj, pool)).To(BeTrue())
+			// Without the label the manager's cache would not hold them.
+			Expect(obj.GetLabels()).To(HaveKeyWithValue(labelManagedBy, managedBy))
+		}
+
+		changePool("desk", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = spec.Subjects[:1] })
+		Expect(k8sClient.Get(ctx, key("desk-users"), binding)).To(Succeed())
+		Expect(binding.Subjects).To(HaveLen(1))
+		before := binding.ResourceVersion
+		pass("desk")
+		Expect(k8sClient.Get(ctx, key("desk-users"), binding)).To(Succeed())
+		Expect(binding.ResourceVersion).To(Equal(before))
 	})
 
 	It("makes a desktop for a claim", func() {

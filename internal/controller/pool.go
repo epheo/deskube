@@ -25,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -50,10 +51,12 @@ const (
 	desktopNameMax = 63
 )
 
-// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools,verbs=get;list;watch
+// create, update and patch on claims, and use on pools, the manager never
+// uses itself: RBAC lets it hand a pool's users only what it holds.
+// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools,verbs=get;list;watch;use
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools/status,verbs=patch
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools/finalizers,verbs=update
-// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiclaims,verbs=get;list;watch;delete
+// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiclaims/status,verbs=patch
 
 // reconcilePool seats a pool's claims on its desktops. One pass serves
@@ -77,6 +80,9 @@ func (r *VdiInstanceReconciler) reconcilePool(ctx context.Context, req reconcile
 }
 
 func (r *VdiInstanceReconciler) servePool(ctx context.Context, pool *vdiv1alpha1.VdiPool) error {
+	if err := r.ensurePoolRBAC(ctx, pool); err != nil {
+		return err
+	}
 	err := r.Get(ctx, client.ObjectKey{Name: pool.Spec.ClassName}, &vdiv1alpha1.VdiClass{})
 	if client.IgnoreNotFound(err) != nil {
 		return err
@@ -483,6 +489,46 @@ func (r *VdiInstanceReconciler) poolGone(ctx context.Context, pool client.Object
 		}
 	}
 	return nil
+}
+
+// ensurePoolRBAC entitles the pool's subjects. RBAC cannot keep a
+// person to their own claims, nor a claim to the pools its maker may
+// use: config/policy does both.
+func (r *VdiInstanceReconciler) ensurePoolRBAC(ctx context.Context, pool *vdiv1alpha1.VdiPool) error {
+	named := metav1.ObjectMeta{Name: pool.Name + "-users", Namespace: pool.Namespace}
+	role := &rbacv1.Role{ObjectMeta: named}
+	if _, err := r.createOrUpdate(ctx, role, func() error {
+		labelManaged(role, "")
+		role.Labels[labelPool] = pool.Name
+		group := vdiv1alpha1.GroupVersion.Group
+		role.Rules = []rbacv1.PolicyRule{
+			{
+				APIGroups: []string{group}, Resources: []string{"vdipools"},
+				ResourceNames: []string{pool.Name}, Verbs: []string{"use"},
+			},
+			{
+				APIGroups: []string{group}, Resources: []string{"vdiclaims"},
+				Verbs: []string{"create", "get", "list", "watch", "update", "patch", "delete"},
+			},
+		}
+		return controllerutil.SetControllerReference(pool, role, r.Scheme)
+	}); err != nil {
+		return err
+	}
+	binding := &rbacv1.RoleBinding{ObjectMeta: named}
+	_, err := r.createOrUpdate(ctx, binding, func() error {
+		labelManaged(binding, "")
+		binding.Labels[labelPool] = pool.Name
+		binding.Subjects = nil
+		for _, s := range pool.Spec.Subjects {
+			// The group the API server would default, spelled out: an
+			// unchanged pool then writes nothing.
+			binding.Subjects = append(binding.Subjects, rbacv1.Subject{Kind: s.Kind, APIGroup: rbacv1.GroupName, Name: s.Name})
+		}
+		binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}
+		return controllerutil.SetControllerReference(pool, binding, r.Scheme)
+	})
+	return err
 }
 
 // poolOfClaim names the pool a claim event concerns.

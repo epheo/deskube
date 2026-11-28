@@ -148,6 +148,10 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		claim := &vdiv1alpha1.VdiClaim{}
 		Expect(k8sClient.Get(ctx, key("cached"), claim)).To(Succeed())
 		Expect(claim.Status.Phase).To(Equal(vdiv1alpha1.ClaimWaiting))
+		// What the pool hands its users is labelled, so the cache holds it
+		// and a change to it wakes the pool.
+		Eventually(func() error { return cached.Get(ctx, key("cached-users"), &rbacv1.Role{}) }).Should(Succeed())
+		Eventually(func() error { return cached.Get(ctx, key("cached-users"), &rbacv1.RoleBinding{}) }).Should(Succeed())
 	})
 
 	It("adopts the unlabeled children an older manager made, in one pass", func() {
