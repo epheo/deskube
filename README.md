@@ -453,12 +453,21 @@ waits.
 ## Restarting a desktop
 
 Annotation `vdi.desku.be/restart` asks for a restart: any non-empty
-value, a new one per request, such as the time.
+value up to 64 bytes, a new one per request, such as the time.
 
-    oc annotate vdiinstance alice-desk --overwrite vdi.desku.be/restart=2026-11-28T10:00:00Z
+    oc annotate --overwrite vdiinstance alice-desk vdi.desku.be/restart=2026-11-28T10:00:00Z
+
+A client that means this desktop and no other sends a merge patch
+carrying `metadata.uid` with the annotation. A desktop deleted and
+made again under the name refuses it, 422: the uid is immutable.
+
+    oc patch vdiinstance alice-desk --type=merge -p '{"metadata":{"uid":"<uid>","annotations":{"vdi.desku.be/restart":"2026-11-28T10:00:00Z"}}}'
 
 - Whoever may patch the desktop may: its owner, through the owner
   Role, and admins. A pool's desktop asks for no `seat`.
+- A value longer than 64 bytes does nothing, but a line in the
+  manager's log: the value is copied into the Deployment, its
+  ReplicaSets and the pod.
 - It ends a session: the restart goes in at once, as `running: false`
   does, and takes any change waiting for the session with it.
 - A stopped desktop stays stopped: a restart never starts one.

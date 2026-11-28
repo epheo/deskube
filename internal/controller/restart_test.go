@@ -20,11 +20,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -217,5 +219,50 @@ var _ = Describe("Restart requests", Ordered, func() {
 		Expect(stamp("rs-idle")).To(Equal(first))
 		Expect(*deployment("rs-idle").Spec.Replicas).To(BeZero())
 		Expect(desktop("rs-idle").Status.Phase).To(Equal(vdiv1alpha1.PhaseStopped))
+	})
+
+	It("rolls out no value longer than 64 bytes", func() {
+		declare("rs-long", true)
+		request("rs-long", first)
+		pass("rs-long")
+		before := deployment("rs-long").ResourceVersion
+		request("rs-long", strings.Repeat("x", 65))
+		pass("rs-long")
+		Expect(deployment("rs-long").ResourceVersion).To(Equal(before))
+		Expect(stamp("rs-long")).To(Equal(first))
+		Expect(desktop("rs-long").Status.Restart).To(Equal(first))
+		request("rs-long", strings.Repeat("x", 64))
+		pass("rs-long")
+		Expect(stamp("rs-long")).To(Equal(strings.Repeat("x", 64)))
+		Expect(desktop("rs-long").Status.Restart).To(Equal(strings.Repeat("x", 64)))
+	})
+
+	It("refuses a request carrying the uid of a desktop since made again", func() {
+		// No pass: the API server alone answers.
+		made := func() *vdiv1alpha1.VdiInstance {
+			GinkgoHelper()
+			vdi := &vdiv1alpha1.VdiInstance{
+				ObjectMeta: metav1.ObjectMeta{Name: "rs-uid", Namespace: ns},
+				Spec:       vdiv1alpha1.VdiInstanceSpec{Image: testImage},
+			}
+			Expect(k8sClient.Create(ctx, vdi)).To(Succeed())
+			return vdi
+		}
+		old := made()
+		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+		made()
+		withUID := func(uid types.UID) error {
+			body, err := json.Marshal(map[string]any{"metadata": map[string]any{
+				"uid": uid, "annotations": map[string]any{annotationRestart: first},
+			}})
+			Expect(err).NotTo(HaveOccurred())
+			return k8sClient.Patch(ctx, &vdiv1alpha1.VdiInstance{ObjectMeta: metav1.ObjectMeta{Name: "rs-uid", Namespace: ns}},
+				client.RawPatch(types.MergePatchType, body))
+		}
+		// 422: metadata.uid is immutable.
+		Expect(withUID(old.UID)).To(WithTransform(apierrors.IsInvalid, BeTrue()))
+		Expect(desktop("rs-uid").Annotations).NotTo(HaveKey(annotationRestart))
+		Expect(withUID(desktop("rs-uid").UID)).To(Succeed())
+		Expect(desktop("rs-uid").Annotations).To(HaveKeyWithValue(annotationRestart, first))
 	})
 })

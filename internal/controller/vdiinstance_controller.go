@@ -494,7 +494,7 @@ func (r *VdiInstanceReconciler) ensureDeployment(
 		current := dep.Spec.Template.DeepCopy()
 		dep.Spec.Template.Labels = labels
 		fillPodSpec(vdi, settings, &dep.Spec.Template.Spec, pullSecrets, seccomp)
-		restart := stampRestart(vdi, &dep.Spec.Template)
+		restart := stampRestart(ctx, vdi, &dep.Spec.Template)
 		// A new template restarts the pod and would end the session under
 		// its user. Without a ready pod there is no session to end. A
 		// restart request ends it on purpose, held changes included.
