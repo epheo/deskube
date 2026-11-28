@@ -211,6 +211,184 @@ Cost: the manager gets, lists and watches every VdiClass. A class holds
 no secret, only the names of pull secrets.
 `config/rbac` has viewer and editor ClusterRoles. Owners get nothing.
 
+### VdiPool and VdiClaim
+
+Git holds a pool, never its desktops.
+A person asks for a desktop with a claim, a live object, and the pool
+makes the desktop for it.
+
+    VdiPool spec:
+      className:    desktop                   the VdiClass of its desktops
+      seats:        10                        every desktop it holds, stopped and warm too
+      warm:         1                         running ahead of claims, within seats
+      assignment:   Personal | Shared
+      subjects:     [{kind: User | Group, name}]   who may claim
+      idleTimeout:  30m                       over the class's
+      releaseAfter: 720h                      Personal only; unset never
+
+    VdiPool status:
+      held, warm, free                        add up to seats, unless seats were lowered
+      inSession, ready, stopped, waiting
+      conditions:   Ready, False with ClassNotFound
+
+    VdiClaim spec:
+      poolName:     design                    immutable
+      user:         alice                     immutable, the Kubernetes username
+      running:      true                      the person's start and stop
+
+    VdiClaim status:
+      phase:        Waiting | Bound | Refused
+      desktopName:  design-alice
+      position:     2                         while it waits for a seat
+      message:      why it waits or was refused
+
+Stop is not power.
+A person's start and stop, and the idle stop, are written on the
+claim, which nobody declares in git.
+The pool carries the claim's `running` to the desktop: a pool's
+desktop is never in git either.
+A desktop made by hand keeps the idle stop that writes its own
+`spec.running`, for now.
+
+A pool's desktop is a VdiInstance:
+
+- controlled by the pool through its owner reference, so deleting the
+  pool deletes it;
+- labeled `vdi.desku.be/pool`, and `vdi.desku.be/claim` and
+  `vdi.desku.be/claim-uid` once held. The UID, not the name: a claim
+  made under the name of a deleted one gets no desktop of its
+  predecessor;
+- `className` and `idleTimeout` from the pool, `owner` and `running`
+  from the claim. The pool writes those four and leaves the rest:
+  the window, a host an admin added;
+- named `<pool>-<user>` when made for a Personal claim, the user as a
+  DNS label. A username the label cannot spell whole, or that is too
+  long, ends in 8 hex digits of its SHA-256, so two people never
+  share a name. A name already taken, by a desktop made by hand or by
+  another pool, falls back to a generated one;
+- named by generateName `<pool>-` when warm or Shared.
+
+The desktop's labels are the record of who holds it; the claim's
+status follows them.
+So the owner policy holds labels and owner references: an owner who
+dropped the claim label would see their desktop, paired with their
+Moonlight, handed to the next person.
+The pool counts a desktop only when it controls it: the pool label on
+a desktop made by hand is no proof.
+
+One pass serves a whole pool, so two claims never race for a seat.
+
+- Claims are served by creationTimestamp, then name.
+- One desktop per person: among a user's claims the one that holds a
+  desktop wins, else the oldest. The others are Refused. Timestamps
+  count in seconds, so "oldest" alone could move a desktop between
+  two claims made in one second.
+- A claim without a desktop takes a warm one, a ready one first.
+  Else a new one is made while held, warm and leaving desktops are
+  under seats. Else it waits, and reports its position.
+- Then warm desktops are made or deleted to reach `warm`, never above
+  seats.
+- A desktop whose claim is gone is deleted. That is how a desktop is
+  given back.
+- Seats lowered: held desktops stay, warm ones go first, and nothing
+  is bound while held is at or above seats.
+
+The pass reads the cache.
+When it would bind, make or delete a desktop it reads claims and
+desktops again past the cache and decides on that: a stale read hands
+a desktop out twice, makes one too many, or deletes a home under a
+claim the cache had not seen.
+Binding patches the desktop with its resourceVersion, so two passes
+cannot give one warm desktop to two claims.
+The claim list is not indexed: a pass lists the namespace's claims.
+
+Warm desktops stay up.
+The instance controller exempts a pool's desktop that no claim holds
+from the idle stop and keeps no `lastActive` on it: nobody is there to
+be idle.
+The idle clock starts when a claim takes it; with the old
+`lastActive` a desktop warm for an hour would stop the moment it is
+handed over.
+
+Idle stop, for a desktop a claim holds: the instance controller
+writes the claim, Personal `running: false`, Shared a delete.
+It first checks that the claim's status names the desktop.
+Only the manager writes that status; a label alone is no proof.
+
+releaseAfter deletes a Personal claim.
+
+- While the desktop runs the clock is `status.lastActive`.
+- A stopped desktop has none: the instance controller clears it so
+  the idle clock restarts on resume. The clock is then the time its
+  Ready condition went False, which is when it stopped.
+- Before it deletes the claim the pass reads the desktop past the
+  cache and, when it is Ready, asks Sunshine again, as a pod change
+  does. A session, or no answer, keeps the claim.
+- A running desktop that never got Ready has no clock.
+
+Giving back is deletion: the pool deletes the desktop, garbage
+collection deletes what it owns, the home included.
+A person who comes back at once gets a desktop of the same name
+before the old home is collected.
+Mounted by the new desktop, the old home would vanish under it when
+collection reaches it.
+ensureHome refuses a home another desktop controls and reports
+HomeApply until it is gone. The Deployment comes after the home, so
+the old pod is not kept either.
+
+Deleting a pool: its desktops, Role and RoleBinding go by owner
+reference. Its claims carry none, people make them. The controller
+deletes them when the pool is gone, after reading past the cache that
+it is.
+No finalizer on the pool: it would cost patch on pools.
+A claim no pool ever saw, `status.observedGeneration` unset, is kept
+and waits: its pool may be yet to come.
+Cost: a pool deleted and made again within the same moment may serve
+claims of its predecessor.
+
+Entitlement: per pool a Role and a RoleBinding, `<pool>-users`, bind
+`spec.subjects` to `use` on that pool by name and to create, get,
+list, watch, update, patch and delete on the namespace's claims.
+RBAC names no claim before it exists, so it cannot keep a person to
+their own. The claim policy does, see below.
+Cost: RBAC lets the manager hand out only what it holds. It holds
+`create` and `update` on claims and `use` on pools for that alone.
+
+The claim policy, `config/policy/vdiclaim_entitlement.yaml`, applies
+to create, update and delete of claims.
+
+- `spec.user` is the requester's username.
+- The requester holds `use` on the named pool.
+- An update keeps every spec field but `running`, and the finalizers.
+  The same unit test as for owners fails on a spec field left out.
+  Labels and annotations stay free: `kubectl apply` writes one, and
+  nothing reads them.
+- A delete is by the claim's user. RBAC grants delete on every claim
+  of the namespace; this is what keeps one person off another's.
+- Whoever holds `assign` on the pool skips all four. The manager holds
+  it: that is how the policy tells it from a person. It has `create`
+  on claims too, see above, so it could claim for anyone. It can
+  already make any VdiInstance.
+- Whoever may delete the pool may change and delete its claims, not
+  make one. The namespace controller empties a namespace that way,
+  and the garbage collector takes its finalizer off a claim deleted
+  in the foreground. Neither holds a verb of DeskuBe's.
+- Status writes go to the status subresource and are not matched.
+
+The manager's cache holds pools and claims whole, as it does
+instances: claims are made by people and carry no label.
+The Role and RoleBinding carry `app.kubernetes.io/managed-by`, or the
+cache would not hold them.
+
+Not done:
+
+- A subject removed from a pool keeps the desktop they hold.
+- A Shared claim stopped by its user holds its seat until deleted.
+- The console writes `running` on the desktop, which a pool overrides.
+- Nothing ran on a cluster. envtest runs no garbage collector: that a
+  deleted desktop's home goes, and a deleted pool's desktops, rests on
+  their owner references.
+
 ## Port allocation
 
 NodePort exposure needs one window of 27 ports per desktop:
@@ -354,4 +532,5 @@ desktop in a session keeps its pod.
    started and the client reached its sign in window.
 5. Limits the kubelet does not know: GPU memory through the dmem cgroup
    controller, a frame cap per desktop.
-6. Pools of desktops kept ready. Templates are classes, item 2.
+6. Done: pools, VdiPool and VdiClaim. Templates are classes, item 2.
+   Proven in envtest only, on no cluster yet.

@@ -18,6 +18,9 @@ behalf.
                 --> Secret (Sunshine admin password, a read-only file in the pod)
                 --> Role + RoleBinding for the owner
 
+    VdiPool + VdiClaim --> VdiInstance (one per claim, and the warm ones)
+    VdiPool            --> Role + RoleBinding for who may claim
+
 The PIN in `spec.pairing` goes to Sunshine's admin API on the pod IP.
 
 Sunshine runs in the pod on a base port the operator allocates.
@@ -100,6 +103,7 @@ the session ends.
 `spec.idleTimeout: 30m` does that after half an hour without a session;
 the operator flips `running` to false, set it back to true to resume.
 `idleTimeout: 0s` never stops a desktop, even when its class sets a timeout.
+A pool's desktop takes both from its claim and its pool, see Pools.
 
 ## Classes
 
@@ -173,6 +177,110 @@ Owners need none: `className` and `placement` are admin fields.
   their pod.
 - `priorityClassName` can preempt other pods, and `tolerations` can
   land desktops on tainted nodes. Owners cannot set either.
+
+## Pools
+
+A VdiPool is a set of desktops of one class that people claim.
+Git holds the pool, never its desktops.
+A person asks for a desktop with a VdiClaim, and DeskuBe makes it.
+A claim lives in the cluster only: deleting it gives the desktop
+back, and the desktop and its home are deleted.
+
+    apiVersion: vdi.desku.be/v1alpha1
+    kind: VdiPool
+    metadata:
+      name: design
+    spec:
+      className: desktop
+      seats: 10
+      warm: 1
+      assignment: Personal
+      subjects:
+      - {kind: Group, name: designers}
+      idleTimeout: 30m
+      releaseAfter: 720h
+    ---
+    apiVersion: vdi.desku.be/v1alpha1
+    kind: VdiClaim
+    metadata:
+      name: alice
+    spec:
+      poolName: design
+      user: alice
+
+    $ oc get vdipools
+    NAME     CLASS     SEATS   HELD   WARM   FREE   WAITING   IN SESSION
+    design   desktop   10      3      1      6      0         2
+    $ oc get vdiclaims
+    NAME    POOL     USER    PHASE   DESKTOP        POSITION   RUNNING
+    alice   design   alice   Bound   design-alice              true
+
+The claim's `status.desktopName` names a VdiInstance.
+Its user owns it as any owner does: they read its address and pair
+Moonlight on it, see Owners.
+
+- `seats` counts every desktop the pool holds, stopped and warm ones
+  included. Held, warm and free add up to it.
+- One person holds one desktop per pool. Their oldest claim wins; the
+  others are `Refused` and say why.
+- A full pool keeps claims `Waiting`, oldest first.
+  `status.position` is the place in the queue.
+- `warm` desktops run ahead of claims, within the seats. A claim takes
+  one before a new one is made, and the pool makes the next.
+  Nobody sits idle at a warm desktop: it is not stopped.
+- `Personal`: the desktop stays with the person, home included, until
+  they delete their claim. Made for a claim it is named
+  `<pool>-<user>`; a warm one keeps the name it got.
+- `Shared`: any free desktop. An idle one is given back: the claim,
+  the desktop and its home are deleted.
+- `spec.running` on the claim is the person's start and stop. A
+  stopped desktop keeps its seat and its home. Written on the desktop,
+  `running` does not hold: the claim says.
+- `idleTimeout` goes to the desktops, over the class's. On a Personal
+  pool the idle stop writes `running: false` on the claim: no field
+  git declares is written.
+- `releaseAfter`, Personal only: no session for that long deletes the
+  claim. A stopped desktop counts from when it stopped. A running one
+  that never got Ready is not counted.
+- Seats lowered below what is held take nobody's desktop. Nothing new
+  is bound until the pool is under its seats.
+- Deleting the pool deletes its desktops and the claims it served.
+- While its class does not exist the pool makes no desktop: Ready
+  False, reason `ClassNotFound`. So waits a claim whose pool does not
+  exist.
+- A pool's name starts its desktops' names: a DNS label that starts
+  with a letter, 40 characters at most.
+- A username a DNS label cannot spell ends in a hash:
+  `alice@example.com` gets `design-alice-example-com-ff8d9819`.
+
+### Who may claim
+
+`spec.subjects` names Users and Groups.
+The operator binds them to a Role in the namespace: the verb `use` on
+this pool, and create, read, update, patch and delete on claims.
+RBAC cannot keep a person to their own claims, nor to the pools they
+may use. A second policy from `config/policy` does:
+
+- `spec.user` is the requester's own username;
+- the requester holds `use` on the named pool;
+- an update changes `spec.running` and nothing else of the spec, nor
+  the finalizers;
+- only its user deletes a claim.
+
+Whoever holds the verb `assign` on the pool is held to none of them:
+admins, a sign-in component that acts for people, and the manager,
+which stops and releases desktops.
+Whoever may delete the pool may change and delete its claims, not
+make one: the namespace controller empties a namespace that way, and
+the garbage collector takes its finalizer off a claim.
+`config/rbac` has viewer and editor ClusterRoles for pools and claims;
+the claim editor carries `assign`.
+
+Without the policy a pool's users can claim in each other's name, and
+change and delete each other's claims.
+A pool's users can list each other's claims in the namespace.
+Removing a subject does not take their desktop back: an admin deletes
+their claim.
 
 ## Changes and sessions
 
@@ -340,6 +448,11 @@ cluster: the deskube-images README.
   `spec.imagePullSecrets` of the desktop or its class.
 - A PIN approves the first waiting client Sunshine accepts it for.
   Whoever can read it can race the owner's Moonlight: see Owners.
+- Pools are proven in envtest only, on no cluster yet.
+- The console plugin does not know pools. Its Start and Stop write the
+  desktop, where a pool puts back what the claim says.
+- A desktop deleted and made again under its name reports `HomeApply`
+  until garbage collection has removed the old home.
 
 ## License
 
