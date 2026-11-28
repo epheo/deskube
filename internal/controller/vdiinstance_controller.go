@@ -1002,7 +1002,7 @@ func (r *VdiInstanceReconciler) trackIdle(
 		}
 	} else {
 		log.Info("idle timeout reached, stopping the desktop")
-		vdi.Status.IdleStopped, vdi.Status.IdleStoppedGeneration = &now, vdi.Generation
+		vdi.Status.IdleStopped = &now
 	}
 	message := "stopped after " + timeout.Duration.String() + " without a session"
 	setCondition(vdi, ConditionReady, false, "IdleShutdown", message)
