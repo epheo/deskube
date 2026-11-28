@@ -71,21 +71,21 @@ func (r *VdiInstanceReconciler) reconcilePool(ctx context.Context, req reconcile
 	if err != nil || !pool.DeletionTimestamp.IsZero() {
 		return reconcile.Result{}, err
 	}
-	err = r.servePool(ctx, pool)
+	result, err := r.servePool(ctx, pool)
 	if isTransient(err) {
 		logf.FromContext(ctx).V(1).Info("retrying after a stale read", "cause", err.Error())
 		return reconcile.Result{RequeueAfter: time.Second}, nil
 	}
-	return reconcile.Result{}, err
+	return result, err
 }
 
-func (r *VdiInstanceReconciler) servePool(ctx context.Context, pool *vdiv1alpha1.VdiPool) error {
+func (r *VdiInstanceReconciler) servePool(ctx context.Context, pool *vdiv1alpha1.VdiPool) (reconcile.Result, error) {
 	if err := r.ensurePoolRBAC(ctx, pool); err != nil {
-		return err
+		return reconcile.Result{}, err
 	}
 	err := r.Get(ctx, client.ObjectKey{Name: pool.Spec.ClassName}, &vdiv1alpha1.VdiClass{})
 	if client.IgnoreNotFound(err) != nil {
-		return err
+		return reconcile.Result{}, err
 	}
 	classFound := err == nil
 
@@ -96,17 +96,21 @@ func (r *VdiInstanceReconciler) servePool(ctx context.Context, pool *vdiv1alpha1
 		s, err = seatPool(ctx, r.reader(), pool, classFound)
 	}
 	if err != nil {
-		return err
+		return reconcile.Result{}, err
 	}
 	if err := r.applySeating(ctx, pool, s); err != nil {
-		return err
+		return reconcile.Result{}, err
+	}
+	next, err := r.releaseUnused(ctx, pool, s)
+	if err != nil {
+		return reconcile.Result{}, err
 	}
 	for i := range s.seats {
 		if err := r.reportSeat(ctx, &s.seats[i]); err != nil {
-			return err
+			return reconcile.Result{}, err
 		}
 	}
-	return r.reportPool(ctx, pool, s, classFound)
+	return reconcile.Result{RequeueAfter: next}, r.reportPool(ctx, pool, s, classFound)
 }
 
 // seat is where one claim stands after a pass.
@@ -118,6 +122,7 @@ type seat struct {
 	desktop  *vdiv1alpha1.VdiInstance
 	position int32
 	message  string
+	released bool
 }
 
 // seating is one pass's reading of a pool.
@@ -397,7 +402,82 @@ func personalName(pool, user string) string {
 	return pool + "-" + slug
 }
 
+// releaseUnused deletes the Personal claims whose desktop saw no session
+// for releaseAfter, and returns when the next one is due.
+func (r *VdiInstanceReconciler) releaseUnused(
+	ctx context.Context, pool *vdiv1alpha1.VdiPool, s *seating,
+) (time.Duration, error) {
+	after := ptr.Deref(pool.Spec.ReleaseAfter, metav1.Duration{}).Duration
+	if after <= 0 || pool.Spec.Assignment == vdiv1alpha1.AssignmentShared {
+		return 0, nil
+	}
+	var next time.Duration
+	for i := range s.seats {
+		st := &s.seats[i]
+		if st.desktop == nil {
+			continue
+		}
+		left, counting := releaseIn(st.desktop, after)
+		if counting && left <= 0 {
+			var err error
+			if st.released, err = r.release(ctx, st, after); err != nil {
+				return 0, err
+			}
+			// Held by a session, or by a Sunshine that does not answer.
+			left = requeueReady
+		}
+		if counting && !st.released && (next == 0 || left < next) {
+			next = left
+		}
+	}
+	return next, nil
+}
+
+// releaseIn says how long a desktop may still go without a session.
+// counting is false while it has one, and while nothing dates its last.
+func releaseIn(desktop *vdiv1alpha1.VdiInstance, after time.Duration) (left time.Duration, counting bool) {
+	if desktop.Status.SessionState == sessionBusy {
+		return 0, false
+	}
+	since := desktop.Status.LastActive
+	if since == nil && !ptr.Deref(desktop.Spec.Running, true) {
+		// A stopped desktop keeps no lastActive. Ready went False when it stopped.
+		ready := meta.FindStatusCondition(desktop.Status.Conditions, ConditionReady)
+		if ready != nil && ready.Status == metav1.ConditionFalse {
+			since = &ready.LastTransitionTime
+		}
+	}
+	if since == nil {
+		return 0, false
+	}
+	return after - time.Since(since.Time), true
+}
+
+// release deletes a claim, and with it a home: it decides on what the
+// API server and Sunshine say now, not on what the cache held.
+func (r *VdiInstanceReconciler) release(ctx context.Context, st *seat, after time.Duration) (bool, error) {
+	desktop := &vdiv1alpha1.VdiInstance{}
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(st.desktop), desktop); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	if left, counting := releaseIn(desktop, after); !counting || left > 0 {
+		return false, nil
+	}
+	if desktop.Status.Phase == vdiv1alpha1.PhaseReady {
+		if reason, _, err := r.sessionHold(ctx, desktop); err != nil || reason != "" {
+			return false, err
+		}
+	}
+	logf.FromContext(ctx).Info("no session for releaseAfter, deleting the claim",
+		"claim", st.claim.Name, "desktop", desktop.Name, "releaseAfter", after)
+	err := r.Delete(ctx, st.claim, client.Preconditions{UID: &st.claim.UID})
+	return true, client.IgnoreNotFound(err)
+}
+
 func (r *VdiInstanceReconciler) reportSeat(ctx context.Context, st *seat) error {
+	if st.released {
+		return nil
+	}
 	want := vdiv1alpha1.VdiClaimStatus{
 		Phase: st.phase, Position: st.position, Message: st.message, ObservedGeneration: st.claim.Generation,
 	}
