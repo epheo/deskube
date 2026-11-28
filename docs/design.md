@@ -129,6 +129,12 @@ VdiInstances by whoever may not create one in the namespace, asked of
 CEL's `authorizer`.
 They may change `spec.running` and `spec.pairing`; every other spec
 field and `metadata.finalizers` must stay as they were.
+So must `metadata.labels` and `metadata.ownerReferences`: a pool reads
+from them which desktops are its own and who holds each.
+Whoever may delete the desktop may change its finalizers and owner
+references. The garbage collector may delete any desktop and create
+none: held like an owner, it could not take its finalizer off a
+desktop deleted in the foreground, and the desktop never went.
 `className` too: a class brings an image and sandboxes of its own.
 `placement` too: it can preempt pods and reach tainted nodes.
 Admins and the manager can create, so the policy skips them.
