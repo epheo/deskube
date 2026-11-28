@@ -299,6 +299,54 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("ben-desk-owner"), &rbacv1.Role{}))).To(BeTrue())
 	})
 
+	It("takes its grants from a former owner at once, whatever ends the pass", func() {
+		moving := &vdiv1alpha1.VdiClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "declared-moving"},
+			Spec: vdiv1alpha1.VdiClassSpec{
+				Image:  testImage,
+				Expose: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer},
+			},
+		}
+		Expect(k8sClient.Create(ctx, moving)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, moving)
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "moving-desk", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiInstanceSpec{ClassName: moving.Name, Owner: "declared-ada"},
+		})).To(Succeed())
+		pass("moving-desk")
+		subjects := func(name string) []rbacv1.Subject {
+			GinkgoHelper()
+			b := &rbacv1.RoleBinding{}
+			err := k8sClient.Get(ctx, key(name), b)
+			if apierrors.IsNotFound(err) {
+				return nil
+			}
+			Expect(err).NotTo(HaveOccurred())
+			return b.Subjects
+		}
+		Expect(subjects("moving-desk-owner")).To(ConsistOf(HaveField("Name", "declared-ada")))
+		Expect(subjects("moving-desk-owner-claim")).To(ConsistOf(HaveField("Name", "declared-ada")))
+
+		// The pass stops at the missing class, before the owner's RBAC.
+		d := desktop("moving-desk")
+		d.Spec.Owner, d.Spec.ClassName = "declared-ben", "declared-gone"
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		pass("moving-desk")
+		Expect(desktop("moving-desk").Status.Conditions).To(ContainElement(HaveField("Reason", "ClassNotFound")))
+		Expect(subjects("moving-desk-owner")).To(BeEmpty())
+		Expect(subjects("moving-desk-owner-claim")).To(BeEmpty())
+		Eventually(func() error {
+			return ada.Get(ctx, key("moving-desk"), &vdiv1alpha1.VdiInstance{})
+		}, "20s", "200ms").Should(WithTransform(apierrors.IsForbidden, BeTrue()))
+
+		d = desktop("moving-desk")
+		d.Spec.ClassName = moving.Name
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		pass("moving-desk")
+		Expect(subjects("moving-desk-owner")).To(ConsistOf(HaveField("Name", "declared-ben")))
+		Expect(subjects("moving-desk-owner-claim")).To(ConsistOf(HaveField("Name", "declared-ben")))
+	})
+
 	It("refuses a claim on a pool's desktop: the pool's claim starts and stops it", func() {
 		pooled := &vdiv1alpha1.VdiInstance{
 			ObjectMeta: metav1.ObjectMeta{

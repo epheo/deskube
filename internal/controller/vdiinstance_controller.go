@@ -31,6 +31,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -155,13 +156,9 @@ func (r *VdiInstanceReconciler) reconcile(ctx context.Context, vdi *vdiv1alpha1.
 	log := logf.FromContext(ctx)
 
 	// Before the class: a desktop whose class went away still stops.
-	claim, err := r.desktopClaim(ctx, vdi)
+	claim, err := r.beginPass(ctx, vdi)
 	if err != nil {
 		return ctrl.Result{}, err
-	}
-	if claim != nil || !ptr.Deref(vdi.Spec.Running, true) {
-		// A claim decides now, or git turned the desktop off: the idle stop is over.
-		vdi.Status.IdleStopped = nil
 	}
 	running := wantsRunning(vdi, claim)
 	class, err := r.classOf(ctx, vdi)
@@ -728,10 +725,9 @@ func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
 ) error {
 	named := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: vdi.Namespace} }
-	role := &rbacv1.Role{ObjectMeta: named(vdi.Name + "-owner")}
+	role := &rbacv1.Role{ObjectMeta: named(ownerName(vdi))}
 	binding := &rbacv1.RoleBinding{ObjectMeta: named(role.Name)}
-	// Not -claims: a pool named <desktop>-owner binds its subjects under that name.
-	claims := &rbacv1.RoleBinding{ObjectMeta: named(vdi.Name + "-owner-claim")}
+	claims := &rbacv1.RoleBinding{ObjectMeta: named(ownerClaimName(vdi))}
 	if vdi.Spec.Owner == "" {
 		return r.deleteOwned(ctx, vdi, claims, binding, role)
 	}
@@ -749,6 +745,35 @@ func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 		return r.deleteOwned(ctx, vdi, claims)
 	}
 	return r.bindOwner(ctx, vdi, claims, "ClusterRole", r.claimUserRole())
+}
+
+// revokeFormerOwner deletes the owner's bindings that name another than
+// spec.owner, before any step that may end the pass early: a missing
+// class or a child that fails to apply would leave a former owner
+// reading the new owner's pending PIN. ensureOwnerRBAC binds the new
+// owner once the pass gets there.
+func (r *VdiInstanceReconciler) revokeFormerOwner(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
+	owner := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: vdi.Spec.Owner}}
+	for _, name := range []string{ownerName(vdi), ownerClaimName(vdi)} {
+		binding := &rbacv1.RoleBinding{}
+		err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: vdi.Namespace}, binding)
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		current := vdi.Spec.Owner != "" && equality.Semantic.DeepEqual(binding.Subjects, owner)
+		if current || !metav1.IsControlledBy(binding, vdi) {
+			continue
+		}
+		logf.FromContext(ctx).Info("revoking a former owner", "binding", name)
+		err = r.Delete(ctx, binding, client.Preconditions{UID: ptr.To(binding.UID)})
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *VdiInstanceReconciler) bindOwner(
@@ -1130,7 +1155,11 @@ func webUIAllowed(settings *vdiv1alpha1.VdiClassSpec) string {
 }
 
 func adminSecretName(vdi *vdiv1alpha1.VdiInstance) string { return vdi.Name + "-sunshine-admin" }
-func homeClaimName(vdi *vdiv1alpha1.VdiInstance) string   { return vdi.Name + "-home" }
+func ownerName(vdi *vdiv1alpha1.VdiInstance) string       { return vdi.Name + "-owner" }
+
+// Not -claims: a pool named <desktop>-owner binds its subjects under that name.
+func ownerClaimName(vdi *vdiv1alpha1.VdiInstance) string { return vdi.Name + "-owner-claim" }
+func homeClaimName(vdi *vdiv1alpha1.VdiInstance) string  { return vdi.Name + "-home" }
 
 func sandboxAccountName(vdi *vdiv1alpha1.VdiInstance) string { return vdi.Name + "-desktop" }
 

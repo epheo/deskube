@@ -75,7 +75,10 @@ The controller owns, per instance:
 - a Service with six ports, the web UI port only with `expose.webUI`,
 - a NetworkPolicy on the pod, ingress only: see Network below,
 - a Role and RoleBinding for the owner: get, update and patch this
-  one, by name, and get the admin Secret while `expose.webUI` is on;
+  one, by name, and get the admin Secret while `expose.webUI` is on.
+  A pass first deletes the bindings that name a former owner: a
+  missing class, or a child that fails, ends it before the rest, and
+  the former owner would read the new one's pending PIN;
 - for a desktop no pool controls, a RoleBinding of the owner to the
   claim user role.
 

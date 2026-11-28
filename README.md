@@ -452,6 +452,8 @@ They read their desktop by name, and find their desktops through
 their claims, which they may list.
 On a desktop no pool controls the operator also binds them to the
 claim verbs, to claim it.
+Given another owner, a desktop's first pass takes both bindings from
+the former one, even a pass a missing class ends.
 
 An owner reads no other desktop, and no pending `spec.pairing.pin`
 but their own.
