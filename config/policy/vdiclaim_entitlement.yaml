@@ -1,0 +1,62 @@
+# A pool's users hold create, update, patch and delete on every claim of
+# the namespace through RBAC, which cannot tell one claim from another,
+# nor one pool. A person claims in their own name, from a pool they may
+# use, starts and stops their own claim, and deletes it. Whoever holds
+# the verb assign on the pool acts for anyone: admins, and the manager,
+# which stops and releases desktops.
+# Whoever may delete the pool may change and delete its claims, not
+# make one: the namespace controller empties a namespace, and the
+# garbage collector takes its own finalizer off a claim.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vdiclaim-entitlement
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["vdi.desku.be"]
+      apiVersions: ["*"]
+      operations: ["CREATE", "UPDATE", "DELETE"]
+      resources: ["vdiclaims"]
+  variables:
+  - name: claim
+    expression: "request.operation == 'DELETE' ? oldObject : object"
+  - name: pool
+    expression: >-
+      authorizer.group('vdi.desku.be').resource('vdipools')
+      .namespace(request.namespace).name(variables.claim.spec.poolName)
+  - name: assigns
+    expression: variables.pool.check('assign').allowed()
+  - name: actsForAnyone
+    expression: >-
+      variables.assigns ||
+      (request.operation != 'CREATE' && variables.pool.check('delete').allowed())
+  - name: own
+    expression: variables.claim.spec.user == request.userInfo.username
+  - name: heldToRunning
+    expression: request.operation == 'UPDATE' && !variables.actsForAnyone
+  validations:
+  - expression: request.operation == 'DELETE' || variables.actsForAnyone || variables.own
+    message: spec.user must be your own username
+    reason: Forbidden
+  - expression: >-
+      request.operation == 'DELETE' || variables.actsForAnyone ||
+      variables.pool.check('use').allowed()
+    messageExpression: "'you may not use VdiPool ' + variables.claim.spec.poolName"
+    reason: Forbidden
+  - expression: request.operation != 'DELETE' || variables.actsForAnyone || variables.own
+    message: only its user may delete a claim
+    reason: Forbidden
+  # One entry per spec field but running.
+  # internal/controller/policy_test.go fails on a field left out.
+  - expression: "!variables.heldToRunning || object.spec.?poolName == oldObject.spec.?poolName"
+    message: only who may assign on the pool may change spec.poolName
+    reason: Forbidden
+  - expression: "!variables.heldToRunning || object.spec.?user == oldObject.spec.?user"
+    message: only who may assign on the pool may change spec.user
+    reason: Forbidden
+  # A finalizer would keep a claim the manager deleted from going.
+  - expression: "!variables.heldToRunning || object.metadata.?finalizers == oldObject.metadata.?finalizers"
+    message: only who may assign on the pool may change metadata.finalizers
+    reason: Forbidden
