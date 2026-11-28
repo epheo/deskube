@@ -51,7 +51,7 @@ const (
 	desktopNameMax = 63
 )
 
-// create, update and patch on claims, and use on pools, the manager never
+// create and update on claims, and use on pools, the manager never
 // uses itself: RBAC lets it hand a pool's users only what it holds.
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools,verbs=get;list;watch;use
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools/status,verbs=patch
@@ -529,6 +529,44 @@ func (r *VdiInstanceReconciler) ensurePoolRBAC(ctx context.Context, pool *vdiv1a
 		return controllerutil.SetControllerReference(pool, binding, r.Scheme)
 	})
 	return err
+}
+
+// poolOf names the pool that made a desktop, empty for one made by hand.
+func poolOf(vdi *vdiv1alpha1.VdiInstance) string {
+	ref := metav1.GetControllerOf(vdi)
+	if ref == nil || ref.Kind != "VdiPool" || ref.APIVersion != vdiv1alpha1.GroupVersion.String() {
+		return ""
+	}
+	return ref.Name
+}
+
+// idleClaim writes an idle stop where the person writes their own start
+// and stop: on the claim. A Shared desktop goes back to the pool instead.
+// The claim's status, which only the manager writes, must name the
+// desktop: a label alone is no proof.
+func (r *VdiInstanceReconciler) idleClaim(ctx context.Context, vdi *vdiv1alpha1.VdiInstance, idle time.Duration) error {
+	log := logf.FromContext(ctx).WithValues("claim", vdi.Labels[labelClaim], "idleTimeout", idle)
+	claim := &vdiv1alpha1.VdiClaim{}
+	err := r.Get(ctx, client.ObjectKey{Name: vdi.Labels[labelClaim], Namespace: vdi.Namespace}, claim)
+	if err != nil || !claim.DeletionTimestamp.IsZero() ||
+		claim.Status.DesktopName != vdi.Name || claim.Spec.PoolName != poolOf(vdi) {
+		return client.IgnoreNotFound(err)
+	}
+	pool := &vdiv1alpha1.VdiPool{}
+	if err := r.Get(ctx, client.ObjectKey{Name: claim.Spec.PoolName, Namespace: vdi.Namespace}, pool); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if pool.Spec.Assignment == vdiv1alpha1.AssignmentShared {
+		log.Info("idle timeout reached, giving the desktop back")
+		return client.IgnoreNotFound(r.Delete(ctx, claim, client.Preconditions{UID: &claim.UID}))
+	}
+	if !ptr.Deref(claim.Spec.Running, true) {
+		return nil
+	}
+	log.Info("idle timeout reached, stopping the claim")
+	stopped := client.MergeFrom(claim.DeepCopy())
+	claim.Spec.Running = ptr.To(false)
+	return r.Patch(ctx, claim, stopped)
 }
 
 // poolOfClaim names the pool a claim event concerns.

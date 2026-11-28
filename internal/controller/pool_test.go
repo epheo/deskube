@@ -199,6 +199,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		probe *sunshine.ServerInfo
 	)
 	free := &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}
+	busy := &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_BUSY"}
 
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Name: name, Namespace: ns} }
 	pass := func(pool string) reconcile.Result {
@@ -320,6 +321,14 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		instance(name)
 		Expect(desktop(name).Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
 	}
+	// What the instance controller would have reported a while ago.
+	reported := func(name string, change func(*vdiv1alpha1.VdiInstanceStatus)) {
+		GinkgoHelper()
+		d := desktop(name)
+		change(&d.Status)
+		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
+	}
+	ago := func(d time.Duration) *metav1.Time { return &metav1.Time{Time: time.Now().Add(-d)} }
 
 	BeforeAll(func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
@@ -584,6 +593,39 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(d.Spec.IdleTimeout.Duration).To(Equal(time.Minute))
 	})
 
+	It("stops an idle Personal desktop on its claim, not on the desktop", func() {
+		ready("desk-alice")
+		// What an admin added by hand stays.
+		pass("desk")
+		Expect(desktop("desk-alice").Spec.Expose.Host).To(Equal("desk.example.org"))
+		Expect(counts("desk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Ready: 1, Free: 1}))
+
+		reported("desk-alice", func(s *vdiv1alpha1.VdiInstanceStatus) { s.LastActive = ago(2 * time.Minute) })
+		probe = busy
+		instance("desk-alice")
+		Expect(*getClaim("alice").Spec.Running).To(BeTrue())
+		pass("desk")
+		Expect(counts("desk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Ready: 1, InSession: 1, Free: 1}))
+
+		reported("desk-alice", func(s *vdiv1alpha1.VdiInstanceStatus) { s.LastActive = ago(2 * time.Minute) })
+		probe = free
+		instance("desk-alice")
+		Expect(*getClaim("alice").Spec.Running).To(BeFalse())
+		d := desktop("desk-alice")
+		Expect(*d.Spec.Running).To(BeTrue())
+		Expect(d.Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
+
+		pass("desk")
+		Expect(*desktop("desk-alice").Spec.Running).To(BeFalse())
+		instance("desk-alice")
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key("desk-alice"), dep)).To(Succeed())
+		Expect(*dep.Spec.Replicas).To(BeZero())
+		// The person starts it again where it was stopped.
+		setRunning("alice", "desk", true)
+		Expect(*desktop("desk-alice").Spec.Running).To(BeTrue())
+	})
+
 	It("deletes the desktop and its home when its claim is deleted", func() {
 		old := desktop("desk-alice")
 		// Whatever a desktop is made of goes with it: garbage collection
@@ -612,6 +654,27 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		leave("alice", "desk")
 	})
 
+	It("gives an idle Shared desktop back, home and all", func() {
+		makePool("kiosk", vdiv1alpha1.VdiPoolSpec{
+			Seats: 1, Assignment: vdiv1alpha1.AssignmentShared, IdleTimeout: &metav1.Duration{Duration: time.Minute},
+		})
+		claim("erin", "kiosk", "erin")
+		name := status("erin").DesktopName
+		Expect(name).To(HavePrefix("kiosk-"))
+		Expect(name).NotTo(Equal("kiosk-erin"))
+		Expect(desktop(name).Spec.Owner).To(Equal("erin"))
+
+		ready(name)
+		reported(name, func(s *vdiv1alpha1.VdiInstanceStatus) { s.LastActive = ago(2 * time.Minute) })
+		instance(name)
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "erin")).To(BeTrue())
+		Expect(*desktop(name).Spec.Running).To(BeTrue())
+
+		pass("kiosk")
+		Expect(gone(&vdiv1alpha1.VdiInstance{}, name)).To(BeTrue())
+		Expect(counts("kiosk")).To(Equal(vdiv1alpha1.VdiPoolStatus{Free: 1}))
+	})
+
 	It("keeps warm desktops ahead of claims, within its seats", func() {
 		makePool("lab", vdiv1alpha1.VdiPoolSpec{Seats: 2, Warm: 1, IdleTimeout: &metav1.Duration{Duration: time.Minute}})
 		Expect(counts("lab")).To(Equal(vdiv1alpha1.VdiPoolStatus{Warm: 1, Free: 1}))
@@ -625,7 +688,13 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		pass("lab")
 		Expect(desktops("lab")).To(HaveLen(1))
 
+		// Nobody sits idle at a warm desktop: it stays up.
 		ready(warm.Name)
+		reported(warm.Name, func(s *vdiv1alpha1.VdiInstanceStatus) { s.LastActive = ago(2 * time.Minute) })
+		instance(warm.Name)
+		warm = desktop(warm.Name)
+		Expect(*warm.Spec.Running).To(BeTrue())
+		Expect(warm.Status.LastActive).To(BeNil())
 		pass("lab")
 		Expect(counts("lab")).To(Equal(vdiv1alpha1.VdiPoolStatus{Warm: 1, Ready: 1, Free: 1}))
 
@@ -641,6 +710,11 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		second := warmOnes("lab")
 		Expect(second).To(HaveLen(1))
 		Expect(second).NotTo(Equal(first))
+
+		// The idle clock starts when the person gets the desktop.
+		instance(warm.Name)
+		Expect(desktop(warm.Name).Status.LastActive.Time).To(BeTemporally("~", time.Now(), 10*time.Second))
+		Expect(*getClaim("frank").Spec.Running).To(BeTrue())
 
 		// Warm desktops never take the pool above its seats.
 		claim("gina", "lab", "gina")
