@@ -627,9 +627,6 @@ Not done:
   SubjectAccessReview for `use`, per claim, would catch a removed
   User. Not a Group: the review needs the user's groups, which only
   their requests carry.
-- `spec.owner` of a VdiInstance has the deputy the subjects policy
-  closes for pools: whoever may write a desktop has the manager bind
-  any user to its owner Role.
 - A Shared claim stopped by its user holds its seat until deleted.
 - Nothing ran on a cluster. envtest runs no garbage collector: that a
   deleted desktop's home goes, and a deleted pool's desktops, rests on
@@ -705,6 +702,49 @@ through its cache only, so it needs no such version.
 The claim watch maps a claim to the desktop it names; a claim on a
 desktop wakes no pool. As the claims of a pool named "" they would
 pass for the claims of a pool that is gone, and be deleted.
+
+### Who may name an owner
+
+The manager binds spec.owner to the owner Role and, on a desktop no
+pool controls, to the claim user role, with its own rights.
+Unchecked, the right to write a desktop was the right to grant anyone
+update on it, its admin Secret, and the claim verbs of the namespace:
+the confused deputy the subjects policy closes for pools.
+
+The owner grants policy, `config/policy/vdiinstance_owner_grants.yaml`,
+applies to create and update of desktops. Setting or changing the
+owner takes what RBAC asks of whoever makes a RoleBinding, asked of
+the authorizer:
+
+- `create` on rolebindings in the namespace;
+- what the owner Role grants: get, update and patch on this desktop,
+  by name;
+- get on its admin Secret, by name, whether the web UI is on or not:
+  a class can turn it on later, and the Role follows at once;
+- on a desktop no pool controls, each verb of the claim user role on
+  the namespace's claims. The verbs, as for pools: the role's name
+  carries a prefix the policy cannot know.
+
+An emptied owner grants nothing, and is not asked.
+A unit test fails when the verbs asked and those ownerRules and the
+claim user role grant differ.
+
+The manager names the owner of every pool's desktop, and holds bind
+on the claim user role, not its verbs.
+On a pool's desktop the policy asks no claim verb because the manager
+binds none there: no exemption, the policy asks what is granted.
+A desktop with a forged pool owner reference gets no claim verbs
+either. Losing the reference later grants them, so the policy asks
+for them then too, with the owner unchanged.
+The two must read the same desktops as a pool's: any version of the
+group, a VdiPool, the controller reference. poolOf in the controller
+reads it so, and a unit test holds it.
+What else the manager holds that the policy asks, it holds anyway:
+create on rolebindings, get on Secrets, update and patch on desktops.
+
+`assign` on pools was the other way out, and is not taken: the claim
+editor role holds it too, and it would let its holders skip every
+check on any desktop that names a pool.
 
 ## Port allocation
 

@@ -158,6 +158,7 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		installClaimPolicy()
 		installClaimUserRole()
+		installOwnerGrantsPolicy()
 		// An admin of claims, as config/rbac ships one.
 		editor := &rbacv1.ClusterRole{}
 		Expect(readManifest(claimEditorRoleFile, editor)).To(Succeed())
