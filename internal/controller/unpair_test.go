@@ -1,0 +1,308 @@
+/*
+Copyright 2025 Thibaut Lapierre.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
+	"github.com/epheo/deskube/internal/sunshine"
+)
+
+var _ = Describe("Unpairing on an owner change", Ordered, func() {
+	const (
+		ns        = "vdi-unpair"
+		managerNS = "deskube-system"
+	)
+	var (
+		r    *VdiInstanceReconciler
+		fake *fakeSunshine
+		// The desktop each unpair step reads the NetworkPolicy of.
+		watched string
+	)
+
+	key := func(name string) types.NamespacedName { return types.NamespacedName{Name: name, Namespace: ns} }
+	pass := func(name string) ctrl.Result {
+		GinkgoHelper()
+		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key(name)})
+		Expect(err).NotTo(HaveOccurred())
+		return result
+	}
+	desktop := func(name string) *vdiv1alpha1.VdiInstance {
+		GinkgoHelper()
+		d := &vdiv1alpha1.VdiInstance{}
+		Expect(k8sClient.Get(ctx, key(name), d)).To(Succeed())
+		return d
+	}
+	set := func(name string, change func(*vdiv1alpha1.VdiInstance)) {
+		GinkgoHelper()
+		d := desktop(name)
+		change(d)
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+	}
+	policy := func(name string) networkingv1.NetworkPolicySpec {
+		GinkgoHelper()
+		p := &networkingv1.NetworkPolicy{}
+		Expect(k8sClient.Get(ctx, key(name), p)).To(Succeed())
+		return p.Spec
+	}
+	closed := func(name string) bool {
+		GinkgoHelper()
+		return equality.Semantic.DeepEqual(policy(name), closedPolicy(name, loadBalancerBasePort, false, managerNS))
+	}
+	opened := func(name string) bool {
+		GinkgoHelper()
+		return equality.Semantic.DeepEqual(policy(name), desktopPolicy(name, loadBalancerBasePort, false, managerNS))
+	}
+	unpairCondition := func(name string) *metav1.Condition {
+		GinkgoHelper()
+		return meta.FindStatusCondition(desktop(name).Status.Conditions, ConditionUnpairPending)
+	}
+	// envtest runs no kubelet and no deployment controller: the test plays both.
+	scale := func(name string, ready int32) {
+		GinkgoHelper()
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key(name), dep)).To(Succeed())
+		dep.Status.Replicas, dep.Status.ReadyReplicas = ready, ready
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+	}
+	startPod := func(name string) {
+		GinkgoHelper()
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: ns, Labels: map[string]string{labelInstance: name}},
+			Spec:       corev1.PodSpec{NodeName: "node-u", Containers: []corev1.Container{{Name: containerName, Image: testImage}}},
+		}
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod.Status.PodIP = "10.128.6.9"
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		scale(name, 1)
+	}
+	stopPod := func(name string) {
+		GinkgoHelper()
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: ns}}
+		Expect(k8sClient.Delete(ctx, pod, client.GracePeriodSeconds(0))).To(Succeed())
+		scale(name, 0)
+	}
+	ready := func(name, owner string) {
+		GinkgoHelper()
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Spec: vdiv1alpha1.VdiInstanceSpec{
+				Image: testImage, Owner: owner,
+				// No node port window: other specs count on the first ones.
+				Expose: vdiv1alpha1.ExposeSpec{
+					ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer},
+					Host:            "desk.example.org",
+				},
+			},
+		})).To(Succeed())
+		pass(name)
+		startPod(name)
+		pass(name)
+		Expect(desktop(name).Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
+	}
+	pair := func(name, owner string) {
+		GinkgoHelper()
+		Expect(k8sClient.Create(ctx, pairingRequest(owner+"-laptop", ns, name, owner, "4693"))).To(Succeed())
+		pass(name)
+		Expect(desktop(name).Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPaired))
+		Expect(fake.paired).NotTo(BeEmpty())
+	}
+
+	BeforeAll(func() {
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		r = &VdiInstanceReconciler{
+			Client: k8sClient, Scheme: scheme.Scheme, ManagerNamespace: managerNS,
+			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+				return &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}, nil
+			},
+			AdminClient: func(string, int32, string, string) PairingClient { return fake },
+		}
+	})
+	BeforeEach(func() {
+		fake = &fakeSunshine{goodPIN: "4693", pending: []sunshine.PendingPairing{{ID: "abc", Name: "laptop", Address: "100.64.0.9"}}}
+		// Each step sees whether the desktop is closed to clients then.
+		fake.onCall = func(step string) string {
+			if p := (&networkingv1.NetworkPolicy{}); k8sClient.Get(ctx, key(watched), p) == nil &&
+				equality.Semantic.DeepEqual(p.Spec, closedPolicy(watched, loadBalancerBasePort, false, managerNS)) {
+				return step + ":closed"
+			}
+			return step + ":open"
+		}
+	})
+
+	It("closes to clients, closes the app, unpairs, checks, and only then reopens", func() {
+		watched = "handover"
+		ready("handover", "ua-alice")
+		pair("handover", "ua-alice")
+		Expect(desktop("handover").Status.ClientsOf).To(Equal("ua-alice"))
+		Expect(opened("handover")).To(BeTrue())
+
+		set("handover", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-bob" })
+		fake.calls = nil
+		result := pass("handover")
+		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed"}))
+		Expect(fake.paired).To(BeEmpty())
+		d := desktop("handover")
+		Expect(d.Status.ClientsOf).To(Equal("ua-bob"))
+		Expect(unpairCondition("handover").Status).To(Equal(metav1.ConditionFalse))
+		Expect(opened("handover")).To(BeTrue())
+		Expect(result.RequeueAfter).To(BeNumerically("<=", time.Second))
+
+		fake.calls = nil
+		pass("handover")
+		Expect(fake.calls).To(BeEmpty())
+		Expect(desktop("handover").Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
+	})
+
+	It("keeps the new owner's request waiting, and the desktop closed, while the unpair fails", func() {
+		watched = "retry"
+		ready("retry", "ua-carl")
+		pair("retry", "ua-carl")
+		set("retry", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-dee" })
+		fake.unpairErr = errors.New(`POST https://10.128.6.9:47990/api/clients/unpair-all: connection reset`)
+		fake.approved = nil
+		Expect(k8sClient.Create(ctx, pairingRequest("dee-laptop", ns, "retry", "ua-dee", "4693"))).To(Succeed())
+
+		for range 2 {
+			result := pass("retry")
+			Expect(result.RequeueAfter).To(BeNumerically(">", 0))
+			Expect(closed("retry")).To(BeTrue())
+			d := desktop("retry")
+			Expect(d.Status.ClientsOf).To(Equal("ua-carl"))
+			Expect(d.Status.Phase).NotTo(Equal(vdiv1alpha1.PhaseReady))
+			c := unpairCondition("retry")
+			Expect(c.Status).To(Equal(metav1.ConditionTrue))
+			Expect(c.Reason).To(Equal("AdminAPIFailed"))
+			Expect(c.Message).NotTo(ContainSubstring("10.128.6.9"))
+			Expect(d.Status.Pairing.Request).To(Equal("dee-laptop"))
+			Expect(d.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPending))
+			Expect(d.Status.Pairing.Message).To(Equal("waiting for the former owner's clients to be removed"))
+			Expect(fake.approved).To(BeEmpty())
+		}
+
+		// Unpaired, but Sunshine still lists a client: closed still.
+		fake.unpairErr, fake.keep = nil, true
+		pass("retry")
+		Expect(closed("retry")).To(BeTrue())
+		Expect(unpairCondition("retry").Reason).To(Equal("ClientsRemain"))
+		Expect(desktop("retry").Status.ClientsOf).To(Equal("ua-carl"))
+
+		fake.keep = false
+		pass("retry")
+		Expect(opened("retry")).To(BeTrue())
+		Expect(desktop("retry").Status.ClientsOf).To(Equal("ua-dee"))
+		pass("retry")
+		Expect(fake.approved).To(ConsistOf("abc:moonlight"))
+		Expect(desktop("retry").Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPaired))
+	})
+
+	It("binds a warm desktop to its first holder with no unpair and no restart", func() {
+		watched = "warm"
+		ready("warm", "")
+		Expect(desktop("warm").Status.ClientsOf).To(BeEmpty())
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key("warm"), dep)).To(Succeed())
+		template := dep.Spec.Template.DeepCopy()
+
+		set("warm", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-erin" })
+		fake.calls = nil
+		pass("warm")
+		Expect(fake.calls).To(BeEmpty())
+		d := desktop("warm")
+		Expect(d.Status.ClientsOf).To(Equal("ua-erin"))
+		Expect(d.Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
+		Expect(opened("warm")).To(BeTrue())
+		Expect(k8sClient.Get(ctx, key("warm"), dep)).To(Succeed())
+		Expect(equality.Semantic.DeepEqual(&dep.Spec.Template, template)).To(BeTrue())
+	})
+
+	It("keeps a stopped desktop closed until it runs and the unpair is done", func() {
+		watched = "parked"
+		ready("parked", "ua-fay")
+		pair("parked", "ua-fay")
+		set("parked", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Running = ptr.To(false) })
+		pass("parked")
+		stopPod("parked")
+		pass("parked")
+		Expect(desktop("parked").Status.Phase).To(Equal(vdiv1alpha1.PhaseStopped))
+
+		set("parked", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-gus" })
+		fake.calls = nil
+		for range 2 {
+			Expect(pass("parked").RequeueAfter).To(BeZero())
+			Expect(closed("parked")).To(BeTrue())
+			Expect(unpairCondition("parked").Reason).To(Equal("SunshineNotRunning"))
+		}
+		Expect(fake.calls).To(BeEmpty())
+
+		set("parked", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Running = ptr.To(true) })
+		pass("parked")
+		// Its new pod starts closed.
+		Expect(closed("parked")).To(BeTrue())
+		startPod("parked")
+		pass("parked")
+		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed"}))
+		Expect(opened("parked")).To(BeTrue())
+		Expect(desktop("parked").Status.ClientsOf).To(Equal("ua-gus"))
+	})
+
+	It("closes at once on a pass that ends early", func() {
+		watched = "classless"
+		ready("classless", "ua-jo")
+		pair("classless", "ua-jo")
+		set("classless", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner, d.Spec.ClassName = "ua-kim", "unpair-missing" })
+		pass("classless")
+		Expect(unpairCondition("classless").Status).To(Equal(metav1.ConditionTrue))
+		Expect(meta.FindStatusCondition(desktop("classless").Status.Conditions, ConditionReady).Reason).To(Equal("ClassNotFound"))
+		Expect(closed("classless")).To(BeTrue())
+	})
+
+	It("unpairs a client a PIN paired while the owner changed", func() {
+		watched = "race"
+		ready("race", "ua-hal")
+		Expect(k8sClient.Create(ctx, pairingRequest("hal-laptop", ns, "race", "ua-hal", "4693"))).To(Succeed())
+		// The owner changes between the pass's last read and the PIN's POST.
+		fake.onPending = func() { set("race", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-ivy" }) }
+		pass("race")
+		fake.onPending = nil
+		Expect(fake.paired).To(HaveLen(1))
+		Expect(desktop("race").Status.ClientsOf).To(Equal("ua-hal"))
+
+		fake.calls = nil
+		pass("race")
+		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed"}))
+		Expect(fake.paired).To(BeEmpty())
+		Expect(desktop("race").Status.ClientsOf).To(Equal("ua-ivy"))
+	})
+})

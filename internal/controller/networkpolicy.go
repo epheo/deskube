@@ -38,18 +38,60 @@ const (
 	managerPodValue = "controller-manager"
 )
 
-// ensureNetworkPolicy closes the desktop pod to the rest of the cluster.
+// ensureNetworkPolicy closes the desktop pod to the rest of the cluster,
+// and to every client while a former owner's are unpaired.
 // Egress stays open: a desktop browses the internet.
 func (r *VdiInstanceReconciler) ensureNetworkPolicy(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
 ) error {
+	base := vdi.Status.BasePort
+	if unpairing(vdi) {
+		return r.writeNetworkPolicy(ctx, vdi, closedPolicy(vdi.Name, base, r.ProbeExternal, r.ManagerNamespace))
+	}
+	return r.writeNetworkPolicy(ctx, vdi, desktopPolicy(vdi.Name, base, r.webOpen(settings), r.ManagerNamespace))
+}
+
+func (r *VdiInstanceReconciler) writeNetworkPolicy(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, spec networkingv1.NetworkPolicySpec,
+) error {
 	policy := &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{Name: vdi.Name, Namespace: vdi.Namespace}}
 	_, err := r.createOrUpdate(ctx, policy, func() error {
 		labelManaged(policy, vdi.Name)
-		policy.Spec = desktopPolicy(vdi.Name, vdi.Status.BasePort, r.webOpen(settings), r.ManagerNamespace)
+		policy.Spec = spec
 		return controllerutil.SetControllerReference(vdi, policy, r.Scheme)
 	})
 	return err
+}
+
+// closedPolicy admits no client: the manager alone, on the two ports it
+// reads serverinfo and the admin API on. A manager outside the cluster,
+// --probe-external, arrives through the client address from node
+// addresses: for it the two stay open to any source, in development
+// only.
+func closedPolicy(
+	instance string, base int32, probeExternal bool, managerNamespace string,
+) networkingv1.NetworkPolicySpec {
+	rule := networkingv1.NetworkPolicyIngressRule{Ports: []networkingv1.NetworkPolicyPort{
+		{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(base + sunshine.OffsetHTTP))},
+		{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(base + sunshine.OffsetWeb))},
+	}}
+	if !probeExternal {
+		rule.From = managerPeers(managerNamespace)
+	}
+	return networkingv1.NetworkPolicySpec{
+		PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{labelInstance: instance}},
+		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
+		Ingress:     []networkingv1.NetworkPolicyIngressRule{rule},
+	}
+}
+
+func managerPeers(managerNamespace string) []networkingv1.NetworkPolicyPeer {
+	return []networkingv1.NetworkPolicyPeer{{
+		NamespaceSelector: &metav1.LabelSelector{
+			MatchLabels: map[string]string{corev1.LabelMetadataName: managerNamespace},
+		},
+		PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{managerPodLabel: managerPodValue}},
+	}}
 }
 
 // desktopPolicy admits Moonlight's ports from any source: NodePort and
@@ -75,15 +117,8 @@ func desktopPolicy(instance string, base int32, webOpen bool, managerNamespace s
 		Ingress:     []networkingv1.NetworkPolicyIngressRule{{Ports: open}},
 	}
 	if web != nil {
-		spec.Ingress = append(spec.Ingress, networkingv1.NetworkPolicyIngressRule{
-			Ports: web,
-			From: []networkingv1.NetworkPolicyPeer{{
-				NamespaceSelector: &metav1.LabelSelector{
-					MatchLabels: map[string]string{corev1.LabelMetadataName: managerNamespace},
-				},
-				PodSelector: &metav1.LabelSelector{MatchLabels: map[string]string{managerPodLabel: managerPodValue}},
-			}},
-		})
+		spec.Ingress = append(spec.Ingress,
+			networkingv1.NetworkPolicyIngressRule{Ports: web, From: managerPeers(managerNamespace)})
 	}
 	return spec
 }

@@ -51,16 +51,61 @@ type fakeSunshine struct {
 	approved []string
 	pins     []string
 	err      error
+	// What Sunshine holds paired: an approval adds the client, unpair-all
+	// empties it unless keep says it stays.
+	paired    []sunshine.PairedClient
+	keep      bool
+	unpairErr error
+	// calls is every unpair step, in order, as onCall saw it.
+	calls  []string
+	onCall func(step string) string
+	// onPending runs while the pass waits on Sunshine's answer.
+	onPending func()
+}
+
+func (f *fakeSunshine) record(step string) {
+	if f.onCall != nil {
+		step = f.onCall(step)
+	}
+	f.calls = append(f.calls, step)
+}
+
+func (f *fakeSunshine) CloseApp(context.Context) error {
+	f.record("close")
+	return nil
+}
+
+func (f *fakeSunshine) UnpairAll(context.Context) error {
+	f.record("unpair")
+	if f.unpairErr != nil {
+		return f.unpairErr
+	}
+	if !f.keep {
+		f.paired = nil
+	}
+	return nil
+}
+
+func (f *fakeSunshine) PairedClients(context.Context) ([]sunshine.PairedClient, error) {
+	f.record("list")
+	return f.paired, nil
 }
 
 func (f *fakeSunshine) PendingPairings(context.Context) ([]sunshine.PendingPairing, error) {
+	if f.onPending != nil {
+		f.onPending()
+	}
 	return f.pending, f.err
 }
 
 func (f *fakeSunshine) ApprovePairing(_ context.Context, id, pin, name string) (bool, error) {
 	f.approved = append(f.approved, id+":"+name)
 	f.pins = append(f.pins, pin)
-	return pin == f.goodPIN, nil
+	if pin != f.goodPIN {
+		return false, nil
+	}
+	f.paired = append(f.paired, sunshine.PairedClient{Name: name, UUID: id})
+	return true, nil
 }
 
 // Argo CD shows a desktop's live spec and status to whoever may view

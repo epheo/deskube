@@ -1243,6 +1243,14 @@ spec:
               basePort:
                 format: int32
                 type: integer
+              clientsOf:
+                description: |-
+                  ClientsOf is the owner whose Moonlight clients Sunshine holds
+                  paired, in the home. While it names another than spec.owner, or
+                  spec.owner is gone, the desktop takes no client: the operator
+                  closes the app, unpairs every client, and only then sets it to
+                  spec.owner. Empty, it takes spec.owner as is.
+                type: string
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
