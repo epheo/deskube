@@ -675,6 +675,11 @@ cluster: the deskube-images README.
 
 ## Known gaps
 
+- The garbage collector is known by its name,
+  `system:serviceaccount:kube-system:generic-garbage-collector`: the
+  controller manager must run with `--use-service-account-credentials`.
+  OpenShift, MicroShift and kubeadm do. Without it, giving back a pool's
+  desktop hangs on its finalizer.
 - Whoever may create a pool may name any class, sandboxed and GPU
   ones included: no class is limited to some namespaces yet.
 - A pending `spec.pairing.pin` is read by whoever may read the
