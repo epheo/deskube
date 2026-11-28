@@ -18,6 +18,13 @@ spec:
     expression: >-
       !authorizer.group('vdi.desku.be').resource('vdiinstances')
       .namespace(request.namespace).check('create').allowed()
+  variables:
+  # The garbage collector may delete any desktop and create none. It
+  # takes its own finalizer off a desktop deleted in the foreground.
+  - name: mayDelete
+    expression: >-
+      authorizer.group('vdi.desku.be').resource('vdiinstances')
+      .namespace(request.namespace).name(request.name).check('delete').allowed()
   # One entry per spec field but running and pairing.
   # internal/controller/policy_test.go fails on a field left out.
   validations:
@@ -58,6 +65,6 @@ spec:
     message: only an admin may change spec.placement
     reason: Forbidden
   # A finalizer would let an owner hold their desktop against deletion.
-  - expression: object.metadata.?finalizers == oldObject.metadata.?finalizers
+  - expression: variables.mayDelete || object.metadata.?finalizers == oldObject.metadata.?finalizers
     message: only an admin may change metadata.finalizers
     reason: Forbidden
