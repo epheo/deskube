@@ -195,8 +195,9 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		class = "pool-desktop"
 	)
 	var (
-		r     *VdiInstanceReconciler
-		probe *sunshine.ServerInfo
+		r      *VdiInstanceReconciler
+		probe  *sunshine.ServerInfo
+		probes int
 	)
 	free := &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}
 	busy := &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_BUSY"}
@@ -348,6 +349,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		r = &VdiInstanceReconciler{
 			Client: manager, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
 			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+				probes++
 				if probe == nil {
 					return nil, errors.New("connection refused")
 				}
@@ -730,6 +732,67 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		changePool("lab", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Warm = 0 })
 		Expect(warmOnes("lab")).To(BeEmpty())
 		Expect(counts("lab")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Ready: 1, Free: 1}))
+	})
+
+	It("deletes a Personal claim whose desktop saw no session for releaseAfter", func() {
+		makePool("lease", vdiv1alpha1.VdiPoolSpec{Seats: 1, ReleaseAfter: &metav1.Duration{Duration: time.Hour}})
+		claim("hana", "lease", "hana")
+		// Nothing dates a desktop that never ran: no clock yet.
+		Expect(pass("lease").RequeueAfter).To(BeZero())
+		ready("lease-hana")
+		Expect(pass("lease").RequeueAfter).To(BeNumerically("~", time.Hour, time.Minute))
+
+		// In a session, however long ago the status was written.
+		reported("lease-hana", func(s *vdiv1alpha1.VdiInstanceStatus) {
+			s.LastActive, s.SessionState = ago(2*time.Hour), sessionBusy
+		})
+		pass("lease")
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "hana")).To(BeFalse())
+
+		// Free as of the last probe, a session since: Sunshine is asked again.
+		reported("lease-hana", func(s *vdiv1alpha1.VdiInstanceStatus) { s.SessionState = sessionFree })
+		probe = busy
+		before := probes
+		Expect(pass("lease").RequeueAfter).To(Equal(requeueReady))
+		Expect(probes - before).To(Equal(1))
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "hana")).To(BeFalse())
+		// No answer is no proof nobody watches.
+		probe = nil
+		pass("lease")
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "hana")).To(BeFalse())
+
+		probe = free
+		pass("lease")
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "hana")).To(BeTrue())
+		pass("lease")
+		Expect(gone(&vdiv1alpha1.VdiInstance{}, "lease-hana")).To(BeTrue())
+		Expect(counts("lease")).To(Equal(vdiv1alpha1.VdiPoolStatus{Free: 1}))
+	})
+
+	It("counts releaseAfter from the stop on a stopped desktop", func() {
+		claim("hana", "lease", "hana")
+		setRunning("hana", "lease", false)
+		// A stopped desktop reports no lastActive, and Ready False since it stopped.
+		stoppedFor := func(d time.Duration) {
+			reported("lease-hana", func(s *vdiv1alpha1.VdiInstanceStatus) {
+				s.LastActive = nil
+				s.Conditions = []metav1.Condition{{
+					Type: ConditionReady, Status: metav1.ConditionFalse, Reason: "Aggregate", LastTransitionTime: *ago(d),
+				}}
+			})
+		}
+		stoppedFor(50 * time.Minute)
+		Expect(pass("lease").RequeueAfter).To(BeNumerically("~", 10*time.Minute, time.Minute))
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "hana")).To(BeFalse())
+
+		stoppedFor(2 * time.Hour)
+		before := probes
+		pass("lease")
+		// No pod, no Sunshine to ask.
+		Expect(probes).To(Equal(before))
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "hana")).To(BeTrue())
+		pass("lease")
+		Expect(gone(&vdiv1alpha1.VdiInstance{}, "lease-hana")).To(BeTrue())
 	})
 
 	It("takes nobody's desktop when seats are lowered, and binds nothing until under them", func() {
