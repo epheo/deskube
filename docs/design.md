@@ -768,12 +768,18 @@ The manager names the owner of every pool's desktop, and holds bind
 on the claim user role, not its verbs.
 On a pool's desktop the policy asks no claim verb because the manager
 binds none there: no exemption, the policy asks what is granted.
-A desktop with a forged pool owner reference gets no claim verbs
-either. Losing the reference later grants them, so the policy asks
-for them then too, with the owner unchanged.
-The two must read the same desktops as a pool's: any version of the
-group, a VdiPool, the controller reference. poolOf in the controller
-reads it so, and a unit test holds it.
+A pool's desktop is one with the pool label, or a VdiPool controller
+reference of any version of the group. Only whoever may assign on the
+pool writes either, see the pool fields policy above, so neither is
+forged.
+Losing both grants the claim verbs, so the policy asks for them then
+too, with the owner unchanged.
+The label alone counts: a desktop orphaned with its pool keeps it.
+Its owner gets no claim verb from it, and the garbage collector that
+orphans it is asked none. Read by the reference alone, its orphaning
+was refused, and the pool stayed deleting until that desktop went.
+The two must read the same desktops as a pool's: pooledBy in the
+controller reads them so, and a unit test holds it.
 What else the manager holds that the policy asks, it holds anyway:
 create on rolebindings, get on Secrets, update and patch on desktops.
 

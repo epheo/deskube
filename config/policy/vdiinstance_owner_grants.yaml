@@ -27,16 +27,20 @@ spec:
   - name: kept
     expression: >-
       request.operation == 'UPDATE' && variables.owner == oldObject.spec.?owner.orValue('')
-  # Read as internal/controller poolOf reads it, any version of the group.
+  # Read as internal/controller pooledBy reads it: the pool label, or a
+  # controller reference of any version of the group. Only who may
+  # assign on the pool writes either, see vdiinstance_pool_fields.yaml.
   - name: pooled
     expression: >-
+      'vdi.desku.be/pool' in object.metadata.?labels.orValue({}) ||
       object.metadata.?ownerReferences.orValue([]).exists(o, o.kind == 'VdiPool' &&
       o.apiVersion.startsWith('vdi.desku.be/') && o.?controller.orValue(false))
   - name: wasPooled
     expression: >-
       request.operation == 'UPDATE' &&
+      ('vdi.desku.be/pool' in oldObject.metadata.?labels.orValue({}) ||
       oldObject.metadata.?ownerReferences.orValue([]).exists(o, o.kind == 'VdiPool' &&
-      o.apiVersion.startsWith('vdi.desku.be/') && o.?controller.orValue(false))
+      o.apiVersion.startsWith('vdi.desku.be/') && o.?controller.orValue(false)))
   - name: grants
     expression: variables.owner != '' && !variables.kept
   # A desktop that leaves its pool gets the claim verbs for its owner.

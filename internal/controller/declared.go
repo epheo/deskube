@@ -81,7 +81,7 @@ func (r *VdiInstanceReconciler) desktopClaim(
 	if err != nil || len(claims) == 0 {
 		return nil, err
 	}
-	pool, owner := poolOf(vdi), vdi.Spec.Owner
+	pool, owner := pooledBy(vdi), vdi.Spec.Owner
 	var held *vdiv1alpha1.VdiClaim
 	for _, c := range claims {
 		// creationTimestamp counts in seconds: a claim made in the second
