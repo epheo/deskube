@@ -632,6 +632,15 @@ cluster: the deskube-images README.
   an admin deletes the claim.
   Asking the API server whether each claim's user still holds `use`
   would catch a removed User, not a Group: its members are not known.
+- A declared desktop given another owner leaves the former one's claim
+  `Refused`. With the desktop they lose the claim verbs, unless
+  another desktop of theirs grants them, and an admin deletes the
+  claim. Made their own again, the desktop takes that claim again,
+  `running: false` included.
+- `oc get vdiclaims --field-selector spec.desktopName=<name>` needs
+  Kubernetes 1.31; the operator does not.
+- `hack/e2e-operator.sh` stops and starts its desktop through a claim,
+  not run on a cluster yet.
 - A desktop deleted and made again under its name reports `HomeApply`
   until garbage collection has removed the old home.
 
