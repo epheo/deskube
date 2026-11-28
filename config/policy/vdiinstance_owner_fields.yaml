@@ -1,6 +1,7 @@
 # Owners hold update and patch on their own desktop through RBAC, which
 # cannot tell one field from another. Whoever may not create desktops in
 # the namespace may only start, stop and pair the ones they can write.
+# A pool's desktop they may only pair: its claim starts and stops it.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -26,6 +27,10 @@ spec:
     expression: >-
       authorizer.group('vdi.desku.be').resource('vdiinstances')
       .namespace(request.namespace).name(request.name).check('delete').allowed()
+  - name: pooled
+    expression: >-
+      oldObject.metadata.?ownerReferences.orValue([]).exists(o, o.kind == 'VdiPool' &&
+      o.apiVersion.startsWith('vdi.desku.be/') && o.?controller.orValue(false))
   # One entry per spec field but running and pairing.
   # internal/controller/policy_test.go fails on a field left out.
   validations:
@@ -64,6 +69,12 @@ spec:
     reason: Forbidden
   - expression: object.spec.?placement == oldObject.spec.?placement
     message: only an admin may change spec.placement
+    reason: Forbidden
+  # A pool carries its claim's running to the desktop. Written here, a
+  # stop is put back on the pool's next pass: the pod is gone by then,
+  # and the session with it.
+  - expression: "!variables.pooled || object.spec.?running == oldObject.spec.?running"
+    message: a pool's desktop is started and stopped on its claim, not here
     reason: Forbidden
   # A finalizer would let an owner hold their desktop against deletion.
   - expression: variables.mayDelete || object.metadata.?finalizers == oldObject.metadata.?finalizers

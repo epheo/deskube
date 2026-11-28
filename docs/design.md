@@ -129,6 +129,9 @@ VdiInstances by whoever may not create one in the namespace, asked of
 CEL's `authorizer`.
 They may change `spec.running` and `spec.pairing`; every other spec
 field and `metadata.finalizers` must stay as they were.
+On a desktop a pool controls, `spec.running` must stay too. The pool
+writes it from the claim: a stop written on the desktop was put back
+a pass later, after the pod and its session were gone.
 So must `metadata.labels` and `metadata.ownerReferences`: a pool reads
 from them which desktops are its own and who holds each.
 Whoever may delete the desktop may change its finalizers and owner

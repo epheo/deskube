@@ -237,8 +237,9 @@ Moonlight on it, see Owners.
 - `Shared`: any free desktop. An idle one is given back: the claim,
   the desktop and its home are deleted.
 - `spec.running` on the claim is the person's start and stop. A
-  stopped desktop keeps its seat and its home. Written on the desktop,
-  `running` does not hold: the claim says.
+  stopped desktop keeps its seat and its home. On the desktop the
+  policy refuses it to its owner, and written there by an admin it
+  does not hold: the claim says.
 - `idleTimeout` goes to the desktops, over the class's. On a Personal
   pool the idle stop writes `running: false` on the claim: no field
   git declares is written.
@@ -324,6 +325,8 @@ A ValidatingAdmissionPolicy from `config/policy`, installed by
 `make deploy`, narrows the writes.
 Whoever may not create desktops in the namespace may change only
 `spec.running` and `spec.pairing`.
+On a pool's desktop only `spec.pairing`: its claim starts and stops
+it.
 Every other field, the labels, the owner references and the
 finalizers stay with admins: whoever may create desktops there, the
 manager included.

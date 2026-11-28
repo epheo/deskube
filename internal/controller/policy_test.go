@@ -36,6 +36,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
@@ -53,9 +54,10 @@ var (
 	claimMutable = map[string]bool{"running": true}
 
 	specCompare = regexp.MustCompile(`^object\.spec\.\?(\w+) == oldObject\.spec\.\?(\w+)$`)
-	// The metadata a pool trusts on a desktop, and what would hold one
-	// against deletion.
-	ownerMetadataCompares = []string{
+	// The metadata a pool trusts on a desktop, what would hold one
+	// against deletion, and running where a claim decides it.
+	ownerOtherValidations = []string{
+		"!variables.pooled || object.spec.?running == oldObject.spec.?running",
 		"variables.mayDelete || object.metadata.?finalizers == oldObject.metadata.?finalizers",
 		"object.metadata.?labels == oldObject.metadata.?labels",
 		"variables.mayDelete || object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences",
@@ -157,11 +159,11 @@ func expectSpecHeld(t *testing.T, spec reflect.Type, held, mutable map[string]bo
 func TestOwnerPolicyCoversEverySpecField(t *testing.T) {
 	_, compared, rest := heldSpecFields(t, policyFile, specCompare)
 	for _, expression := range rest {
-		if !slices.Contains(ownerMetadataCompares, expression) {
+		if !slices.Contains(ownerOtherValidations, expression) {
 			t.Errorf("validation %q has a shape this test cannot vouch for", expression)
 		}
 	}
-	for _, expression := range ownerMetadataCompares {
+	for _, expression := range ownerOtherValidations {
 		if !slices.Contains(rest, expression) {
 			t.Errorf("the policy lacks %q", expression)
 		}
@@ -307,6 +309,47 @@ var _ = Describe("Owner policy", Ordered, func() {
 		Expect(vdi.Finalizers).To(BeEmpty())
 		Expect(vdi.Labels).To(BeEmpty())
 		Expect(vdi.OwnerReferences).To(BeEmpty())
+	})
+
+	It("leaves the start and stop of a pool's desktop to its claim", func() {
+		// As a pool makes one for alice.
+		pooled := &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "alice-pooled", Namespace: ns,
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: vdiv1alpha1.GroupVersion.String(), Kind: "VdiPool", Name: "design",
+					UID: "0b2f8a4e-6f0b-4a53-9e0c-0d3a6b7c8d9e", Controller: ptr.To(true), BlockOwnerDeletion: ptr.To(true),
+				}},
+			},
+			Spec: vdiv1alpha1.VdiInstanceSpec{Image: testImage, Owner: "alice"},
+		}
+		Expect(k8sClient.Create(ctx, pooled)).To(Succeed())
+		settings := resolve(pooled, nil)
+		r := &VdiInstanceReconciler{Client: k8sClient, Scheme: scheme.Scheme}
+		Expect(r.ensureOwnerRBAC(ctx, pooled, &settings)).To(Succeed())
+		onClaim := SatisfyAll(
+			WithTransform(apierrors.IsForbidden, BeTrue()),
+			MatchError(ContainSubstring("a pool's desktop is started and stopped on its claim, not here")),
+		)
+
+		// The pool would put running back, after the pod and its session went.
+		Eventually(func() error {
+			return patch(owner, "alice-pooled", spec(map[string]any{"running": false}))
+		}, "20s", "200ms").Should(onClaim)
+		vdi := stored("alice-pooled")
+		Expect(*vdi.Spec.Running).To(BeTrue())
+		vdi.Spec.Running = nil
+		Expect(owner.Update(ctx, vdi)).To(Succeed())
+		vdi.Spec.Running = ptr.To(false)
+		Expect(owner.Update(ctx, vdi)).To(onClaim)
+
+		// Pairing is the owner's on any desktop, and running where no pool decides.
+		Expect(patch(owner, "alice-pooled", spec(map[string]any{"pairing": map[string]any{"pin": "4693"}}))).To(Succeed())
+		Expect(stored("alice-pooled").Spec.Pairing.PIN).To(Equal("4693"))
+		Expect(patch(owner, "alice-desk", spec(map[string]any{"running": false}))).To(Succeed())
+		Expect(patch(owner, "alice-desk", spec(map[string]any{"running": true}))).To(Succeed())
+		// The pool writes it, as whoever may create desktops.
+		Expect(patch(admin, "alice-pooled", spec(map[string]any{"running": false}))).To(Succeed())
 	})
 
 	It("leaves the garbage collector its finalizer and the owner references", func() {
