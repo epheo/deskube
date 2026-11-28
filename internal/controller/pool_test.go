@@ -518,6 +518,57 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		pass("desk")
 		Expect(k8sClient.Get(ctx, key("desk-users"), binding)).To(Succeed())
 		Expect(binding.ResourceVersion).To(Equal(before))
+
+		// Emptied, the list takes with it what it made.
+		subjects := pool.Spec.Subjects[:1]
+		changePool("desk", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = nil })
+		Expect(gone(&rbacv1.Role{}, "desk-users")).To(BeTrue())
+		Expect(gone(&rbacv1.RoleBinding{}, "desk-users")).To(BeTrue())
+		changePool("desk", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = subjects })
+		Expect(gone(&rbacv1.RoleBinding{}, "desk-users")).To(BeFalse())
+	})
+
+	It("binds nobody for a pool that names nobody: its users are entitled elsewhere", func() {
+		// A Role of that name the pool did not make is not its own to delete.
+		theirs := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{
+			Name: "open-users", Namespace: ns, Labels: map[string]string{labelManagedBy: managedBy},
+		}}
+		Expect(k8sClient.Create(ctx, theirs)).To(Succeed())
+		makePool("open", vdiv1alpha1.VdiPoolSpec{Seats: 1})
+		Expect(gone(&rbacv1.RoleBinding{}, "open-users")).To(BeTrue())
+		Expect(gone(&rbacv1.Role{}, "open-users")).To(BeFalse())
+		Expect(k8sClient.Delete(ctx, theirs)).To(Succeed())
+
+		// As a platform entitles its own users: use on the pool, and the claim verbs.
+		group := vdiv1alpha1.GroupVersion.Group
+		Expect(k8sClient.Create(ctx, &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: "platform-open", Namespace: ns},
+			Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{group}, Resources: []string{"vdipools"}, ResourceNames: []string{"open"}, Verbs: []string{"use"}},
+				{APIGroups: []string{group}, Resources: []string{"vdiclaims"}, Verbs: []string{"create", "get", "delete"}},
+			},
+		})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "platform-open", Namespace: ns},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "pool-olga"}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "platform-open"},
+		})).To(Succeed())
+		olga := userClient("pool-olga")
+		asked := func(pool string) *vdiv1alpha1.VdiClaim {
+			return &vdiv1alpha1.VdiClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: "olga-" + pool, Namespace: ns},
+				Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: pool, User: "pool-olga"},
+			}
+		}
+		Eventually(func() error { return olga.Create(ctx, asked("open")) }, "20s", "200ms").Should(Succeed())
+		pass("open")
+		Expect(status("olga-open")).To(Equal(bound("open-pool-olga")))
+		Expect(gone(&rbacv1.Role{}, "open-users")).To(BeTrue())
+		// The pool they were not given stays closed to them.
+		Expect(olga.Create(ctx, asked("desk"))).To(MatchError(ContainSubstring("you may not use VdiPool desk")))
+		Expect(olga.Delete(ctx, asked("open"))).To(Succeed())
+		pass("open")
+		collect("open")
 	})
 
 	It("makes a desktop for a claim", func() {

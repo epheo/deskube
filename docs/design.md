@@ -393,6 +393,11 @@ Entitlement: per pool a Role and a RoleBinding, `<pool>-users`, bind
 list, watch, update, patch and delete on the namespace's claims.
 RBAC names no claim before it exists, so it cannot keep a person to
 their own. The claim policy does, see below.
+A pool without subjects gets neither: its users are entitled by RBAC
+granted elsewhere, by a platform for its own users. A binding of
+nobody would still say DeskuBe decides who they are.
+When the list is emptied the pool deletes the two it made, and no
+other object of that name.
 Cost: RBAC lets the manager hand out only what it holds. It holds
 `create` and `update` on claims and `use` on pools for that alone.
 

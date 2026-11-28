@@ -117,6 +117,7 @@ spec:
                 description: |-
                   Subjects may claim a desktop of this pool. The operator binds them
                   to a Role in the namespace: use on this pool, and their claims.
+                  Empty, the operator binds nobody: grant both elsewhere.
                 items:
                   description: |-
                     Subject contains a reference to the object or user identities a role binding applies to.  This can either hold a direct API object reference,

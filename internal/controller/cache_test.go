@@ -133,7 +133,10 @@ var _ = Describe("The manager's cache", Ordered, func() {
 	It("holds every pool and claim: people make claims and label nothing", func() {
 		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiPool{
 			ObjectMeta: metav1.ObjectMeta{Name: "cached", Namespace: ns},
-			Spec:       vdiv1alpha1.VdiPoolSpec{ClassName: "cache-none", Seats: 1},
+			Spec: vdiv1alpha1.VdiPoolSpec{
+				ClassName: "cache-none", Seats: 1,
+				Subjects: []rbacv1.Subject{{Kind: rbacv1.UserKind, Name: "erin"}},
+			},
 		})).To(Succeed())
 		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: "cached", Namespace: ns},
