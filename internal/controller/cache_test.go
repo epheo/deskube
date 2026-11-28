@@ -369,7 +369,7 @@ var _ = Describe("The manager's cache", Ordered, func() {
 
 		// Reconcile turns AlreadyExists into a quiet retry; reconcile shows it.
 		Expect(k8sClient.Get(ctx, key("erin"), erin)).To(Succeed())
-		_, err = r.reconcile(ctx, erin)
+		_, err = r.reconcile(ctx, erin, nil)
 		Expect(err).NotTo(HaveOccurred())
 
 		for _, child := range children() {
@@ -397,7 +397,7 @@ var _ = Describe("The manager's cache", Ordered, func() {
 			}
 		}).Should(Succeed())
 		Expect(k8sClient.Get(ctx, key("erin"), erin)).To(Succeed())
-		_, err = r.reconcile(ctx, erin)
+		_, err = r.reconcile(ctx, erin, nil)
 		Expect(err).NotTo(HaveOccurred())
 		for i, child := range children() {
 			Expect(k8sClient.Get(ctx, key(child.GetName()), child)).To(Succeed())

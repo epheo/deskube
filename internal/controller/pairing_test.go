@@ -448,4 +448,41 @@ var _ = Describe("Pairing", Ordered, func() {
 		expectNamesNoOne(st.Message)
 		Expect(fake.pins).To(BeEmpty())
 	})
+
+	It("settles every request of a desktop whose passes end early", func() {
+		classless := types.NamespacedName{Name: "no-class", Namespace: ns}
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: classless.Name, Namespace: ns},
+			Spec:       vdiv1alpha1.VdiInstanceSpec{ClassName: "pairing-missing", Owner: owner},
+		})).To(Succeed())
+		pass := func() ctrl.Result {
+			GinkgoHelper()
+			result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: classless})
+			Expect(err).NotTo(HaveOccurred())
+			return result
+		}
+		pass()
+		// Made in one second, maybe: the name then decides which is newer.
+		Expect(alice.Create(ctx, pairingRequest("early-a", ns, classless.Name, owner, "1111"))).To(Succeed())
+		Expect(alice.Create(ctx, pairingRequest("early-b", ns, classless.Name, owner, "2222"))).To(Succeed())
+		Expect(bob.Create(ctx, pairingRequest("early-theirs", ns, classless.Name, other, "3333"))).To(Succeed())
+		for range 3 {
+			// The class watch alone would never wake it to expire the request.
+			Expect(pass().RequeueAfter).To(BeNumerically("~", pairingTTL, 10*time.Second))
+		}
+		d := &vdiv1alpha1.VdiInstance{}
+		Expect(k8sClient.Get(ctx, classless, d)).To(Succeed())
+		Expect(d.Status.Conditions).To(ContainElement(HaveField("Reason", "ClassNotFound")))
+		Expect(endedAs("early-theirs").Message).To(Equal("only the owner of VdiInstance no-class may pair it"))
+		Expect(endedAs("early-a").Message).To(Equal("superseded by VdiPairing early-b"))
+		// The owner's newest alone waits for a full pass.
+		Expect(stored("early-b").Status.Phase).To(BeEmpty())
+
+		r.now = func() time.Time { return time.Now().Add(pairingTTL) }
+		defer func() { r.now = nil }()
+		Expect(pass().RequeueAfter).To(BeZero())
+		st := endedAs("early-b")
+		Expect(st.Phase).To(Equal(vdiv1alpha1.PairingFailed))
+		Expect(st.Message).To(Equal(pairingExpired))
+	})
 })
