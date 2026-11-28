@@ -451,8 +451,8 @@ func personalName(pool, user string) string {
 // the idle stop, started or stopped it. It is stored with
 // observedGeneration, in one patch, so a stamp is never lost: a pass
 // that fails stamps again, later.
-// Not the desktop's Ready condition: a desktop that lost Ready days
-// before it was stopped would be dated from then, and released at once.
+// A stop is dated here, not from when the desktop lost Ready: that may
+// be days before its person stopped it.
 func lastUsed(st *seat, now metav1.Time) *metav1.Time {
 	if st.phase != vdiv1alpha1.ClaimBound || st.desktop == nil {
 		return nil
@@ -479,7 +479,7 @@ func (r *VdiInstanceReconciler) releaseUnused(
 		if st.used == nil {
 			continue
 		}
-		left, counting := releaseIn(st.used, st.desktop, after)
+		left, counting := releaseIn(st.claim, st.used, st.desktop, after)
 		if counting && left <= 0 {
 			var err error
 			if st.released, err = r.release(ctx, st, after); err != nil {
@@ -495,11 +495,17 @@ func (r *VdiInstanceReconciler) releaseUnused(
 	return next, nil
 }
 
-// releaseIn says how long a desktop may still go without a session,
-// from the later of the claim's lastUsed and its own lastActive.
-// counting is false while it has a session.
+// releaseIn says how long a claim may still keep a desktop nobody uses.
+// counting is false while the desktop has a session, and while the claim
+// wants it running and it is not Ready: a bad image or a lost node is
+// not its person's doing, and nobody loses a home for a desktop they
+// could not use. The clock then starts again when the desktop gets
+// Ready, which is what the transition of a True condition dates.
+// Not Ready is read from the phase: the condition stays True for as
+// long as the pod of a desktop that is stopping, which has dropped its
+// lastActive already.
 func releaseIn(
-	used *metav1.Time, desktop *vdiv1alpha1.VdiInstance, after time.Duration,
+	claim *vdiv1alpha1.VdiClaim, used *metav1.Time, desktop *vdiv1alpha1.VdiInstance, after time.Duration,
 ) (left time.Duration, counting bool) {
 	if desktop.Status.SessionState == sessionBusy {
 		return 0, false
@@ -507,6 +513,15 @@ func releaseIn(
 	since := used.Time
 	if last := desktop.Status.LastActive; last != nil && last.After(since) {
 		since = last.Time
+	}
+	if ptr.Deref(claim.Spec.Running, true) {
+		if desktop.Status.Phase != vdiv1alpha1.PhaseReady {
+			return 0, false
+		}
+		ready := meta.FindStatusCondition(desktop.Status.Conditions, ConditionReady)
+		if ready != nil && ready.Status == metav1.ConditionTrue && ready.LastTransitionTime.After(since) {
+			since = ready.LastTransitionTime.Time
+		}
 	}
 	return after - time.Since(since), true
 }
@@ -530,7 +545,7 @@ func (r *VdiInstanceReconciler) release(ctx context.Context, st *seat, after tim
 	if kept := claim.Status.LastUsed; kept != nil && kept.After(used.Time) {
 		used = kept
 	}
-	if left, counting := releaseIn(used, desktop, after); !counting || left > 0 {
+	if left, counting := releaseIn(claim, used, desktop, after); !counting || left > 0 {
 		return false, nil
 	}
 	if desktop.Status.Phase == vdiv1alpha1.PhaseReady {
@@ -771,29 +786,6 @@ func (r *VdiInstanceReconciler) idleClaim(ctx context.Context, vdi *vdiv1alpha1.
 	stopped := client.MergeFrom(claim.DeepCopy())
 	claim.Spec.Running = ptr.To(false)
 	return r.Patch(ctx, claim, stopped)
-}
-
-// keepLastActive writes a stopping desktop's lastActive on the claim that
-// holds it, before the desktop drops it. A stop written on the claim
-// already restarted the clock there. One written on the desktop, by an
-// admin's hand, did not: without this the claim would be dated from its
-// last start, however many sessions since.
-func (r *VdiInstanceReconciler) keepLastActive(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
-	last := vdi.Status.LastActive
-	if last == nil {
-		return nil
-	}
-	claim, err := r.holder(ctx, vdi)
-	if err != nil || claim == nil {
-		return err
-	}
-	if kept := claim.Status.LastUsed; kept != nil && !last.After(kept.Time) {
-		return nil
-	}
-	// The lock keeps a stale read from moving the clock back.
-	before := client.MergeFromWithOptions(claim.DeepCopy(), client.MergeFromWithOptimisticLock{})
-	claim.Status.LastUsed = last
-	return client.IgnoreNotFound(r.Status().Patch(ctx, claim, before))
 }
 
 // poolOfClaim names the pool a claim event concerns.

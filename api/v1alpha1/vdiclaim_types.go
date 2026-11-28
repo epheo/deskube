@@ -66,10 +66,9 @@ type VdiClaimStatus struct {
 	// +optional
 	Message string `json:"message,omitempty"`
 	// LastUsed is where the pool's releaseAfter counts from: when the
-	// claim got its desktop, when its user last started or stopped it,
-	// or the session last seen on the desktop when it stopped, whichever
-	// is latest. While the desktop runs, its own status.lastActive is
-	// later still.
+	// claim got its desktop, or when it was last started or stopped,
+	// whichever is later. While the desktop runs, its last session and
+	// the time it last got Ready count when later still.
 	// +optional
 	LastUsed *metav1.Time `json:"lastUsed,omitempty"`
 	// ObservedGeneration stays empty until the claim's pool has seen it.

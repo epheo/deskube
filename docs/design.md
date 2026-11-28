@@ -321,38 +321,56 @@ Only the manager writes that status; a label alone is no proof.
 
 releaseAfter deletes a Personal claim whose desktop saw no session for
 that long.
-The clock is the later of the desktop's `status.lastActive` and the
-claim's `status.lastUsed`.
 
-- The desktop's lastActive is live while it runs. It is cleared when
-  the desktop stops, so that the idle clock restarts on resume.
-- The claim's lastUsed is what stays. The pool sets it to now when the
+The clock does not run while the claim wants the desktop running and
+the desktop is not Ready.
+A bad class image, a lost node, a crash loop are not its person's
+doing: nobody loses a home for a desktop they could not use. The seat
+stays held, and the pool's status shows it not Ready.
+The clock starts again when the desktop gets Ready, or when its
+person stops the claim.
+
+When it runs, the clock is the latest of three times.
+
+- The claim's `status.lastUsed`. The pool sets it to now when the
   claim gets its desktop, and when the claim's generation moves: its
-  user, or the idle stop, started or stopped it.
-- So a desktop nobody used yet counts from when the claim got it, a
-  stop restarts the clock, and a start does too: a desktop is not
-  taken while it comes up for its person.
+  user, or the idle stop, started or stopped it. So a desktop nobody
+  used yet counts from when the claim got it, and a stopped one from
+  when it was stopped.
+- The desktop's `status.lastActive`, its last session. It is live
+  while the desktop runs and cleared when it stops, so that the idle
+  clock restarts on resume: once stopped, the claim's stamp is what
+  is left.
+- The time the desktop's Ready condition turned True, while the claim
+  wants it running: a desktop back from days without its node counts
+  from its return, not from the session before.
+
+Why it is read this way:
+
 - The stamp is written with observedGeneration, in one patch. A pass
   that fails stamps again, later, never earlier.
-- Before it clears a stopping desktop's lastActive, the instance
-  controller writes it on the claim when it is the later of the two.
-  A desktop stopped by hand, with no stop on its claim, keeps its
-  last session that way.
-- Not the Ready condition, read at first: a desktop that lost Ready
-  days before its person stopped it was dated from then, and its
-  claim and home deleted on the next pass.
+- A stop is dated by that stamp, not by when Ready turned False: a
+  desktop that lost Ready days before its person stopped it would be
+  dated from then, and its claim and home deleted on the next pass.
+  Ready turning True is another matter: it is when the desktop could
+  be used again.
+- Not Ready is read from the phase, not from the condition. A desktop
+  that is stopping has dropped its lastActive, and its condition
+  stays True for as long as its pod. Stopped on the desktop by an
+  admin's hand, with the claim still asking for it, it would be dated
+  from the claim's old stamp for those seconds, and taken.
 - On the claim, not on the desktop: the claim is the person's side.
   When the pool makes a desktop again for a claim, the clock restarts
   there, and nothing of the lost desktop dates the new one.
+- Only the pool writes the claim's status.
 - Before it deletes the claim the pass reads claim and desktop past
   the cache and, when the desktop is Ready, asks Sunshine again, as a
   pod change does. A session, no answer, or a claim its user wrote
   meanwhile, keeps the claim.
-- Cost: two writers of one status field, the pool and the instance
-  controller. The second writes under the claim's resourceVersion: a
-  stale read cannot move the clock back.
-- A desktop its person could not reach, on a node lost for longer
-  than releaseAfter, is released like any other.
+- Cost: a desktop that never gets Ready holds its seat until its
+  person stops or deletes the claim, or an admin does.
+- Cost: every return to Ready restarts the clock, a probe that failed
+  once included. A desktop that flaps is released late, not early.
 
 Giving back is deletion, in the foreground.
 The desktop stays, being deleted, until garbage collection has
