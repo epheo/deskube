@@ -325,6 +325,14 @@ var _ = Describe("Claim policy", Ordered, func() {
 		// Left there, a claim deleted in the foreground never goes.
 		Expect(patch(collector, "nina", map[string]any{"metadata": map[string]any{"finalizers": nil}})).To(Succeed())
 		Expect(stored("nina").Finalizers).To(BeEmpty())
+		// On a desktop's claim too: it may delete the desktop.
+		onDesk := &vdiv1alpha1.VdiClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "alice-on-desk", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiClaimSpec{DesktopName: "alice-desk", User: "alice"},
+		}
+		Expect(k8sClient.Create(ctx, onDesk)).To(Succeed())
+		Expect(patch(collector, "alice-on-desk", foreground)).To(Succeed())
+		Expect(patch(collector, "alice-on-desk", map[string]any{"metadata": map[string]any{"finalizers": nil}})).To(Succeed())
 		// It makes no claim.
 		Expect(collector.Create(ctx, claim("collected", "design", "nina"))).To(byRBAC("create"))
 	})
@@ -333,6 +341,7 @@ var _ = Describe("Claim policy", Ordered, func() {
 		sweeper := systemClient("claim-sweeper", "system:controller:namespace-controller")
 		Eventually(func() error { return sweeper.Delete(ctx, claim("nina", "", "")) }, "20s", "200ms").Should(Succeed())
 		Expect(k8sClient.Create(ctx, claim("erin", "design", "erin"))).To(Succeed())
+		// alice-on-desk names a desktop, not a pool.
 		Expect(sweeper.DeleteAllOf(ctx, &vdiv1alpha1.VdiClaim{}, client.InNamespace(ns))).To(Succeed())
 		claims := &vdiv1alpha1.VdiClaimList{}
 		Expect(k8sClient.List(ctx, claims, client.InNamespace(ns))).To(Succeed())
