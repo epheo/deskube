@@ -145,6 +145,15 @@ func TestSeatClaims(t *testing.T) {
 		t.Error("nothing to change, yet the pass would read past the cache")
 	}
 
+	// Two holders for one person, as a race could leave: the older claim
+	// keeps its desktop, the other's goes and frees its seat.
+	s = seatClaims(pool, true, sorted(claim("a", "ann", time.Hour), claim("b", "ann", time.Minute), claim("c", "cal", time.Second)),
+		[]vdiv1alpha1.VdiInstance{desktop("p-ann", "a", vdiv1alpha1.PhaseReady), desktop("p-ann-2", "b", vdiv1alpha1.PhaseReady)})
+	expect("two holders", phases(s), map[string]string{"a": "Bound p-ann", "b": "Refused", "c": "Bound"})
+	if len(s.remove) != 1 || s.remove[0].Name != "p-ann-2" {
+		t.Errorf("two holders: removes %d desktops, want p-ann-2 alone", len(s.remove))
+	}
+
 	// A ready warm desktop goes before an older one still starting.
 	warm := &vdiv1alpha1.VdiPool{ObjectMeta: pool.ObjectMeta, Spec: vdiv1alpha1.VdiPoolSpec{Seats: 3, Warm: 2}}
 	s = seatClaims(warm, true, sorted(claim("a", "ann", time.Minute)), []vdiv1alpha1.VdiInstance{

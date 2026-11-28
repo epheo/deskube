@@ -208,6 +208,14 @@ func seatClaims(
 			winner[c.Spec.User] = c
 		}
 	}
+	for _, c := range claims {
+		// Left by a race, a second desktop of one person would keep its
+		// seat for good: nothing else deletes it.
+		if d := held[c.UID]; d != nil && winner[c.Spec.User] != c {
+			s.remove = append(s.remove, d)
+			delete(held, c.UID)
+		}
+	}
 	seats, people, makes, queue := int(pool.Spec.Seats), len(held), 0, int32(0)
 	for _, c := range claims {
 		st := seat{claim: c, phase: vdiv1alpha1.ClaimBound, desktop: held[c.UID]}
