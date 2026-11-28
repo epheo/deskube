@@ -66,6 +66,15 @@ spec:
     expression: request.userInfo.username == 'system:serviceaccount:kube-system:generic-garbage-collector'
   - name: collects
     expression: variables.collector && variables.refs.size() == 0
+  - name: finalizers
+    expression: object.metadata.?finalizers.orValue([])
+  - name: oldFinalizers
+    expression: "request.operation == 'UPDATE' ? oldObject.metadata.?finalizers.orValue([]) : []"
+  # It removes what a delete put there, and adds none.
+  - name: unfinalizes
+    expression: >-
+      variables.collector && variables.finalizers.all(f, f in variables.oldFinalizers) &&
+      variables.oldFinalizers.all(f, f in variables.finalizers || f in ['foregroundDeletion', 'orphan'])
   # Read as internal/controller pooledBy reads it: the label or the reference.
   - name: wasPooled
     expression: >-
@@ -79,6 +88,14 @@ spec:
     reason: Forbidden
   - expression: variables.refs == variables.oldRefs || variables.seats || variables.collects
     message: only the pool's manager, which holds seat on it, sets, changes or removes a desktop's VdiPool owner reference
+    reason: Forbidden
+  # A finalizer on a held desktop hangs its foreground delete at give
+  # back: its seat stays leaving and its home stays. Annotations are free.
+  - expression: >-
+      !variables.heldToPool || variables.finalizers == variables.oldFinalizers || variables.unfinalizes
+    message: >-
+      only the pool's manager, which holds seat on it, changes metadata.finalizers of its desktop;
+      the garbage collector removes its own
     reason: Forbidden
   # One entry per spec field but pairing.
   # internal/controller/pool_fields_test.go fails on a field left out.

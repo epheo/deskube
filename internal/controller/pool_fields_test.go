@@ -50,6 +50,7 @@ var (
 	poolOtherValidations = []string{
 		"!variables.relabeled || variables.seats",
 		"variables.refs == variables.oldRefs || variables.seats || variables.collects",
+		"!variables.heldToPool || variables.finalizers == variables.oldFinalizers || variables.unfinalizes",
 	}
 )
 
@@ -299,6 +300,14 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 				To(byPolicy("only the pool changes spec."+field+" of its desktop"), field)
 		}
 		Expect(desktop("one-pf-alice").Spec.Image).To(BeEmpty())
+		// A finalizer would hang its delete at give back, and keep its home.
+		hold := map[string]any{"metadata": map[string]any{"finalizers": []string{"example.com/hold"}}}
+		Expect(patch(mallory, "one-pf-alice", hold)).To(byPolicy("changes metadata.finalizers of its desktop"))
+		Expect(patch(dora, "one-pf-alice", hold)).To(byPolicy("changes metadata.finalizers of its desktop"))
+		Expect(desktop("one-pf-alice").Finalizers).To(BeEmpty())
+		Expect(patch(mallory, "one-pf-alice", map[string]any{"metadata": map[string]any{"annotations": map[string]any{
+			"example.com/note": "free",
+		}}})).To(Succeed())
 
 		Expect(patch(alice, "one-pf-alice", spec(map[string]any{"pairing": map[string]any{"pin": "4693"}}))).To(Succeed())
 		Expect(desktop("one-pf-alice").Spec.Pairing.PIN).To(Equal("4693"))
@@ -358,9 +367,16 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 			Kind: rbacv1.ServiceAccountKind, Name: "generic-garbage-collector", Namespace: "kube-system",
 		}))
 		collector := collectorClient()
+		// A foreground delete puts its finalizer there; the test plays it.
 		foreground := map[string]any{"metadata": map[string]any{"finalizers": []string{metav1.FinalizerDeleteDependents}}}
-		Eventually(func() error { return patch(collector, "one-pf-alice", foreground) }, "20s", "200ms").Should(Succeed())
-		Expect(patch(collector, "one-pf-alice", map[string]any{"metadata": map[string]any{"finalizers": nil}})).To(Succeed())
+		unfinalized := map[string]any{"metadata": map[string]any{"finalizers": nil}}
+		Expect(patch(k8sClient, "one-pf-alice", foreground)).To(Succeed())
+		Eventually(func() error {
+			return patch(collector, "one-pf-alice", unfinalized)
+		}, "20s", "200ms").Should(Succeed())
+		Expect(desktop("one-pf-alice").Finalizers).To(BeEmpty())
+		// It adds none.
+		Expect(patch(collector, "one-pf-alice", foreground)).To(byPolicy("changes metadata.finalizers of its desktop"))
 
 		// Its verbs under another name are no proof. Dropped by one, the
 		// pool made alice a second desktop while the first kept her home.
@@ -371,6 +387,9 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		Eventually(func() error {
 			return patch(alike, "one-pf-alice", map[string]any{"metadata": map[string]any{"ownerReferences": nil}})
 		}, "20s", "200ms").Should(rereference)
+		Expect(patch(k8sClient, "one-pf-alice", foreground)).To(Succeed())
+		Expect(patch(alike, "one-pf-alice", unfinalized)).To(byPolicy("changes metadata.finalizers of its desktop"))
+		Expect(patch(collector, "one-pf-alice", unfinalized)).To(Succeed())
 		poolPass("one")
 		held := &vdiv1alpha1.VdiInstanceList{}
 		Expect(k8sClient.List(ctx, held, client.InNamespace(ns), client.MatchingLabels{labelPool: "one"})).To(Succeed())
