@@ -278,8 +278,8 @@ To remove a pool, in order:
    of it any more; whoever holds one keeps it.
 2. Its people delete their claims, or an admin does:
 
-       oc delete vdiclaim $(oc get vdiclaims \
-         -o jsonpath='{.items[?(@.spec.poolName=="design")].metadata.name}')
+       oc get vdiclaims -o jsonpath='{range .items[?(@.spec.poolName=="design")]}{.metadata.name}{"\n"}{end}' \
+         | xargs -r oc delete vdiclaim
 
    Each claim takes its desktop and its home with it.
 3. Wait for `HELD` to read 0: `oc get vdipool design`. The operator
