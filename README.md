@@ -342,9 +342,11 @@ make one: the namespace controller empties a namespace that way, and
 the garbage collector takes its finalizer off a claim.
 `config/rbac` has viewer and editor ClusterRoles for pools and claims;
 the pool editor carries `use`, the claim editor `assign`.
-The viewer roles of pools, claims and desktops are aggregated into
-`view`, so into `edit` and `admin` too. No role that writes is: who
-runs desktops, and of which class, is a grant made per namespace.
+The viewer roles of pools and claims are aggregated into `view`, so
+into `edit` and `admin` too. Not the desktop viewer: a desktop carries
+a pending pairing PIN, and whoever reads it may pair first.
+No role that writes is: who runs desktops, and of which class, is a
+grant made per namespace.
 
 Without the policy a pool's users can claim in each other's name, and
 change and delete each other's claims.
@@ -504,6 +506,9 @@ cluster: the deskube-images README.
 
 - Whoever may create a pool may name any class, sandboxed and GPU
   ones included: no class is limited to some namespaces yet.
+- A pending `spec.pairing.pin` is read by whoever may read the
+  desktop, for up to ten minutes, and pairs the first client that
+  presents it.
 - No desktop has had a GPU on a cluster yet; there they rendered and
   encoded on the CPU. With podman the GPU path works.
   A GPU is asked for in `spec.resources.limits`, such as

@@ -65,16 +65,22 @@ func TestOnlyReadIsAggregated(t *testing.T) {
 					t.Errorf("%s is aggregated and grants %s on %v", role.Name, verb, rule.Resources)
 				}
 			}
-			if slices.Contains(rule.Resources, "secrets") {
-				t.Errorf("%s is aggregated and reads Secrets", role.Name)
+			if slices.Contains(rule.Resources, "secrets") || slices.Contains(rule.Resources, "*") ||
+				slices.Contains(rule.APIGroups, "*") {
+				t.Errorf("%s is aggregated and may read Secrets", role.Name)
 			}
 		}
 	}
 	// A project repo that declares one of these kinds is read whole only
 	// by whoever may list it: viewers would lose the repo, not the kind.
-	for _, want := range []string{"vdipool-viewer-role", "vdiclaim-viewer-role", "vdiinstance-viewer-role"} {
+	for _, want := range []string{"vdipool-viewer-role", "vdiclaim-viewer-role"} {
 		if !viewers[want] {
 			t.Errorf("%s is not aggregated into view", want)
 		}
+	}
+	// A desktop's pending spec.pairing.pin pairs the first Moonlight that
+	// presents it: every viewer of the namespace could take the desktop.
+	if viewers["vdiinstance-viewer-role"] {
+		t.Error("vdiinstance-viewer-role is aggregated into view, and with it a pending pairing PIN")
 	}
 }
