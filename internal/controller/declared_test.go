@@ -280,11 +280,16 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		refusal := refused("only the owner of VdiInstance ben-desk may claim it")
 		refusal.ObservedGeneration = 2
 		Expect(status("ben")).To(Equal(refusal))
-		// It runs as declared, and the claim verbs go to its new owner.
-		Expect(replicas("ben-desk")).To(Equal(int32(1)))
+		// The claim verbs go to its new owner. It stays stopped, as the
+		// claim that held it left it, until a claim of theirs starts it.
 		binding := &rbacv1.RoleBinding{}
 		Expect(k8sClient.Get(ctx, key("ben-desk-owner-claim"), binding)).To(Succeed())
 		Expect(binding.Subjects).To(ConsistOf(HaveField("Name", "declared-cy")))
+		Expect(replicas("ben-desk")).To(BeZero())
+		Expect(dora.Create(ctx, onDesk("cy", "ben-desk", "declared-cy"))).To(Succeed())
+		pass("ben-desk")
+		Expect(replicas("ben-desk")).To(Equal(int32(1)))
+		Expect(dora.Delete(ctx, onDesk("cy", "", ""))).To(Succeed())
 		// With the desktop its user lost the claim verbs: an admin deletes
 		// the claim, as a pool's for a subject removed.
 		Eventually(func() error {
@@ -473,8 +478,8 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		Expect(status("ada")).To(Equal(bound("ada-desk", 1)))
 	})
 
-	It("ends an idle stop on a change to its spec, and not on its own removal of an expired PIN", func() {
-		declare("pin-desk", "")
+	It("keeps an idle stop through every change to its spec but an off a pass sees", func() {
+		declare("pin-desk", "declared-ada")
 		d := desktop("pin-desk")
 		d.Spec.IdleTimeout = &metav1.Duration{Duration: time.Minute}
 		d.Spec.Pairing = &vdiv1alpha1.PairingSpec{PIN: "4693"}
@@ -490,17 +495,39 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		Expect(d.Status.IdleStopped).NotTo(BeNil())
 		Expect(d.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingFailed))
 		Expect(d.Spec.Pairing).To(BeNil())
+		// Its own removal of the PIN started nothing.
 		pass("pin-desk")
 		Expect(replicas("pin-desk")).To(BeZero())
 		stopPod("pin-desk")
 		Expect(replicas("pin-desk")).To(BeZero())
 
-		// Off and on in git, synced as two writes no pass sees apart.
+		// One commit bumping the image of every desktop starts none.
 		d = desktop("pin-desk")
-		d.Spec.Running = ptr.To(false)
+		d.Spec.Image = "registry.example/desktop:2"
 		Expect(k8sClient.Update(ctx, d)).To(Succeed())
-		d.Spec.Running = ptr.To(true)
-		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		pass("pin-desk")
+		Expect(replicas("pin-desk")).To(BeZero())
+		// Nor its owner's PIN.
+		pin := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"pairing":{"pin":"1357"}}}`))
+		Eventually(func() error { return ada.Patch(ctx, desktop("pin-desk"), pin) }, "20s", "200ms").Should(Succeed())
+		pass("pin-desk")
+		Expect(replicas("pin-desk")).To(BeZero())
+
+		power := func(on bool) {
+			GinkgoHelper()
+			d := desktop("pin-desk")
+			d.Spec.Running = ptr.To(on)
+			Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		}
+		// Off and on synced as two writes no pass sees apart: it takes two syncs.
+		power(false)
+		power(true)
+		pass("pin-desk")
+		Expect(replicas("pin-desk")).To(BeZero())
+		// Off, a pass, then on.
+		power(false)
+		pass("pin-desk")
+		power(true)
 		pass("pin-desk")
 		Expect(replicas("pin-desk")).To(Equal(int32(1)))
 		Expect(desktop("pin-desk").Status.IdleStopped).To(BeNil())

@@ -1321,15 +1321,9 @@ spec:
                   IdleStopped is when a desktop no claim holds was turned off: by
                   the idle stop, or by a claim deleted while it held the desktop
                   stopped. It stays off until a claim with running true holds it, or
-                  its spec changes.
+                  a pass sees spec.running false. No other change to the spec ends it.
                 format: date-time
                 type: string
-              idleStoppedGeneration:
-                description: |-
-                  IdleStoppedGeneration is the generation of the spec idleStopped
-                  stopped: a power cycle from git moves it, however it is synced.
-                format: int64
-                type: integer
               lastActive:
                 description: LastActive is when a session was last seen, or when the
                   desktop became Ready.

@@ -160,22 +160,17 @@ func (r *VdiInstanceReconciler) beginPass(
 // idle stop does with no claim. Else one oc delete vdiclaims --all
 // would start every stopped desktop. One that never had a claim runs
 // as declared.
+// Only a claim that holds the desktop, or spec.running false as a pass
+// sees it, ends the stop. No other change to the spec does: one commit
+// bumping the image of many desktops would start every stopped one.
 func recordStop(vdi *vdiv1alpha1.VdiInstance, claim *vdiv1alpha1.VdiClaim) {
 	st := &vdi.Status
 	switch {
 	case !ptr.Deref(vdi.Spec.Running, true), claim != nil && ptr.Deref(claim.Spec.Running, true):
-		st.IdleStopped, st.IdleStoppedGeneration = nil, 0
-	case claim != nil:
-		if st.IdleStopped == nil {
-			now := metav1.Now()
-			st.IdleStopped = &now
-		}
-		st.IdleStoppedGeneration = vdi.Generation
-	case st.IdleStoppedGeneration != vdi.Generation:
-		// The spec changed since: git turned the desktop off and on, if
-		// only in two writes no pass saw apart. Read from spec.running
-		// alone, the off went unseen.
-		st.IdleStopped, st.IdleStoppedGeneration = nil, 0
+		st.IdleStopped = nil
+	case claim != nil && st.IdleStopped == nil:
+		now := metav1.Now()
+		st.IdleStopped = &now
 	}
 }
 

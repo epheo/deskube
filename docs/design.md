@@ -731,14 +731,17 @@ desktop again.
 - With none, it records `status.idleStopped` and the next pass scales
   the pod to 0. A claim that holds the desktop clears it: one with
   `running: true`, made or set by the owner, wakes it.
-- A change to the spec clears it too, read from the generation the
-  stop recorded, `status.idleStoppedGeneration`: the declared power
-  turned off and on again is how a desktop without an owner wakes.
-  Read from spec.running alone, an off and an on that Argo CD syncs
-  in two writes no pass sees apart never clear it.
-  The owner writing spec.pairing wakes it too: it is their desktop.
-  The manager's own removal of a PIN that expired is no such change:
-  it records the new generation with the stop.
+- spec.running false, as a pass sees it, clears it too: the declared
+  power turned off and on again is how a desktop without an owner
+  wakes.
+- No other change to the spec clears it. Read from any change, one
+  commit bumping the image of many desktops started every stopped one
+  at once, the mass start a stopped claim deleted no longer makes; and
+  the owner's spec.pairing woke one too.
+  Cost: an admin's power cycle from git takes two syncs, off then on.
+  An off and an on that Argo CD writes back to back, before a pass
+  sees the off, start nothing. Nor does the manager's own removal of a
+  PIN that expired.
 - Only the manager writes the status. A pass reads it before the
   Deployment, so the stop holds across passes and restarts.
 

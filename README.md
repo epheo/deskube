@@ -128,9 +128,10 @@ that names it:
 - `spec.idleTimeout: 30m` stops it after half an hour without a
   session: `running: false` on the claim. With no claim the stop is
   kept in `status.idleStopped`, and a claim with `running: true` starts
-  it again. So does any change to the desktop's spec: `spec.running`
-  set to false then true in git, however it is synced, an admin's
-  edit, or its owner's `spec.pairing`.
+  it again. So does `spec.running` set to false, as a pass sees it,
+  then true: from git, two syncs, off then on. No other change to the
+  spec starts it, an image bump across every desktop included, nor its
+  owner's `spec.pairing`.
 - `idleTimeout: 0s` never stops a desktop, even when its class sets a
   timeout.
 - Nothing writes the desktop's `spec.running`: Argo CD's self-heal has

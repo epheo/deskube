@@ -172,20 +172,12 @@ func (r *VdiInstanceReconciler) clearPairingRequest(
 	if err != nil {
 		return err
 	}
-	stopped := vdi.Status.IdleStopped != nil && vdi.Status.IdleStoppedGeneration == vdi.Generation
 	err = r.Patch(ctx, vdi, client.RawPatch(types.JSONPatchType, ops))
 	if apierrors.IsInvalid(err) {
 		// The test failed: a newer PIN waits, or the owner withdrew it.
 		return nil
 	}
-	if err != nil || !stopped {
-		return err
-	}
-	// The removal moved the generation, which ends an idle stop: the
-	// manager's own write must not start the desktop again.
-	before := vdi.DeepCopy()
-	vdi.Status.IdleStoppedGeneration = vdi.Generation
-	return r.Status().Patch(ctx, vdi, client.MergeFrom(before))
+	return err
 }
 
 func setPairing(st *vdiv1alpha1.PairingStatus, phase vdiv1alpha1.PairingPhase, message string) {
