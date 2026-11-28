@@ -78,11 +78,8 @@ The controller owns, per instance:
   one, by name, and get the admin Secret while `expose.webUI` is on.
   A pass first deletes the bindings that name a former owner: a
   missing class, or a child that fails, ends it before the rest, and
-  the former owner would read the new one's pending PIN. On a desktop
-  no pool made it reads them past the cache when the cache misses: a
-  manager before 2026-11-08 left them unlabeled, out of the cache.
-  Cost: two uncached reads a pass for each such desktop without an
-  owner. Pools came after labels;
+  the former owner would read the new one's pending PIN. It reads the
+  cache alone;
 - for a desktop no pool controls, a RoleBinding of the owner to the
   claim user role.
 
@@ -856,6 +853,35 @@ create on rolebindings, get on Secrets, update and patch on desktops.
 `assign` on pools was the other way out, and is not taken: the claim
 editor role holds it too, and it would let its holders skip every
 check on any desktop that names a pool.
+
+### What a manager before labels left
+
+A manager before 2026-11-08 made a desktop's children without
+`app.kubernetes.io/managed-by`, and the cache never holds them.
+A pass labels the children it writes, through createOrUpdate, but
+three it may only delete: the owner's Role and bindings, `<desktop>-owner`
+and `<desktop>-owner-claim`, and the sandbox identity, ServiceAccount
+and RoleBinding `<desktop>-desktop`. Unseen, a former owner kept their
+binding, and a desktop turned from sandboxed kept its identity.
+
+A sweep labels those once, at manager start: one read past the cache
+per kind, Roles, RoleBindings and ServiceAccounts without the label,
+a page of 500 at a time. It labels only what a desktop controls under
+the names it gives them, and nothing of another's of the same name.
+Labeled, they reach the cache, and each wakes its desktop, whose pass
+then revokes or deletes them as it does any.
+
+- On the leader alone, once the cache has synced: it writes.
+- It fails on what the API server answers, and tries again, from a
+  second up to a minute apart, until it succeeds or the manager
+  stops. Until then a former owner whose binding was left unlabeled
+  keeps it, and nothing else changes.
+- It needs no right more: the manager lists and patches all three
+  kinds already.
+- Read per pass instead, as before, it cost two uncached reads for
+  every desktop without an owner, every pass, for good: about 7 a
+  second at 100 such desktops. The set it serves is finite.
+- Pools came on 2026-11-28, after labels: no pool's desktop needs it.
 
 ## Port allocation
 

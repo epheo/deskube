@@ -636,6 +636,11 @@ address that arrives later.
 
 ## Upgrading to claims on declared desktops
 
+At start, the manager labels once the owner bindings and sandbox
+identities a manager before 2026-11-08 left unlabeled: from then on a
+desktop's pass revokes a former owner's binding, and deletes an
+identity a desktop no longer needs.
+
 Before them, the idle stop and owners wrote `spec.running: false` on
 desktops no pool made. Owners may no longer write it, and their claim
 does not start such a desktop: it says the desktop is powered off by

@@ -85,7 +85,8 @@ func (c cacheThenAPI) Get(
 // else that bears them.
 // Read from the cache: a pass with nothing to delete sends no request.
 // A child the cache has yet to see wakes its owner when it arrives.
-// An unlabeled child is never in the cache: it goes with its owner.
+// An unlabeled child is never in the cache: unlabeledSweep labels, at
+// start, those an older manager left.
 func (r *VdiInstanceReconciler) deleteOwned(ctx context.Context, owner metav1.Object, objs ...client.Object) error {
 	for _, obj := range objs {
 		err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj)
