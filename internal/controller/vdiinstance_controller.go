@@ -40,10 +40,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
@@ -135,7 +137,10 @@ func (r *VdiInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	vdi := &vdiv1alpha1.VdiInstance{}
 	if err := r.Get(ctx, req.NamespacedName, vdi); err != nil {
 		if apierrors.IsNotFound(err) {
-			return ctrl.Result{}, r.desktopGone(ctx, req.NamespacedName)
+			if err := r.desktopGone(ctx, req.NamespacedName); err != nil {
+				return ctrl.Result{}, err
+			}
+			return ctrl.Result{}, r.pairingsGone(ctx, req.NamespacedName)
 		}
 		return ctrl.Result{}, err
 	}
@@ -716,10 +721,11 @@ func servicePorts(base int32, pinNodePorts, web bool) []corev1.ServicePort {
 	return ports
 }
 
-// ensureOwnerRBAC lets the owner read the instance, write to it, and,
-// with the web UI published, read its admin password, of no use to the
-// owner otherwise. RBAC cannot tell one field from another: config/policy
-// narrows the writes to pairing.
+// ensureOwnerRBAC lets the owner read the instance, write to it, ask to
+// pair it, and, with the web UI published, read its admin password, of
+// no use to the owner otherwise. RBAC cannot tell one field from
+// another: config/policy narrows the writes to annotations, a restart
+// among them.
 // The owner of a desktop no pool controls also gets the claim verbs, to
 // claim it. A pool's desktop is claimed from the pool, with the verbs
 // that come with the pool.
@@ -752,8 +758,8 @@ func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 // revokeFormerOwner deletes the owner's bindings that name another than
 // spec.owner, before any step that may end the pass early: a missing
 // class or a child that fails to apply would leave a former owner
-// reading the new owner's pending PIN. ensureOwnerRBAC binds the new
-// owner once the pass gets there.
+// reading and restarting the new owner's desktop. ensureOwnerRBAC binds
+// the new owner once the pass gets there.
 // From the cache: bindings an older manager left unlabeled reach it
 // through unlabeledSweep, once at start, not through a read per pass.
 func (r *VdiInstanceReconciler) revokeFormerOwner(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
@@ -803,13 +809,21 @@ func (r *VdiInstanceReconciler) bindOwner(
 
 // ownerRules names the one desktop, and grants neither list nor watch:
 // both ignore resourceNames. With them every owner read every desktop of
-// the namespace, and a pending pairing PIN pairs the first client that
-// presents it.
+// the namespace.
+// create on pairing requests takes no name, so an owner may ask for any
+// desktop of the namespace: config/policy holds spec.user to the
+// requester, and a pass serves the desktop owner's alone. No verb lets
+// an owner read a request, their own included: a pending one carries
+// its PIN, and pairs whoever presents it first.
 func ownerRules(vdi *vdiv1alpha1.VdiInstance, webUI bool) []rbacv1.PolicyRule {
-	rules := []rbacv1.PolicyRule{{
-		APIGroups: []string{vdiv1alpha1.GroupVersion.Group}, Resources: []string{"vdiinstances"},
-		ResourceNames: []string{vdi.Name}, Verbs: []string{"get", "update", "patch"},
-	}}
+	group := []string{vdiv1alpha1.GroupVersion.Group}
+	rules := []rbacv1.PolicyRule{
+		{
+			APIGroups: group, Resources: []string{"vdiinstances"},
+			ResourceNames: []string{vdi.Name}, Verbs: []string{"get", "update", "patch"},
+		},
+		{APIGroups: group, Resources: []string{"vdipairings"}, Verbs: []string{"create"}},
+	}
 	if webUI {
 		rules = append(rules, rbacv1.PolicyRule{
 			APIGroups: []string{""}, Resources: []string{"secrets"},
@@ -1182,7 +1196,8 @@ func labelManaged(obj metav1.Object, instance string) {
 }
 
 // SetupWithManager registers the controller, its owned resources, the
-// classes its instances name, and the claims on them. A second
+// classes its instances name, and the claims and pairing requests on
+// them. A second
 // controller keeps those classes from going away; both read the one
 // index. A third seats the claims of each pool.
 func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -1224,6 +1239,10 @@ func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.RoleBinding{}).
 		Watches(&vdiv1alpha1.VdiClass{}, handler.EnqueueRequestsFromMapFunc(r.desktopsOfClass)).
 		Watches(&vdiv1alpha1.VdiClaim{}, handler.EnqueueRequestsFromMapFunc(desktopOfClaim)).
+		// A request's spec is immutable and its status the manager's own:
+		// only its creation and deletion are news to the desktop.
+		Watches(&vdiv1alpha1.VdiPairing{}, handler.EnqueueRequestsFromMapFunc(desktopOfPairing),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Named("vdiinstance").
 		Complete(r)
 }

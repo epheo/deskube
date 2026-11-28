@@ -69,7 +69,7 @@ func TestPoolFieldsPolicyHoldsEverySpecField(t *testing.T) {
 	if !slices.Equal(rest, want) {
 		t.Errorf("the policy's other validations are %q, want %q", rest, want)
 	}
-	expectSpecHeld(t, reflect.TypeFor[vdiv1alpha1.VdiInstanceSpec](), held, map[string]bool{"pairing": true})
+	expectSpecHeld(t, reflect.TypeFor[vdiv1alpha1.VdiInstanceSpec](), held, map[string]bool{})
 }
 
 // Whoever may write desktops, a pool's subject among them, under every
@@ -299,7 +299,7 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		Expect(list.Items[0].Spec.ClassName).To(Equal(class))
 	})
 
-	It("keeps the spec of a pool's desktop to the pool, and spec.pairing to its owner", func() {
+	It("keeps the spec of a pool's desktop to the pool", func() {
 		for field, value := range map[string]any{
 			"image":       "registry.example/evil:1",
 			"className":   "other",
@@ -320,8 +320,6 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 			"example.com/note": "free",
 		}}})).To(Succeed())
 
-		Expect(patch(alice, "one-pf-alice", spec(map[string]any{"pairing": map[string]any{"pin": "4693"}}))).To(Succeed())
-		Expect(desktop("one-pf-alice").Spec.Pairing.PIN).To(Equal("4693"))
 		// The pool writes what it decides, as before.
 		p := &vdiv1alpha1.VdiPool{}
 		Expect(k8sClient.Get(ctx, key("one"), p)).To(Succeed())

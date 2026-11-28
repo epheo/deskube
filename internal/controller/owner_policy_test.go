@@ -43,7 +43,7 @@ var (
 	ownerGrantsPolicyBindingFile = filepath.Join("..", "..", "config", "policy", "vdiinstance_owner_grants_binding.yaml")
 
 	ownerGrantsChecks = regexp.MustCompile(
-		`^!variables\.(grants|grantsClaims) \|\| variables\.(desktop|secret|claims)\.check\('(\w+)'\)\.allowed\(\)$`)
+		`^!variables\.(grants|grantsClaims) \|\| variables\.(desktop|secret|claims|pairings)\.check\('(\w+)'\)\.allowed\(\)$`)
 )
 
 func installOwnerGrantsPolicy(namespaces ...string) {
@@ -73,7 +73,8 @@ func TestOwnerGrantsPolicyAsksWhatTheOwnerIsGranted(t *testing.T) {
 		"secret": "authorizer.group('').resource('secrets') " +
 			".namespace(request.namespace).name(object.metadata.name + '" +
 			strings.TrimPrefix(adminSecretName(vdi), vdi.Name) + "')",
-		"claims": "authorizer.group('vdi.desku.be').resource('vdiclaims').namespace(request.namespace)",
+		"claims":   "authorizer.group('vdi.desku.be').resource('vdiclaims').namespace(request.namespace)",
+		"pairings": "authorizer.group('vdi.desku.be').resource('vdipairings').namespace(request.namespace)",
 	} {
 		if got := strings.TrimSpace(variables[name]); got != want {
 			t.Errorf("variables.%s is %q, want %q", name, got, want)
@@ -100,6 +101,8 @@ func TestOwnerGrantsPolicyAsksWhatTheOwnerIsGranted(t *testing.T) {
 		case slices.Equal(rule.Resources, []string{"secrets"}) &&
 			slices.Equal(rule.ResourceNames, []string{adminSecretName(vdi)}):
 			granted["secret"] = append(granted["secret"], rule.Verbs...)
+		case slices.Equal(rule.Resources, []string{"vdipairings"}) && len(rule.ResourceNames) == 0:
+			granted["pairings"] = append(granted["pairings"], rule.Verbs...)
 		default:
 			t.Errorf("the owner Role has a rule the policy does not ask for: %+v", rule)
 		}
@@ -111,7 +114,7 @@ func TestOwnerGrantsPolicyAsksWhatTheOwnerIsGranted(t *testing.T) {
 	for _, rule := range role.Rules {
 		granted["claims"] = append(granted["claims"], rule.Verbs...)
 	}
-	for _, on := range []string{"desktop", "secret", "claims"} {
+	for _, on := range []string{"desktop", "secret", "claims", "pairings"} {
 		slices.Sort(asked[on])
 		slices.Sort(granted[on])
 		if !slices.Equal(asked[on], granted[on]) {
@@ -152,6 +155,7 @@ var _ = Describe("Owner grants policy", Ordered, func() {
 	rights := map[string]rbacv1.PolicyRule{
 		"rolebindings": {APIGroups: []string{rbacv1.GroupName}, Resources: []string{"rolebindings"}, Verbs: []string{"create"}},
 		"secret":       {APIGroups: []string{""}, Resources: []string{"secrets"}, Verbs: []string{"get"}},
+		"pairings":     {APIGroups: []string{group}, Resources: []string{"vdipairings"}, Verbs: []string{"create"}},
 	}
 	for _, verb := range []string{"get", "update", "patch"} {
 		rights[verb] = rbacv1.PolicyRule{APIGroups: []string{group}, Resources: []string{"vdiinstances"}, Verbs: []string{verb}}
@@ -249,9 +253,10 @@ var _ = Describe("Owner grants policy", Ordered, func() {
 
 	It("refuses the owner to whoever lacks one right of what it grants", func() {
 		for right, message := range map[string]string{
-			"get":    "spec.owner grants get on the desktop, only who holds it may set or change the owner",
-			"update": "spec.owner grants update on the desktop, only who holds it may set or change the owner",
-			"secret": "spec.owner grants get on the desktop's admin Secret, only who holds it may set or change the owner",
+			"get":      "spec.owner grants get on the desktop, only who holds it may set or change the owner",
+			"update":   "spec.owner grants update on the desktop, only who holds it may set or change the owner",
+			"secret":   "spec.owner grants get on the desktop's admin Secret, only who holds it may set or change the owner",
+			"pairings": "spec.owner grants create on pairing requests, only who holds it may set or change the owner",
 		} {
 			Expect(patch(writers[right], "shared", owner("ann"))).To(byPolicy(message), right)
 		}

@@ -116,14 +116,50 @@ func TestOnlyReadIsAggregated(t *testing.T) {
 			t.Errorf("%s is not aggregated into view", want)
 		}
 	}
-	// A desktop's pending spec.pairing.pin pairs the first Moonlight that
-	// presents it: every viewer of the namespace could take the desktop.
+	// A desktop's status.pairing names its owner's paired client and its
+	// address.
 	if viewers["vdiinstance-viewer-role"] {
-		t.Error("vdiinstance-viewer-role is aggregated into view, and with it a pending pairing PIN")
+		t.Error("vdiinstance-viewer-role is aggregated into view, and with it each desktop's paired clients")
 	}
 	// A pending request's PIN pairs the first Moonlight that presents it:
 	// every viewer of the namespace could take the desktop.
 	if viewers["vdipairing-viewer-role"] {
 		t.Error("vdipairing-viewer-role is aggregated into view, and with it every pending pairing PIN")
+	}
+}
+
+// The manager holds on pairing requests the verbs it uses, and create
+// only to put it in owner Roles. Each verb more is one more way to a
+// pending PIN, or to a request it could change under its owner.
+func TestManagerPairingVerbs(t *testing.T) {
+	role := &rbacv1.ClusterRole{}
+	if err := readManifest(filepath.Join("..", "..", "config", "rbac", "role.yaml"), role); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, rule := range role.Rules {
+		if !slices.Contains(rule.APIGroups, "vdi.desku.be") && !slices.Contains(rule.APIGroups, "*") {
+			continue
+		}
+		for _, resource := range rule.Resources {
+			if resource == "*" || strings.HasPrefix(resource, "vdipairings") {
+				got[resource] = append(got[resource], rule.Verbs...)
+			}
+		}
+	}
+	want := map[string][]string{
+		"vdipairings":        {"create", "delete", "get", "list", "watch"},
+		"vdipairings/status": {"update"},
+	}
+	for resource := range got {
+		if _, ok := want[resource]; !ok {
+			t.Errorf("the manager holds %v on %s", got[resource], resource)
+		}
+	}
+	for resource, verbs := range want {
+		slices.Sort(got[resource])
+		if !slices.Equal(got[resource], verbs) {
+			t.Errorf("the manager holds %v on %s, want %v", got[resource], resource, verbs)
+		}
 	}
 }

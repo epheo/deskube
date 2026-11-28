@@ -7,7 +7,7 @@
 # and the owner fields policy skips whoever may create desktops.
 # Only whoever holds seat on the pool named, the manager, sets, changes
 # or removes them, on create and on update, and changes the spec of a
-# pool's desktop. Its owner keeps spec.pairing.
+# pool's desktop.
 # seat is read here alone, and no role config/rbac ships but the
 # manager's grants it. Not assign: the claim editor role holds it, to
 # start, stop and release other people's claims, and with it a claim
@@ -105,7 +105,7 @@ spec:
       only the pool's manager, which holds seat on it, changes metadata.finalizers of its desktop;
       whoever may delete it removes foregroundDeletion and orphan
     reason: Forbidden
-  # One entry per spec field but pairing.
+  # One entry per spec field.
   # internal/controller/pool_fields_test.go fails on a field left out.
   - expression: "!variables.heldToPool || object.spec.?className == oldObject.spec.?className"
     message: only the pool changes spec.className of its desktop

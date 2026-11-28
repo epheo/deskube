@@ -48,9 +48,9 @@ var (
 	policyBindingFile = filepath.Join("..", "..", "config", "policy", "vdiinstance_owner_fields_binding.yaml")
 	editorRoleFile    = filepath.Join("..", "..", "config", "rbac", "vdiinstance_editor_role.yaml")
 
-	// The spec fields an owner may change on their own desktop. They
-	// start and stop it on a claim.
-	ownerMutable = map[string]bool{"pairing": true}
+	// The spec fields an owner may change on their own desktop: none.
+	// They pair with a VdiPairing, and start and stop on a claim.
+	ownerMutable = map[string]bool{}
 	// The spec field a person may change on their own claim.
 	claimMutable = map[string]bool{"running": true}
 
@@ -286,17 +286,6 @@ var _ = Describe("Owner policy", Ordered, func() {
 		}, "20s", "200ms").Should(byPolicy("spec.image"))
 	})
 
-	It("lets an owner pair their own desktop", func() {
-		Expect(patch(owner, "alice-desk", spec(map[string]any{"pairing": map[string]any{"pin": "4693"}}))).To(Succeed())
-		vdi := stored("alice-desk")
-		Expect(vdi.Spec.Pairing.PIN).To(Equal("4693"))
-
-		// A full update passes as long as only pairing moves.
-		vdi.Spec.Pairing = nil
-		Expect(owner.Update(ctx, vdi)).To(Succeed())
-		Expect(stored("alice-desk").Spec.Pairing).To(BeNil())
-	})
-
 	It("leaves the start and stop of every desktop to a claim", func() {
 		// Written here, a stop is put back by Argo CD's self-heal, after
 		// the pod and its session went.
@@ -373,9 +362,6 @@ var _ = Describe("Owner policy", Ordered, func() {
 		vdi.Spec.Running = ptr.To(false)
 		Expect(owner.Update(ctx, vdi)).To(byPolicy("spec.running"))
 
-		// Pairing is the owner's on any desktop.
-		Expect(patch(owner, "alice-pooled", spec(map[string]any{"pairing": map[string]any{"pin": "4693"}}))).To(Succeed())
-		Expect(stored("alice-pooled").Spec.Pairing.PIN).To(Equal("4693"))
 		// The pool writes it, as whoever may create desktops.
 		Expect(patch(admin, "alice-pooled", spec(map[string]any{"running": false}))).To(Succeed())
 	})
@@ -423,14 +409,10 @@ var _ = Describe("Owner policy", Ordered, func() {
 			client.MatchingFields{"metadata.name": "alice-desk"})
 		Expect(err).To(forbidden)
 
-		// bob's Moonlight waits for this PIN: alice cannot read it, and
-		// pair a client of her own first.
-		Expect(patch(admin, "bob-desk", spec(map[string]any{"pairing": map[string]any{"pin": "1357"}}))).To(Succeed())
 		Expect(owner.Get(ctx, types.NamespacedName{Name: "bob-desk", Namespace: ns}, &vdiv1alpha1.VdiInstance{})).To(forbidden)
 		// Nor a pool's desktop, made for another of its users.
 		bob := userClient("bob")
 		Expect(bob.Get(ctx, types.NamespacedName{Name: "alice-pooled", Namespace: ns}, &vdiv1alpha1.VdiInstance{})).To(forbidden)
-		Expect(stored("bob-desk").Spec.Pairing.PIN).To(Equal("1357"))
 	})
 
 	It("leaves admins free to change anything", func() {

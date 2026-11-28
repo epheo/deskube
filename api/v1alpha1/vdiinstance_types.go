@@ -104,17 +104,6 @@ type Placement struct {
 	RuntimeClassName *string `json:"runtimeClassName,omitempty"`
 }
 
-// PairingSpec carries the PIN Moonlight shows, so nobody types it inside
-// the desktop.
-type PairingSpec struct {
-	// +kubebuilder:validation:Pattern=`^[0-9]{4}$`
-	PIN string `json:"pin"`
-	// ClientName labels the paired client in Sunshine.
-	// +kubebuilder:default=moonlight
-	// +optional
-	ClientName string `json:"clientName,omitempty"`
-}
-
 // VdiInstanceSpec defines one desktop for one owner. A field it sets
 // wins over its class's; expose, stream, home and placement merge field
 // by field.
@@ -141,7 +130,8 @@ type VdiInstanceSpec struct {
 	Resources corev1.ResourceRequirements `json:"resources,omitempty"`
 	// +optional
 	Home HomeSpec `json:"home,omitempty"`
-	// Owner is the Kubernetes user allowed to read this instance and pair clients.
+	// Owner is the Kubernetes user allowed to read this instance and, with
+	// a VdiPairing, pair clients.
 	// +optional
 	Owner string `json:"owner,omitempty"`
 	// Running is the power state declared. A stopped desktop keeps its
@@ -172,10 +162,6 @@ type VdiInstanceSpec struct {
 	// Placement is an admin's one-off for this desktop, over the class's.
 	// +optional
 	Placement *Placement `json:"placement,omitempty"`
-	// Pairing approves the Moonlight client waiting for this PIN. The
-	// operator removes it once the pairing succeeded or failed.
-	// +optional
-	Pairing *PairingSpec `json:"pairing,omitempty"`
 }
 
 // VdiInstancePhase is a one word summary of the status conditions.
@@ -201,17 +187,22 @@ const (
 	PairingFailed  PairingPhase = "Failed"
 )
 
-// PairingStatus reports the last pairing request.
+// PairingStatus reports the owner's last pairing request. It never
+// carries the PIN: whoever reads a desktop, through Argo CD's UI too,
+// must not read a pending one.
 type PairingStatus struct {
-	// PIN names the request this status is about.
+	// Request names the VdiPairing this status is about. The operator
+	// deletes it once Paired or Failed.
 	// +optional
-	PIN string `json:"pin,omitempty"`
+	Request string `json:"request,omitempty"`
+	// +optional
+	ClientName string `json:"clientName,omitempty"`
 	// +optional
 	Phase PairingPhase `json:"phase,omitempty"`
 	// +optional
 	Message string `json:"message,omitempty"`
-	// RequestedAt is when the operator first saw the PIN. Moonlight gives
-	// up ten minutes later, and so does the operator.
+	// RequestedAt is when the operator first saw the request. Moonlight
+	// gives up ten minutes later, and so does the operator.
 	// +optional
 	RequestedAt *metav1.Time `json:"requestedAt,omitempty"`
 	// +optional
@@ -246,7 +237,7 @@ type VdiInstanceStatus struct {
 	// a pass sees spec.running false. No other change to the spec ends it.
 	// +optional
 	IdleStopped *metav1.Time `json:"idleStopped,omitempty"`
-	// Pairing reports the last PIN handed over in spec.pairing.
+	// Pairing reports the owner's last VdiPairing.
 	// +optional
 	Pairing *PairingStatus `json:"pairing,omitempty"`
 	// Restart is the last vdi.desku.be/restart annotation the operator

@@ -160,24 +160,10 @@ spec:
                   nested namespaces, unless the manager was given a profile to use.
                 type: boolean
               owner:
-                description: Owner is the Kubernetes user allowed to read this instance
-                  and pair clients.
-                type: string
-              pairing:
                 description: |-
-                  Pairing approves the Moonlight client waiting for this PIN. The
-                  operator removes it once the pairing succeeded or failed.
-                properties:
-                  clientName:
-                    default: moonlight
-                    description: ClientName labels the paired client in Sunshine.
-                    type: string
-                  pin:
-                    pattern: ^[0-9]{4}$
-                    type: string
-                required:
-                - pin
-                type: object
+                  Owner is the Kubernetes user allowed to read this instance and, with
+                  a VdiPairing, pair clients.
+                type: string
               placement:
                 description: Placement is an admin's one-off for this desktop, over
                   the class's.
@@ -1333,8 +1319,10 @@ spec:
                 format: int64
                 type: integer
               pairing:
-                description: Pairing reports the last PIN handed over in spec.pairing.
+                description: Pairing reports the owner's last VdiPairing.
                 properties:
+                  clientName:
+                    type: string
                   message:
                     type: string
                   pairedAt:
@@ -1343,13 +1331,15 @@ spec:
                   phase:
                     description: PairingPhase is the outcome of a pairing request.
                     type: string
-                  pin:
-                    description: PIN names the request this status is about.
+                  request:
+                    description: |-
+                      Request names the VdiPairing this status is about. The operator
+                      deletes it once Paired or Failed.
                     type: string
                   requestedAt:
                     description: |-
-                      RequestedAt is when the operator first saw the PIN. Moonlight gives
-                      up ten minutes later, and so does the operator.
+                      RequestedAt is when the operator first saw the request. Moonlight
+                      gives up ten minutes later, and so does the operator.
                     format: date-time
                     type: string
                 type: object
