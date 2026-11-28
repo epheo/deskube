@@ -1,0 +1,24 @@
+# Owners hold create on every pairing request of the namespace through
+# RBAC, which cannot limit create by name. A person asks in their own
+# name only. Nobody is exempt, admins included: a client paired with
+# another person's desktop takes it over, and help desk access takes
+# that person's consent.
+# A policy cannot read the desktop: the manager fails a request whose
+# user is not the desktop's owner.
+# The spec is immutable, so CREATE is all there is to check.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vdipairing-requester
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["vdi.desku.be"]
+      apiVersions: ["*"]
+      operations: ["CREATE"]
+      resources: ["vdipairings"]
+  validations:
+  - expression: object.spec.user == request.userInfo.username
+    message: spec.user must be your own username
+    reason: Forbidden

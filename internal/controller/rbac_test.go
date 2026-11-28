@@ -104,6 +104,9 @@ func TestOnlyReadIsAggregated(t *testing.T) {
 				slices.Contains(rule.APIGroups, "*") {
 				t.Errorf("%s is aggregated and may read Secrets", role.Name)
 			}
+			if slices.Contains(rule.Resources, "vdipairings") {
+				t.Errorf("%s is aggregated and reads pending pairing PINs", role.Name)
+			}
 		}
 	}
 	// A project repo that declares one of these kinds is read whole only
@@ -117,5 +120,10 @@ func TestOnlyReadIsAggregated(t *testing.T) {
 	// presents it: every viewer of the namespace could take the desktop.
 	if viewers["vdiinstance-viewer-role"] {
 		t.Error("vdiinstance-viewer-role is aggregated into view, and with it a pending pairing PIN")
+	}
+	// A pending request's PIN pairs the first Moonlight that presents it:
+	// every viewer of the namespace could take the desktop.
+	if viewers["vdipairing-viewer-role"] {
+		t.Error("vdipairing-viewer-role is aggregated into view, and with it every pending pairing PIN")
 	}
 }

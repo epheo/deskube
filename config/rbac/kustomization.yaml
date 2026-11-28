@@ -30,6 +30,8 @@ resources:
 - vdipool_viewer_role.yaml
 - vdiclaim_editor_role.yaml
 - vdiclaim_viewer_role.yaml
+- vdipairing_editor_role.yaml
+- vdipairing_viewer_role.yaml
 # Not a helper: pools bind their subjects to this one.
 - vdiclaim_user_role.yaml
 

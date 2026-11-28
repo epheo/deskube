@@ -1,0 +1,109 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: vdipairings.vdi.desku.be
+spec:
+  group: vdi.desku.be
+  names:
+    kind: VdiPairing
+    listKind: VdiPairingList
+    plural: vdipairings
+    singular: vdipairing
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.desktopName
+      name: Desktop
+      type: string
+    - jsonPath: .spec.user
+      name: User
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.message
+      name: Message
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          VdiPairing is a desktop owner's request to pair the Moonlight client
+          waiting for its PIN. Only its requester creates it, and only admins
+          read it: whoever reads a pending PIN may pair a client of their own.
+          The operator deletes it once Paired or Failed.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              VdiPairingSpec carries the PIN Moonlight shows, so nobody types it
+              inside the desktop.
+            properties:
+              clientName:
+                default: moonlight
+                description: ClientName labels the paired client in Sunshine.
+                type: string
+              desktopName:
+                description: DesktopName names the VdiInstance, in the request's namespace.
+                minLength: 1
+                type: string
+              pin:
+                pattern: ^[0-9]{4}$
+                type: string
+              user:
+                description: |-
+                  User is the requester's own username, and must be the desktop's
+                  spec.owner.
+                minLength: 1
+                type: string
+            required:
+            - desktopName
+            - pin
+            - user
+            type: object
+            x-kubernetes-validations:
+            - message: 'a pairing request is immutable: create another'
+              rule: self == oldSelf
+          status:
+            description: |-
+              VdiPairingStatus is the request's outcome. The desktop's
+              status.pairing keeps it once the request is deleted.
+            properties:
+              message:
+                type: string
+              phase:
+                description: PairingPhase is the outcome of a pairing request.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    selectableFields:
+    - jsonPath: .spec.desktopName
+    served: true
+    storage: true
+    subresources:
+      status: {}
