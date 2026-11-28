@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"testing"
 )
@@ -111,6 +112,71 @@ func TestPairingAPI(t *testing.T) {
 	bad := NewClient(host, webPort-OffsetWeb, "admin", "wrong")
 	if _, err := bad.PendingPairings(context.Background()); err == nil {
 		t.Fatal("bad credentials should fail")
+	}
+}
+
+// The paths and bodies are those of the Sunshine deskube-images pins,
+// v2026.1107.185223: src/confighttp.cpp at f787dcf.
+func TestUnpairAPI(t *testing.T) {
+	var calls []string
+	paired := `[{"name":"alices-laptop","uuid":"u1","enabled":true}]`
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, pass, ok := r.BasicAuth(); !ok || user != "admin" || pass != "secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		// A browser-like request without a CSRF token is refused; one with
+		// neither header is a script's.
+		if r.Header.Get("Origin") != "" || r.Header.Get("Referer") != "" {
+			http.Error(w, "Missing CSRF token", http.StatusBadRequest)
+			return
+		}
+		calls = append(calls, r.Method+" "+r.URL.Path)
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/apps/close":
+			_, _ = w.Write([]byte(`{"status":true}`))
+		case "POST /api/clients/unpair-all":
+			paired = `[]`
+			_, _ = w.Write([]byte(`{"status":true}`))
+		case "GET /api/clients/list":
+			_, _ = w.Write([]byte(`{"named_certs":` + paired + `,"status":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	host, webPort := splitHostPort(t, srv.URL)
+	c := NewClient(host, webPort-OffsetWeb, "admin", "secret")
+	ctx := context.Background()
+
+	clients, err := c.PairedClients(ctx)
+	if err != nil || len(clients) != 1 || clients[0].UUID != "u1" || clients[0].Name != "alices-laptop" {
+		t.Fatalf("%+v %v", clients, err)
+	}
+	if err := c.CloseApp(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.UnpairAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if clients, err = c.PairedClients(ctx); err != nil || len(clients) != 0 {
+		t.Fatalf("%+v %v", clients, err)
+	}
+	want := []string{"GET /api/clients/list", "POST /api/apps/close", "POST /api/clients/unpair-all", "GET /api/clients/list"}
+	if !slices.Equal(calls, want) {
+		t.Fatalf("calls %v, want %v", calls, want)
+	}
+}
+
+func TestUnpairAPIStatusFalse(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":false}`))
+	}))
+	defer srv.Close()
+	host, webPort := splitHostPort(t, srv.URL)
+	c := NewClient(host, webPort-OffsetWeb, "admin", "secret")
+	if err := c.UnpairAll(context.Background()); err == nil {
+		t.Fatal("status false should fail")
 	}
 }
 

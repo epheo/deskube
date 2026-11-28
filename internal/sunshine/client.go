@@ -200,3 +200,44 @@ func (c *Client) ApprovePairing(ctx context.Context, id, pin, name string) (bool
 	}
 	return out.Status, nil
 }
+
+// PairedClient is a Moonlight client Sunshine holds the certificate of.
+type PairedClient struct {
+	Name string `json:"name"`
+	UUID string `json:"uuid"`
+}
+
+// CloseApp ends the running app. Sunshine then ends every stream: its
+// stream loop stops once no app runs.
+func (c *Client) CloseApp(ctx context.Context) error {
+	return c.post(ctx, "/api/apps/close")
+}
+
+// UnpairAll forgets every paired client. It closes the app too.
+func (c *Client) UnpairAll(ctx context.Context) error {
+	return c.post(ctx, "/api/clients/unpair-all")
+}
+
+// PairedClients lists the clients Sunshine would let stream.
+func (c *Client) PairedClients(ctx context.Context) ([]PairedClient, error) {
+	var out struct {
+		Clients []PairedClient `json:"named_certs"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/api/clients/list", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Clients, nil
+}
+
+func (c *Client) post(ctx context.Context, path string) error {
+	var out struct {
+		Status bool `json:"status"`
+	}
+	if err := c.do(ctx, http.MethodPost, path, nil, &out); err != nil {
+		return err
+	}
+	if !out.Status {
+		return fmt.Errorf("POST %s: status false", path)
+	}
+	return nil
+}
