@@ -41,6 +41,8 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
@@ -469,6 +471,20 @@ var _ = Describe("Desktop pools", Ordered, func() {
 			meta.RemoveStatusCondition(&s.Conditions, ConditionReady)
 			s.Conditions = append(s.Conditions, cond)
 		})
+	}
+
+	// racing is the reconciler, as the manager, with its calls hooked.
+	racing := func(funcs interceptor.Funcs) *VdiInstanceReconciler {
+		GinkgoHelper()
+		u, err := testEnv.AddUser(envtest.User{Name: "pool-manager"}, nil)
+		Expect(err).NotTo(HaveOccurred())
+		config := u.Config()
+		config.QPS, config.Burst = cfg.QPS, cfg.Burst
+		c, err := client.NewWithWatch(config, client.Options{Scheme: scheme.Scheme})
+		Expect(err).NotTo(HaveOccurred())
+		raced := *r
+		raced.Client = interceptor.NewClient(c, funcs)
+		return &raced
 	}
 
 	BeforeAll(func() {
@@ -1224,6 +1240,112 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(k8sClient.Delete(ctx, pool)).To(Succeed())
 		pass("studio")
 		Expect(gone(&vdiv1alpha1.VdiClaim{}, "st2")).To(BeTrue())
+	})
+
+	It("counts a claim held before it binds it: a delete in between is refused", func() {
+		makePool("swift", vdiv1alpha1.VdiPoolSpec{Seats: 2, Warm: 1})
+		warm := warmOnes("swift")
+		Expect(warm).To(HaveLen(1))
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "sw1", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "swift", User: "pia"},
+		})).To(Succeed())
+		tried, refusal := false, error(nil)
+		raced := racing(interceptor.Funcs{
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				// The bind of the warm desktop, ready to dial the moment it is given.
+				if obj.GetName() == warm[0] && !tried {
+					tried = true
+					refusal = k8sClient.Delete(ctx, &vdiv1alpha1.VdiPool{ObjectMeta: metav1.ObjectMeta{Name: "swift", Namespace: ns}})
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		_, err := raced.reconcilePool(ctx, reconcile.Request{NamespacedName: key("swift")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(tried).To(BeTrue())
+		Expect(refusal).To(MatchError(ContainSubstring("VdiPool swift holds 1 desktop and its home")))
+		Expect(status("sw1")).To(Equal(bound(warm[0])))
+	})
+
+	It("binds nothing when a delete came before the count", func() {
+		for _, propagation := range []metav1.DeletionPropagation{
+			metav1.DeletePropagationBackground, metav1.DeletePropagationForeground,
+		} {
+			name := "gone-" + strings.ToLower(string(propagation))
+			pool := makePool(name, vdiv1alpha1.VdiPoolSpec{Seats: 1})
+			Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: name, User: "quinn"},
+			})).To(Succeed())
+			tried := false
+			raced := racing(interceptor.Funcs{
+				SubResourcePatch: func(
+					ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch,
+					opts ...client.SubResourcePatchOption,
+				) error {
+					if _, ok := obj.(*vdiv1alpha1.VdiPool); ok && !tried {
+						tried = true
+						// Nothing is held yet: it passes.
+						Expect(k8sClient.Delete(ctx, pool, client.PropagationPolicy(propagation))).To(Succeed())
+					}
+					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				},
+			})
+			result, err := raced.reconcilePool(ctx, reconcile.Request{NamespacedName: key(name)})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(tried).To(BeTrue())
+			Expect(result.RequeueAfter).To(Equal(time.Second))
+			Expect(desktops(name)).To(BeEmpty(), name)
+			Expect(getClaim(name).Status).To(BeZero(), name)
+
+			if propagation == metav1.DeletePropagationForeground {
+				// The pool waits for the garbage collector: the test plays it.
+				going := &vdiv1alpha1.VdiPool{}
+				Expect(k8sClient.Get(ctx, key(name), going)).To(Succeed())
+				pass(name)
+				Expect(desktops(name)).To(BeEmpty(), name)
+				going.Finalizers = nil
+				Expect(k8sClient.Update(ctx, going)).To(Succeed())
+			}
+			pass(name)
+			Expect(status(name)).To(Equal(vdiv1alpha1.VdiClaimStatus{
+				Phase: vdiv1alpha1.ClaimWaiting, Message: "VdiPool " + name + " does not exist",
+			}))
+		}
+	})
+
+	It("binds nothing on a cached count the pool no longer has", func() {
+		makePool("stale", vdiv1alpha1.VdiPoolSpec{Seats: 1})
+		claim("sa1", "stale", "rita")
+		cached := &vdiv1alpha1.VdiPool{}
+		Expect(k8sClient.Get(ctx, key("stale"), cached)).To(Succeed())
+		Expect(cached.Status.Held).To(Equal(int32(1)))
+		leave("sa1", "stale")
+		Expect(counts("stale").Held).To(BeZero())
+
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "sa2", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "stale", User: "sam"},
+		})).To(Succeed())
+		// The count read is the one held before: a delete now would pass.
+		raced := racing(interceptor.Funcs{
+			Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if p, ok := obj.(*vdiv1alpha1.VdiPool); ok && k == key("stale") {
+					cached.DeepCopyInto(p)
+					return nil
+				}
+				return c.Get(ctx, k, obj, opts...)
+			},
+		})
+		result, err := raced.reconcilePool(ctx, reconcile.Request{NamespacedName: key("stale")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(result.RequeueAfter).To(Equal(time.Second))
+		Expect(desktops("stale")).To(BeEmpty())
+
+		pass("stale")
+		Expect(status("sa2")).To(Equal(bound("stale-sam")))
+		Expect(counts("stale").Held).To(Equal(int32(1)))
 	})
 
 	It("lets a pool that holds warm desktops alone be deleted, and takes them with it", func() {

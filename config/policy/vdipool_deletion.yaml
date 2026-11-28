@@ -6,8 +6,9 @@
 # deletes the dependents of a pool deleted in the foreground first,
 # whatever other finalizer it carries.
 # status.held counts the claims Bound, stopped ones included. Only the
-# manager writes it. Warm desktops and waiting claims hold nobody's
-# files, and do not count.
+# manager writes it, and before it binds a claim: reportHeld in
+# internal/controller/pool.go. Warm desktops and waiting claims hold
+# nobody's files, and do not count.
 # Nobody is exempt, cluster admins included. An orphaning delete is
 # refused too: it would leave desktops nothing counts, and claims no
 # pool serves.
