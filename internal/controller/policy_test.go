@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -49,8 +50,14 @@ var (
 	// The spec fields an owner may change on their own desktop.
 	ownerMutable = map[string]bool{"running": true, "pairing": true}
 
-	specCompare       = regexp.MustCompile(`^object\.spec\.\?(\w+) == oldObject\.spec\.\?(\w+)$`)
-	finalizersCompare = "variables.mayDelete || object.metadata.?finalizers == oldObject.metadata.?finalizers"
+	specCompare = regexp.MustCompile(`^object\.spec\.\?(\w+) == oldObject\.spec\.\?(\w+)$`)
+	// The metadata a pool trusts on a desktop, and what would hold one
+	// against deletion.
+	ownerMetadataCompares = []string{
+		"variables.mayDelete || object.metadata.?finalizers == oldObject.metadata.?finalizers",
+		"object.metadata.?labels == oldObject.metadata.?labels",
+		"variables.mayDelete || object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences",
+	}
 )
 
 func readManifest(path string, into any) error {
@@ -61,36 +68,59 @@ func readManifest(path string, into any) error {
 	return yaml.Unmarshal(data, into)
 }
 
-// A spec field added later stays out of the owners' reach only if the
-// policy compares it; this fails until it does, or it is declared mutable.
-func TestOwnerPolicyCoversEverySpecField(t *testing.T) {
-	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
-	if err := readManifest(policyFile, policy); err != nil {
+// userClient returns a client that acts as the named user.
+func userClient(name string) client.Client {
+	u, err := testEnv.AddUser(envtest.User{Name: name}, nil)
+	Expect(err).NotTo(HaveOccurred())
+	config := u.Config()
+	// client-go's default of 5 requests a second makes a pass take seconds.
+	config.QPS, config.Burst = cfg.QPS, cfg.Burst
+	c, err := client.New(config, client.Options{Scheme: scheme.Scheme})
+	Expect(err).NotTo(HaveOccurred())
+	return c
+}
+
+// systemClient acts with one of the API server's bootstrap ClusterRoles.
+func systemClient(name, role string) client.Client {
+	binding := &rbacv1.ClusterRoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: name}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role},
+	}
+	Expect(k8sClient.Create(ctx, binding)).To(Succeed())
+	DeferCleanup(k8sClient.Delete, ctx, binding)
+	return userClient(name)
+}
+
+// heldSpecFields sorts a policy's validations: the spec fields kept as
+// they were, by shape's two captures, and the expressions left over.
+func heldSpecFields(t *testing.T, file string, shape *regexp.Regexp) (
+	policy *admissionregistrationv1.ValidatingAdmissionPolicy, held map[string]bool, rest []string,
+) {
+	t.Helper()
+	policy = &admissionregistrationv1.ValidatingAdmissionPolicy{}
+	if err := readManifest(file, policy); err != nil {
 		t.Fatal(err)
 	}
 	if fp := policy.Spec.FailurePolicy; fp == nil || *fp != admissionregistrationv1.Fail {
 		t.Errorf("failurePolicy %v, want Fail", fp)
 	}
-
-	compared := map[string]bool{}
-	finalizers := false
+	held = map[string]bool{}
 	for _, v := range policy.Spec.Validations {
-		m := specCompare.FindStringSubmatch(v.Expression)
-		switch {
-		case m != nil && m[1] == m[2]:
-			compared[m[1]] = true
-		case v.Expression == finalizersCompare:
-			finalizers = true
-		default:
-			t.Errorf("validation %q has a shape this test cannot vouch for", v.Expression)
+		if m := shape.FindStringSubmatch(v.Expression); m != nil && m[1] == m[2] {
+			held[m[1]] = true
+		} else {
+			rest = append(rest, v.Expression)
 		}
 	}
-	if !finalizers {
-		t.Error("the policy does not hold metadata.finalizers")
-	}
+	return policy, held, rest
+}
 
+// expectSpecHeld fails unless every field of spec is either held by the
+// policy or declared mutable, and never both.
+func expectSpecHeld(t *testing.T, spec reflect.Type, held, mutable map[string]bool) {
+	t.Helper()
 	fields := map[string]bool{}
-	spec := reflect.TypeFor[vdiv1alpha1.VdiInstanceSpec]()
 	for i := range spec.NumField() {
 		name, _, _ := strings.Cut(spec.Field(i).Tag.Get("json"), ",")
 		if name == "" || name == "-" {
@@ -98,35 +128,45 @@ func TestOwnerPolicyCoversEverySpecField(t *testing.T) {
 		}
 		fields[name] = true
 		switch {
-		case ownerMutable[name] && compared[name]:
-			t.Errorf("spec.%s is owner mutable, yet the policy holds it", name)
-		case !ownerMutable[name] && !compared[name]:
-			t.Errorf("spec.%s is neither owner mutable nor compared by the policy", name)
+		case mutable[name] && held[name]:
+			t.Errorf("spec.%s is mutable, yet the policy holds it", name)
+		case !mutable[name] && !held[name]:
+			t.Errorf("spec.%s is neither mutable nor compared by the policy", name)
 		}
 	}
-	for name := range compared {
+	for name := range held {
 		if !fields[name] {
-			t.Errorf("the policy compares spec.%s, which VdiInstanceSpec lacks", name)
+			t.Errorf("the policy compares spec.%s, which %s lacks", name, spec.Name())
 		}
 	}
-	for name := range ownerMutable {
+	for name := range mutable {
 		if !fields[name] {
-			t.Errorf("spec.%s is owner mutable, but VdiInstanceSpec lacks it", name)
+			t.Errorf("spec.%s is mutable, but %s lacks it", name, spec.Name())
 		}
 	}
+}
+
+// A spec field added later stays out of the owners' reach only if the
+// policy compares it; this fails until it does, or it is declared mutable.
+func TestOwnerPolicyCoversEverySpecField(t *testing.T) {
+	_, compared, rest := heldSpecFields(t, policyFile, specCompare)
+	for _, expression := range rest {
+		if !slices.Contains(ownerMetadataCompares, expression) {
+			t.Errorf("validation %q has a shape this test cannot vouch for", expression)
+		}
+	}
+	for _, expression := range ownerMetadataCompares {
+		if !slices.Contains(rest, expression) {
+			t.Errorf("the policy lacks %q", expression)
+		}
+	}
+	expectSpecHeld(t, reflect.TypeFor[vdiv1alpha1.VdiInstanceSpec](), compared, ownerMutable)
 }
 
 var _ = Describe("Owner policy", Ordered, func() {
 	const ns = "vdi-policy-test"
 	var owner, admin client.Client
 
-	userClient := func(name string) client.Client {
-		u, err := testEnv.AddUser(envtest.User{Name: name}, nil)
-		Expect(err).NotTo(HaveOccurred())
-		c, err := client.New(u.Config(), client.Options{Scheme: scheme.Scheme})
-		Expect(err).NotTo(HaveOccurred())
-		return c
-	}
 	create := func(obj client.Object) {
 		Expect(k8sClient.Create(ctx, obj)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, obj))).To(Succeed()) })
@@ -224,6 +264,14 @@ var _ = Describe("Owner policy", Ordered, func() {
 		Expect(patch(owner, "alice-desk", webUI)).To(byPolicy("spec.expose"))
 		finalizer := map[string]any{"metadata": map[string]any{"finalizers": []string{"example.com/keep"}}}
 		Expect(patch(owner, "alice-desk", finalizer)).To(byPolicy("metadata.finalizers"))
+		// A pool reads its desktops and who holds each from these two.
+		pool := map[string]any{"metadata": map[string]any{"labels": map[string]any{"vdi.desku.be/pool": "design"}}}
+		Expect(patch(owner, "alice-desk", pool)).To(byPolicy("metadata.labels"))
+		pooled := map[string]any{"metadata": map[string]any{"ownerReferences": []map[string]any{{
+			"apiVersion": vdiv1alpha1.GroupVersion.String(), "kind": "VdiPool", "name": "design",
+			"uid": "0b2f8a4e-6f0b-4a53-9e0c-0d3a6b7c8d9e", "controller": true,
+		}}}}
+		Expect(patch(owner, "alice-desk", pooled)).To(byPolicy("metadata.ownerReferences"))
 
 		vdi := stored("alice-desk")
 		Expect(vdi.Spec.Image).To(Equal(testImage))
@@ -232,25 +280,31 @@ var _ = Describe("Owner policy", Ordered, func() {
 		Expect(vdi.Spec.NestedSandboxes).To(BeNil())
 		Expect(vdi.Spec.Expose.WebUI).To(BeNil())
 		Expect(vdi.Finalizers).To(BeEmpty())
+		Expect(vdi.Labels).To(BeEmpty())
+		Expect(vdi.OwnerReferences).To(BeEmpty())
 	})
 
-	It("leaves the garbage collector its finalizer", func() {
+	It("leaves the garbage collector its finalizer and the owner references", func() {
 		// The API server's own role for it: delete and update on
 		// everything, create on nothing. To the policy it is no admin.
-		create(&rbacv1.ClusterRoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: "policy-collector"},
-			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "policy-collector"}},
-			RoleRef: rbacv1.RoleRef{
-				APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "system:controller:generic-garbage-collector",
-			},
-		})
-		collector := userClient("policy-collector")
+		collector := systemClient("policy-collector", "system:controller:generic-garbage-collector")
 		foreground := map[string]any{"metadata": map[string]any{"finalizers": []string{metav1.FinalizerDeleteDependents}}}
 		Eventually(func() error { return patch(collector, "bob-desk", foreground) }, "20s", "200ms").Should(Succeed())
 		// Left there, a desktop deleted in the foreground never goes.
 		Expect(patch(collector, "bob-desk", map[string]any{"metadata": map[string]any{"finalizers": nil}})).To(Succeed())
 		Expect(stored("bob-desk").Finalizers).To(BeEmpty())
+
+		pool := map[string]any{"metadata": map[string]any{"ownerReferences": []map[string]any{{
+			"apiVersion": "v1", "kind": "ConfigMap", "name": "owner", "uid": "0b2f8a4e-6f0b-4a53-9e0c-0d3a6b7c8d9e",
+		}}}}
+		Expect(patch(collector, "bob-desk", pool)).To(Succeed())
+		// As when a pool is deleted and its desktops are orphaned.
+		Expect(patch(collector, "bob-desk", map[string]any{"metadata": map[string]any{"ownerReferences": nil}})).To(Succeed())
+		Expect(stored("bob-desk").OwnerReferences).To(BeEmpty())
+
 		Expect(patch(collector, "bob-desk", spec(map[string]any{"image": "evil.example/x:1"}))).To(byPolicy("spec.image"))
+		labels := map[string]any{"metadata": map[string]any{"labels": map[string]any{"vdi.desku.be/pool": "design"}}}
+		Expect(patch(collector, "bob-desk", labels)).To(byPolicy("metadata.labels"))
 	})
 
 	It("keeps an owner off another owner's desktop", func() {

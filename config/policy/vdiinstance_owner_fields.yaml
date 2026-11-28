@@ -20,7 +20,8 @@ spec:
       .namespace(request.namespace).check('create').allowed()
   variables:
   # The garbage collector may delete any desktop and create none. It
-  # takes its own finalizer off a desktop deleted in the foreground.
+  # takes its own finalizer off a desktop deleted in the foreground,
+  # and the owner reference off one whose pool is deleted and orphans.
   - name: mayDelete
     expression: >-
       authorizer.group('vdi.desku.be').resource('vdiinstances')
@@ -67,4 +68,13 @@ spec:
   # A finalizer would let an owner hold their desktop against deletion.
   - expression: variables.mayDelete || object.metadata.?finalizers == oldObject.metadata.?finalizers
     message: only an admin may change metadata.finalizers
+    reason: Forbidden
+  # A pool reads from these which desktops are its own and who holds
+  # each. An owner who dropped the claim label would see their desktop,
+  # paired with their Moonlight, handed to the next person.
+  - expression: object.metadata.?labels == oldObject.metadata.?labels
+    message: only an admin may change metadata.labels
+    reason: Forbidden
+  - expression: variables.mayDelete || object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences
+    message: only an admin may change metadata.ownerReferences
     reason: Forbidden

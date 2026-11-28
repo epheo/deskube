@@ -211,8 +211,13 @@ A ValidatingAdmissionPolicy from `config/policy`, installed by
 `make deploy`, narrows the writes.
 Whoever may not create desktops in the namespace may change only
 `spec.running` and `spec.pairing`.
-Every other field, and the finalizers, stay with admins: whoever may
-create desktops there, the manager included.
+Every other field, the labels, the owner references and the
+finalizers stay with admins: whoever may create desktops there, the
+manager included.
+A pool reads from the labels and owner references which desktops are
+its own and who holds each.
+Whoever may delete a desktop may change its finalizers and owner
+references: the garbage collector does, and can create none.
 The policy needs Kubernetes 1.30 or later, OpenShift 4.17 or later.
 
 Owners in one namespace can list each other's desktops.
