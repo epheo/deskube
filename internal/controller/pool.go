@@ -103,6 +103,10 @@ func (r *VdiInstanceReconciler) servePool(ctx context.Context, pool *vdiv1alpha1
 	if err := r.applySeating(ctx, pool, s); err != nil {
 		return reconcile.Result{}, err
 	}
+	now := metav1.Now()
+	for i := range s.seats {
+		s.seats[i].used = lastUsed(&s.seats[i], now)
+	}
 	next, err := r.releaseUnused(ctx, pool, s)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -124,6 +128,8 @@ type seat struct {
 	desktop  *vdiv1alpha1.VdiInstance
 	position int32
 	message  string
+	// used is the claim's status.lastUsed as this pass leaves it.
+	used     *metav1.Time
 	released bool
 }
 
@@ -424,6 +430,25 @@ func personalName(pool, user string) string {
 	return pool + "-" + slug
 }
 
+// lastUsed is where releaseAfter counts from once the desktop keeps no
+// lastActive of its own. The clock starts when the claim gets its
+// desktop, and again when the claim's generation moves: its user, or
+// the idle stop, started or stopped it. It is stored with
+// observedGeneration, in one patch, so a stamp is never lost: a pass
+// that fails stamps again, later.
+// Not the desktop's Ready condition: a desktop that lost Ready days
+// before it was stopped would be dated from then, and released at once.
+func lastUsed(st *seat, now metav1.Time) *metav1.Time {
+	if st.phase != vdiv1alpha1.ClaimBound || st.desktop == nil {
+		return nil
+	}
+	seen := st.claim.Status
+	if seen.LastUsed == nil || seen.DesktopName != st.desktop.Name || seen.ObservedGeneration != st.claim.Generation {
+		return &now
+	}
+	return seen.LastUsed
+}
+
 // releaseUnused deletes the Personal claims whose desktop saw no session
 // for releaseAfter, and returns when the next one is due.
 func (r *VdiInstanceReconciler) releaseUnused(
@@ -436,10 +461,10 @@ func (r *VdiInstanceReconciler) releaseUnused(
 	var next time.Duration
 	for i := range s.seats {
 		st := &s.seats[i]
-		if st.desktop == nil {
+		if st.used == nil {
 			continue
 		}
-		left, counting := releaseIn(st.desktop, after)
+		left, counting := releaseIn(st.used, st.desktop, after)
 		if counting && left <= 0 {
 			var err error
 			if st.released, err = r.release(ctx, st, after); err != nil {
@@ -455,34 +480,42 @@ func (r *VdiInstanceReconciler) releaseUnused(
 	return next, nil
 }
 
-// releaseIn says how long a desktop may still go without a session.
-// counting is false while it has one, and while nothing dates its last.
-func releaseIn(desktop *vdiv1alpha1.VdiInstance, after time.Duration) (left time.Duration, counting bool) {
+// releaseIn says how long a desktop may still go without a session,
+// from the later of the claim's lastUsed and its own lastActive.
+// counting is false while it has a session.
+func releaseIn(
+	used *metav1.Time, desktop *vdiv1alpha1.VdiInstance, after time.Duration,
+) (left time.Duration, counting bool) {
 	if desktop.Status.SessionState == sessionBusy {
 		return 0, false
 	}
-	since := desktop.Status.LastActive
-	if since == nil && !ptr.Deref(desktop.Spec.Running, true) {
-		// A stopped desktop keeps no lastActive. Ready went False when it stopped.
-		ready := meta.FindStatusCondition(desktop.Status.Conditions, ConditionReady)
-		if ready != nil && ready.Status == metav1.ConditionFalse {
-			since = &ready.LastTransitionTime
-		}
+	since := used.Time
+	if last := desktop.Status.LastActive; last != nil && last.After(since) {
+		since = last.Time
 	}
-	if since == nil {
-		return 0, false
-	}
-	return after - time.Since(since.Time), true
+	return after - time.Since(since), true
 }
 
 // release deletes a claim, and with it a home: it decides on what the
 // API server and Sunshine say now, not on what the cache held.
 func (r *VdiInstanceReconciler) release(ctx context.Context, st *seat, after time.Duration) (bool, error) {
+	claim := &vdiv1alpha1.VdiClaim{}
+	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(st.claim), claim); err != nil {
+		return false, client.IgnoreNotFound(err)
+	}
 	desktop := &vdiv1alpha1.VdiInstance{}
 	if err := r.reader().Get(ctx, client.ObjectKeyFromObject(st.desktop), desktop); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	if left, counting := releaseIn(desktop, after); !counting || left > 0 {
+	// Its user wrote the claim since the cache saw it: the next pass decides.
+	if claim.UID != st.claim.UID || claim.Generation != st.claim.Generation {
+		return false, nil
+	}
+	used := st.used
+	if kept := claim.Status.LastUsed; kept != nil && kept.After(used.Time) {
+		used = kept
+	}
+	if left, counting := releaseIn(used, desktop, after); !counting || left > 0 {
 		return false, nil
 	}
 	if desktop.Status.Phase == vdiv1alpha1.PhaseReady {
@@ -491,8 +524,9 @@ func (r *VdiInstanceReconciler) release(ctx context.Context, st *seat, after tim
 		}
 	}
 	logf.FromContext(ctx).Info("no session for releaseAfter, deleting the claim",
-		"claim", st.claim.Name, "desktop", desktop.Name, "releaseAfter", after)
-	err := r.Delete(ctx, st.claim, client.Preconditions{UID: &st.claim.UID})
+		"claim", claim.Name, "desktop", desktop.Name, "releaseAfter", after, "lastUsed", used)
+	// Not the claim its user starts while this runs.
+	err := r.Delete(ctx, claim, client.Preconditions{UID: &claim.UID, ResourceVersion: &claim.ResourceVersion})
 	return true, client.IgnoreNotFound(err)
 }
 
@@ -502,6 +536,7 @@ func (r *VdiInstanceReconciler) reportSeat(ctx context.Context, st *seat) error 
 	}
 	want := vdiv1alpha1.VdiClaimStatus{
 		Phase: st.phase, Position: st.position, Message: st.message, ObservedGeneration: st.claim.Generation,
+		LastUsed: st.used,
 	}
 	if st.desktop != nil {
 		want.DesktopName = st.desktop.Name
@@ -512,7 +547,7 @@ func (r *VdiInstanceReconciler) reportSeat(ctx context.Context, st *seat) error 
 func (r *VdiInstanceReconciler) setClaimStatus(
 	ctx context.Context, claim *vdiv1alpha1.VdiClaim, want vdiv1alpha1.VdiClaimStatus,
 ) error {
-	if claim.Status == want {
+	if equality.Semantic.DeepEqual(claim.Status, want) {
 		return nil
 	}
 	before := claim.DeepCopy()
@@ -642,18 +677,33 @@ func poolOf(vdi *vdiv1alpha1.VdiInstance) string {
 	return ref.Name
 }
 
+// holder returns the claim that holds a pool's desktop, nil when none
+// does. The claim's status, which only the manager writes, must name
+// the desktop: a label alone is no proof.
+func (r *VdiInstanceReconciler) holder(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
+) (*vdiv1alpha1.VdiClaim, error) {
+	pool, name := poolOf(vdi), vdi.Labels[labelClaim]
+	if pool == "" || name == "" {
+		return nil, nil
+	}
+	claim := &vdiv1alpha1.VdiClaim{}
+	err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: vdi.Namespace}, claim)
+	if err != nil || !claim.DeletionTimestamp.IsZero() ||
+		claim.Status.DesktopName != vdi.Name || claim.Spec.PoolName != pool {
+		return nil, client.IgnoreNotFound(err)
+	}
+	return claim, nil
+}
+
 // idleClaim writes an idle stop where the person writes their own start
 // and stop: on the claim. A Shared desktop goes back to the pool instead.
-// The claim's status, which only the manager writes, must name the
-// desktop: a label alone is no proof.
 func (r *VdiInstanceReconciler) idleClaim(ctx context.Context, vdi *vdiv1alpha1.VdiInstance, idle time.Duration) error {
-	log := logf.FromContext(ctx).WithValues("claim", vdi.Labels[labelClaim], "idleTimeout", idle)
-	claim := &vdiv1alpha1.VdiClaim{}
-	err := r.Get(ctx, client.ObjectKey{Name: vdi.Labels[labelClaim], Namespace: vdi.Namespace}, claim)
-	if err != nil || !claim.DeletionTimestamp.IsZero() ||
-		claim.Status.DesktopName != vdi.Name || claim.Spec.PoolName != poolOf(vdi) {
-		return client.IgnoreNotFound(err)
+	claim, err := r.holder(ctx, vdi)
+	if err != nil || claim == nil {
+		return err
 	}
+	log := logf.FromContext(ctx).WithValues("claim", claim.Name, "idleTimeout", idle)
 	pool := &vdiv1alpha1.VdiPool{}
 	if err := r.Get(ctx, client.ObjectKey{Name: claim.Spec.PoolName, Namespace: vdi.Namespace}, pool); err != nil {
 		return client.IgnoreNotFound(err)
@@ -669,6 +719,29 @@ func (r *VdiInstanceReconciler) idleClaim(ctx context.Context, vdi *vdiv1alpha1.
 	stopped := client.MergeFrom(claim.DeepCopy())
 	claim.Spec.Running = ptr.To(false)
 	return r.Patch(ctx, claim, stopped)
+}
+
+// keepLastActive writes a stopping desktop's lastActive on the claim that
+// holds it, before the desktop drops it. A stop written on the claim
+// already restarted the clock there. One written on the desktop, by an
+// admin's hand, did not: without this the claim would be dated from its
+// last start, however many sessions since.
+func (r *VdiInstanceReconciler) keepLastActive(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
+	last := vdi.Status.LastActive
+	if last == nil {
+		return nil
+	}
+	claim, err := r.holder(ctx, vdi)
+	if err != nil || claim == nil {
+		return err
+	}
+	if kept := claim.Status.LastUsed; kept != nil && !last.After(kept.Time) {
+		return nil
+	}
+	// The lock keeps a stale read from moving the clock back.
+	before := client.MergeFromWithOptions(claim.DeepCopy(), client.MergeFromWithOptimisticLock{})
+	claim.Status.LastUsed = last
+	return client.IgnoreNotFound(r.Status().Patch(ctx, claim, before))
 }
 
 // poolOfClaim names the pool a claim event concerns.

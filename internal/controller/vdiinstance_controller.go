@@ -908,6 +908,9 @@ func (r *VdiInstanceReconciler) trackIdle(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, timeout *metav1.Duration, running, ready bool,
 ) (time.Duration, error) {
 	if !running {
+		if err := r.keepLastActive(ctx, vdi); err != nil {
+			return 0, err
+		}
 		vdi.Status.LastActive = nil
 		return 0, nil
 	}
