@@ -901,8 +901,9 @@ func podState(pod *corev1.Pod) (reason, message string) {
 }
 
 // trackIdle keeps lastActive fresh while a session runs and turns the
-// desktop off once it sat free for idleTimeout. It returns how long the
-// desktop may still idle, zero when no timeout applies.
+// desktop off once it sat free for idleTimeout: on its claim when a
+// pool made it, on the desktop itself otherwise. It returns how long
+// the desktop may still idle, zero when no timeout applies.
 func (r *VdiInstanceReconciler) trackIdle(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, timeout *metav1.Duration, running, ready bool,
 ) (time.Duration, error) {
@@ -911,6 +912,13 @@ func (r *VdiInstanceReconciler) trackIdle(
 		return 0, nil
 	}
 	if !ready {
+		return 0, nil
+	}
+	pool := poolOf(vdi)
+	if pool != "" && vdi.Labels[labelClaim] == "" {
+		// Nobody sits idle at a warm desktop: it stays up, and its clock
+		// starts when a claim takes it.
+		vdi.Status.LastActive = nil
 		return 0, nil
 	}
 	now := metav1.Now()
@@ -924,6 +932,9 @@ func (r *VdiInstanceReconciler) trackIdle(
 	left := timeout.Duration - now.Sub(vdi.Status.LastActive.Time)
 	if left > 0 {
 		return left, nil
+	}
+	if pool != "" {
+		return 0, r.idleClaim(ctx, vdi, timeout.Duration)
 	}
 	logf.FromContext(ctx).Info("idle timeout reached, stopping the desktop", "idleTimeout", timeout.Duration)
 	// Update returns the stored status and would wipe the one built here,
