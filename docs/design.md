@@ -78,7 +78,11 @@ The controller owns, per instance:
   one, by name, and get the admin Secret while `expose.webUI` is on.
   A pass first deletes the bindings that name a former owner: a
   missing class, or a child that fails, ends it before the rest, and
-  the former owner would read the new one's pending PIN;
+  the former owner would read the new one's pending PIN. On a desktop
+  no pool made it reads them past the cache when the cache misses: a
+  manager before 2026-11-08 left them unlabeled, out of the cache.
+  Cost: two uncached reads a pass for each such desktop without an
+  owner. Pools came after labels;
 - for a desktop no pool controls, a RoleBinding of the owner to the
   claim user role.
 

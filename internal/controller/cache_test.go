@@ -198,6 +198,48 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		Expect(*dep.Spec.Replicas).To(BeZero())
 	})
 
+	It("takes from a former owner the bindings an older manager left unlabeled", func() {
+		gone := &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "hal", Namespace: ns},
+			Spec: vdiv1alpha1.VdiInstanceSpec{
+				Image: testImage, Owner: "hal",
+				// No node port window: other specs count on the first ones.
+				Expose: vdiv1alpha1.ExposeSpec{ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, gone)).To(Succeed())
+		older := *r
+		older.Client = k8sClient
+		_, err := older.Reconcile(ctx, ctrl.Request{NamespacedName: key("hal")})
+		Expect(err).NotTo(HaveOccurred())
+		names := []string{"hal-owner", "hal-owner-claim"}
+		// As a manager before labels left them: the cache never holds them.
+		for _, name := range names {
+			b := &rbacv1.RoleBinding{}
+			Expect(k8sClient.Get(ctx, key(name), b)).To(Succeed())
+			b.Labels = nil
+			Expect(k8sClient.Update(ctx, b)).To(Succeed())
+			Eventually(func() bool {
+				return apierrors.IsNotFound(cached.Get(ctx, key(name), &rbacv1.RoleBinding{}))
+			}).Should(BeTrue())
+		}
+
+		// Another owner, and a pass that stops at a missing class.
+		Expect(k8sClient.Get(ctx, key("hal"), gone)).To(Succeed())
+		gone.Spec.Owner, gone.Spec.ClassName = "ian", "cache-gone"
+		Expect(k8sClient.Update(ctx, gone)).To(Succeed())
+		Eventually(func(g Gomega) {
+			seen := &vdiv1alpha1.VdiInstance{}
+			g.Expect(cached.Get(ctx, key("hal"), seen)).To(Succeed())
+			g.Expect(seen.Spec.Owner).To(Equal("ian"))
+		}).Should(Succeed())
+		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: key("hal")})
+		Expect(err).NotTo(HaveOccurred())
+		for _, name := range names {
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key(name), &rbacv1.RoleBinding{}))).To(BeTrue(), name)
+		}
+	})
+
 	It("adopts the unlabeled children an older manager made, in one pass", func() {
 		erin := &vdiv1alpha1.VdiInstance{
 			ObjectMeta: metav1.ObjectMeta{Name: "erin", Namespace: ns},
