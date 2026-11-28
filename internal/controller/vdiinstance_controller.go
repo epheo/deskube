@@ -110,6 +110,10 @@ type VdiInstanceReconciler struct {
 	// desktops. It overrides the profile the manager would otherwise
 	// have the Security Profiles Operator install.
 	SandboxSeccompProfile string
+	// ClaimUserRole names the ClusterRole a pool binds its subjects to
+	// for the claim verbs, DefaultClaimUserRole when empty. The manager
+	// may bind no other.
+	ClaimUserRole string
 }
 
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiinstances,verbs=get;list;watch;create;update;patch;delete

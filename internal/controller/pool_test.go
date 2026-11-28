@@ -71,6 +71,56 @@ func TestPersonalName(t *testing.T) {
 	}
 }
 
+// kustomize prefixes the ClusterRole's name and leaves the one in the
+// manager's rule alone. A manager that may not bind the role it is told
+// only shows on a cluster, as pools that entitle nobody.
+func TestClaimUserRole(t *testing.T) {
+	read := func(into any, path ...string) {
+		t.Helper()
+		if err := readManifest(filepath.Join(append([]string{"..", "..", "config"}, path...)...), into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var deployed struct {
+		NamePrefix string `json:"namePrefix"`
+	}
+	read(&deployed, "default", "kustomization.yaml")
+	shipped := &rbacv1.ClusterRole{}
+	read(shipped, "rbac", "vdiclaim_user_role.yaml")
+	if got := deployed.NamePrefix + shipped.Name; got != DefaultClaimUserRole {
+		t.Errorf("config/default deploys the claim user role as %q, the manager binds %q", got, DefaultClaimUserRole)
+	}
+	var rbac struct {
+		Resources []string `json:"resources"`
+	}
+	read(&rbac, "rbac", "kustomization.yaml")
+	if !slices.Contains(rbac.Resources, "vdiclaim_user_role.yaml") {
+		t.Error("config/rbac does not deploy the claim user role")
+	}
+
+	manager := &rbacv1.ClusterRole{}
+	read(manager, "rbac", "role.yaml")
+	binds := false
+	for _, rule := range manager.Rules {
+		if slices.Contains(rule.Resources, "clusterroles") && slices.Contains(rule.Verbs, "bind") &&
+			slices.Contains(rule.ResourceNames, DefaultClaimUserRole) {
+			binds = true
+		}
+		if !slices.Contains(rule.Resources, "vdiclaims") {
+			continue
+		}
+		// What it binds people to is not what it holds.
+		for _, verb := range []string{"create", "update", "deletecollection", "*"} {
+			if slices.Contains(rule.Verbs, verb) {
+				t.Errorf("the manager holds %s on claims, which nothing it does needs", verb)
+			}
+		}
+	}
+	if !binds {
+		t.Errorf("the manager may not bind %s", DefaultClaimUserRole)
+	}
+}
+
 func TestSeatClaims(t *testing.T) {
 	pool := &vdiv1alpha1.VdiPool{
 		ObjectMeta: metav1.ObjectMeta{Name: "p", UID: "pool"},
@@ -408,6 +458,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		DeferCleanup(k8sClient.Delete, ctx, c)
 
 		installClaimPolicy()
+		installClaimUserRole()
 		manager := managerClient("pool-manager")
 		r = &VdiInstanceReconciler{
 			Client: manager, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
@@ -494,38 +545,65 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(k8sClient.Get(ctx, key("desk"), pool)).To(Succeed())
 		role := &rbacv1.Role{}
 		Expect(k8sClient.Get(ctx, key("desk-users"), role)).To(Succeed())
+		// use on this pool and nothing else: all the manager holds to grant.
 		Expect(role.Rules).To(Equal([]rbacv1.PolicyRule{
 			{APIGroups: []string{"vdi.desku.be"}, Resources: []string{"vdipools"}, ResourceNames: []string{"desk"}, Verbs: []string{"use"}},
-			{APIGroups: []string{"vdi.desku.be"}, Resources: []string{"vdiclaims"}, Verbs: []string{"create", "get", "list", "watch", "update", "patch", "delete"}},
 		}))
-		binding := &rbacv1.RoleBinding{}
-		Expect(k8sClient.Get(ctx, key("desk-users"), binding)).To(Succeed())
-		Expect(binding.RoleRef.Name).To(Equal("desk-users"))
-		Expect(binding.Subjects).To(Equal([]rbacv1.Subject{
-			{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "pool-alice"},
-			{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "designers"},
-		}))
-		for _, obj := range []client.Object{role, binding} {
+		users, claims := &rbacv1.RoleBinding{}, &rbacv1.RoleBinding{}
+		bindings := func() {
+			GinkgoHelper()
+			Expect(k8sClient.Get(ctx, key("desk-users"), users)).To(Succeed())
+			Expect(k8sClient.Get(ctx, key("desk-claims"), claims)).To(Succeed())
+		}
+		bindings()
+		Expect(users.RoleRef).To(Equal(rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "desk-users"}))
+		// The claim verbs come from the shipped role, which the manager
+		// may bind and whose create and update it does not hold.
+		Expect(claims.RoleRef).To(Equal(rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: DefaultClaimUserRole}))
+		for _, binding := range []*rbacv1.RoleBinding{users, claims} {
+			Expect(binding.Subjects).To(Equal([]rbacv1.Subject{
+				{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "pool-alice"},
+				{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "designers"},
+			}))
+		}
+		for _, obj := range []client.Object{role, users, claims} {
 			Expect(metav1.IsControlledBy(obj, pool)).To(BeTrue())
 			// Without the label the manager's cache would not hold them.
 			Expect(obj.GetLabels()).To(HaveKeyWithValue(labelManagedBy, managedBy))
 		}
 
 		changePool("desk", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = spec.Subjects[:1] })
-		Expect(k8sClient.Get(ctx, key("desk-users"), binding)).To(Succeed())
-		Expect(binding.Subjects).To(HaveLen(1))
-		before := binding.ResourceVersion
+		bindings()
+		Expect(users.Subjects).To(HaveLen(1))
+		Expect(claims.Subjects).To(HaveLen(1))
+		before := []string{users.ResourceVersion, claims.ResourceVersion}
 		pass("desk")
-		Expect(k8sClient.Get(ctx, key("desk-users"), binding)).To(Succeed())
-		Expect(binding.ResourceVersion).To(Equal(before))
+		bindings()
+		Expect([]string{users.ResourceVersion, claims.ResourceVersion}).To(Equal(before))
 
 		// Emptied, the list takes with it what it made.
 		subjects := pool.Spec.Subjects[:1]
 		changePool("desk", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = nil })
 		Expect(gone(&rbacv1.Role{}, "desk-users")).To(BeTrue())
 		Expect(gone(&rbacv1.RoleBinding{}, "desk-users")).To(BeTrue())
+		Expect(gone(&rbacv1.RoleBinding{}, "desk-claims")).To(BeTrue())
 		changePool("desk", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Subjects = subjects })
-		Expect(gone(&rbacv1.RoleBinding{}, "desk-users")).To(BeFalse())
+		bindings()
+
+		// A binding keeps its role for life: told another role, a manager
+		// that may bind it makes the binding again.
+		elsewhere := *r
+		elsewhere.Client, elsewhere.ClaimUserRole = k8sClient, "claim-users-elsewhere"
+		for range 2 {
+			_, err := elsewhere.reconcilePool(ctx, reconcile.Request{NamespacedName: key("desk")})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		bindings()
+		Expect(claims.RoleRef.Name).To(Equal("claim-users-elsewhere"))
+		pass("desk")
+		pass("desk")
+		bindings()
+		Expect(claims.RoleRef.Name).To(Equal(DefaultClaimUserRole))
 	})
 
 	It("binds nobody for a pool that names nobody: its users are entitled elsewhere", func() {
@@ -536,23 +614,29 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(k8sClient.Create(ctx, theirs)).To(Succeed())
 		makePool("open", vdiv1alpha1.VdiPoolSpec{Seats: 1})
 		Expect(gone(&rbacv1.RoleBinding{}, "open-users")).To(BeTrue())
+		Expect(gone(&rbacv1.RoleBinding{}, "open-claims")).To(BeTrue())
 		Expect(gone(&rbacv1.Role{}, "open-users")).To(BeFalse())
 		Expect(k8sClient.Delete(ctx, theirs)).To(Succeed())
 
-		// As a platform entitles its own users: use on the pool, and the claim verbs.
-		group := vdiv1alpha1.GroupVersion.Group
+		// As a platform entitles its own users: use on the pool, and the
+		// claim verbs of the shipped role.
 		Expect(k8sClient.Create(ctx, &rbacv1.Role{
 			ObjectMeta: metav1.ObjectMeta{Name: "platform-open", Namespace: ns},
-			Rules: []rbacv1.PolicyRule{
-				{APIGroups: []string{group}, Resources: []string{"vdipools"}, ResourceNames: []string{"open"}, Verbs: []string{"use"}},
-				{APIGroups: []string{group}, Resources: []string{"vdiclaims"}, Verbs: []string{"create", "get", "delete"}},
-			},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{vdiv1alpha1.GroupVersion.Group}, Resources: []string{"vdipools"},
+				ResourceNames: []string{"open"}, Verbs: []string{"use"},
+			}},
 		})).To(Succeed())
-		Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
-			ObjectMeta: metav1.ObjectMeta{Name: "platform-open", Namespace: ns},
-			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "pool-olga"}},
-			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "platform-open"},
-		})).To(Succeed())
+		for name, ref := range map[string]rbacv1.RoleRef{
+			"platform-open":        {APIGroup: rbacv1.GroupName, Kind: "Role", Name: "platform-open"},
+			"platform-open-claims": {APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: DefaultClaimUserRole},
+		} {
+			Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "pool-olga"}},
+				RoleRef:    ref,
+			})).To(Succeed())
+		}
 		olga := userClient("pool-olga")
 		asked := func(pool string) *vdiv1alpha1.VdiClaim {
 			return &vdiv1alpha1.VdiClaim{

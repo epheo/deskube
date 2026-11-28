@@ -115,8 +115,8 @@ spec:
                 type: integer
               subjects:
                 description: |-
-                  Subjects may claim a desktop of this pool. The operator binds them
-                  to a Role in the namespace: use on this pool, and their claims.
+                  Subjects may claim a desktop of this pool. The operator binds them,
+                  in the namespace, to use on this pool and to the claim verbs.
                   Empty, the operator binds nobody: grant both elsewhere.
                 items:
                   description: |-

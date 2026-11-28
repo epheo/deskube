@@ -54,6 +54,14 @@ rules:
 - apiGroups:
   - rbac.authorization.k8s.io
   resourceNames:
+  - deskube-vdiclaim-user-role
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
   - system:openshift:scc:nested-container
   resources:
   - clusterroles
@@ -86,14 +94,11 @@ rules:
   - vdi.desku.be
   resources:
   - vdiclaims
-  - vdiinstances
   verbs:
-  - create
   - delete
   - get
   - list
   - patch
-  - update
   - watch
 - apiGroups:
   - vdi.desku.be
@@ -110,6 +115,18 @@ rules:
   - get
   - list
   - patch
+  - watch
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdiinstances
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
   - watch
 - apiGroups:
   - vdi.desku.be

@@ -21,6 +21,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -49,17 +50,31 @@ const (
 
 	// A desktop's name is its pod's hostname and a label value.
 	desktopNameMax = 63
+
+	// DefaultClaimUserRole is config/rbac/vdiclaim_user_role.yaml as
+	// config/default deploys it. kustomize prefixes a resource's own
+	// name, not a name inside a rule, so the manager's bind rule below
+	// spells it whole. TestClaimUserRole holds the file, the prefix, the
+	// rule and this name together.
+	DefaultClaimUserRole = "deskube-vdiclaim-user-role"
 )
 
-// create and update on claims, and use on pools, the manager never uses
-// itself: RBAC lets it hand a pool's users only what it holds.
+var errOtherRole = errors.New("the binding refers to another role")
+
+// A pool's users get the claim verbs from a shipped ClusterRole. The
+// manager holds bind on that one name, and so none of create and update
+// on claims, which it never uses.
+// use on pools it does hold only to grant it: use on one pool takes a
+// Role that names the pool, and RBAC lets the manager write into a Role
+// only what it holds.
 // assign is how config/policy tells it from a person: it stops and
 // releases desktops for them.
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools,verbs=get;list;watch;use;assign
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools/status,verbs=patch
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools/finalizers,verbs=update
-// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiclaims,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiclaims,verbs=get;list;watch;patch;delete
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiclaims/status,verbs=patch
+// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=deskube-vdiclaim-user-role,verbs=bind
 
 // reconcilePool seats a pool's claims on its desktops. One pass serves
 // every claim of the pool, in order, so two claims never race for a seat.
@@ -628,37 +643,46 @@ func (r *VdiInstanceReconciler) poolGone(ctx context.Context, pool client.Object
 	return nil
 }
 
-// ensurePoolRBAC entitles the pool's subjects. RBAC cannot keep a
-// person to their own claims, nor a claim to the pools its maker may
-// use: config/policy does both.
+// ensurePoolRBAC entitles the pool's subjects: use on this pool, through
+// a Role that names it, and the claim verbs, through the shipped
+// ClusterRole. RBAC cannot keep a person to their own claims, nor a
+// claim to the pools its maker may use: config/policy does both.
 func (r *VdiInstanceReconciler) ensurePoolRBAC(ctx context.Context, pool *vdiv1alpha1.VdiPool) error {
-	named := metav1.ObjectMeta{Name: pool.Name + "-users", Namespace: pool.Namespace}
-	role := &rbacv1.Role{ObjectMeta: named}
+	users := metav1.ObjectMeta{Name: pool.Name + "-users", Namespace: pool.Namespace}
+	claims := metav1.ObjectMeta{Name: pool.Name + "-claims", Namespace: pool.Namespace}
+	role := &rbacv1.Role{ObjectMeta: users}
 	if len(pool.Spec.Subjects) == 0 {
 		// Its users are entitled elsewhere, by a platform for one. A
 		// binding of nobody would still say DeskuBe decides who they are.
-		return r.deleteOwned(ctx, pool, &rbacv1.RoleBinding{ObjectMeta: named}, role)
+		return r.deleteOwned(ctx, pool,
+			&rbacv1.RoleBinding{ObjectMeta: claims}, &rbacv1.RoleBinding{ObjectMeta: users}, role)
 	}
 	if _, err := r.createOrUpdate(ctx, role, func() error {
 		labelManaged(role, "")
 		role.Labels[labelPool] = pool.Name
-		group := vdiv1alpha1.GroupVersion.Group
-		role.Rules = []rbacv1.PolicyRule{
-			{
-				APIGroups: []string{group}, Resources: []string{"vdipools"},
-				ResourceNames: []string{pool.Name}, Verbs: []string{"use"},
-			},
-			{
-				APIGroups: []string{group}, Resources: []string{"vdiclaims"},
-				Verbs: []string{"create", "get", "list", "watch", "update", "patch", "delete"},
-			},
-		}
+		role.Rules = []rbacv1.PolicyRule{{
+			APIGroups: []string{vdiv1alpha1.GroupVersion.Group}, Resources: []string{"vdipools"},
+			ResourceNames: []string{pool.Name}, Verbs: []string{"use"},
+		}}
 		return controllerutil.SetControllerReference(pool, role, r.Scheme)
 	}); err != nil {
 		return err
 	}
+	if err := r.bindSubjects(ctx, pool, users, "Role", role.Name); err != nil {
+		return err
+	}
+	return r.bindSubjects(ctx, pool, claims, "ClusterRole", cmp.Or(r.ClaimUserRole, DefaultClaimUserRole))
+}
+
+func (r *VdiInstanceReconciler) bindSubjects(
+	ctx context.Context, pool *vdiv1alpha1.VdiPool, named metav1.ObjectMeta, kind, role string,
+) error {
+	ref := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kind, Name: role}
 	binding := &rbacv1.RoleBinding{ObjectMeta: named}
 	_, err := r.createOrUpdate(ctx, binding, func() error {
+		if binding.UID != "" && binding.RoleRef != ref {
+			return errOtherRole
+		}
 		labelManaged(binding, "")
 		binding.Labels[labelPool] = pool.Name
 		binding.Subjects = nil
@@ -667,9 +691,15 @@ func (r *VdiInstanceReconciler) ensurePoolRBAC(ctx context.Context, pool *vdiv1a
 			// unchanged pool then writes nothing.
 			binding.Subjects = append(binding.Subjects, rbacv1.Subject{Kind: s.Kind, APIGroup: rbacv1.GroupName, Name: s.Name})
 		}
-		binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: role.Name}
+		binding.RoleRef = ref
 		return controllerutil.SetControllerReference(pool, binding, r.Scheme)
 	})
+	if errors.Is(err, errOtherRole) {
+		// A binding keeps its role for life. Made for the role the manager
+		// was told before, it is deleted, and made again on the pass its
+		// deletion brings.
+		return r.deleteOwned(ctx, pool, binding)
+	}
 	return err
 }
 
