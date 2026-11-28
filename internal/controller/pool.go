@@ -51,9 +51,11 @@ const (
 	desktopNameMax = 63
 )
 
-// create and update on claims, and use on pools, the manager never
-// uses itself: RBAC lets it hand a pool's users only what it holds.
-// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools,verbs=get;list;watch;use
+// create and update on claims, and use on pools, the manager never uses
+// itself: RBAC lets it hand a pool's users only what it holds.
+// assign is how config/policy tells it from a person: it stops and
+// releases desktops for them.
+// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools,verbs=get;list;watch;use;assign
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools/status,verbs=patch
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipools/finalizers,verbs=update
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiclaims,verbs=get;list;watch;create;update;patch;delete

@@ -131,6 +131,7 @@ rules:
   resources:
   - vdipools
   verbs:
+  - assign
   - get
   - list
   - use

@@ -187,8 +187,8 @@ func managerClient(name string) client.Client {
 	return userClient(name)
 }
 
-// The reconciler acts with the rights config/rbac gives the manager:
-// every spec here also proves they suffice.
+// The reconciler acts with the rights config/rbac gives the manager, and
+// under the claim policy: every spec here also proves both let it work.
 var _ = Describe("Desktop pools", Ordered, func() {
 	const (
 		ns    = "vdi-pool"
@@ -345,6 +345,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(k8sClient.Create(ctx, c)).To(Succeed())
 		DeferCleanup(k8sClient.Delete, ctx, c)
 
+		installClaimPolicy()
 		manager := managerClient("pool-manager")
 		r = &VdiInstanceReconciler{
 			Client: manager, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
@@ -368,6 +369,14 @@ var _ = Describe("Desktop pools", Ordered, func() {
 				{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "designers"},
 			},
 		})
+		// So does the policy. From here on the manager works under it.
+		alice := userClient("pool-alice")
+		Eventually(func() error {
+			return alice.Create(ctx, &vdiv1alpha1.VdiClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: "probe", Namespace: ns},
+				Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "desk", User: "someone-else"},
+			}, client.DryRunAll)
+		}, "20s", "200ms").Should(MatchError(ContainSubstring("spec.user must be your own username")))
 	})
 
 	It("refuses a pool or a claim it could not serve", func() {

@@ -49,6 +49,8 @@ var (
 
 	// The spec fields an owner may change on their own desktop.
 	ownerMutable = map[string]bool{"running": true, "pairing": true}
+	// The spec field a person may change on their own claim.
+	claimMutable = map[string]bool{"running": true}
 
 	specCompare = regexp.MustCompile(`^object\.spec\.\?(\w+) == oldObject\.spec\.\?(\w+)$`)
 	// The metadata a pool trusts on a desktop, and what would hold one
@@ -58,6 +60,10 @@ var (
 		"object.metadata.?labels == oldObject.metadata.?labels",
 		"variables.mayDelete || object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences",
 	}
+
+	claimHeld              = "request.operation == 'UPDATE' && !variables.actsForAnyone"
+	claimCompare           = regexp.MustCompile(`^!variables\.heldToRunning \|\| object\.spec\.\?(\w+) == oldObject\.spec\.\?(\w+)$`)
+	claimFinalizersCompare = "!variables.heldToRunning || object.metadata.?finalizers == oldObject.metadata.?finalizers"
 )
 
 func readManifest(path string, into any) error {
@@ -69,8 +75,8 @@ func readManifest(path string, into any) error {
 }
 
 // userClient returns a client that acts as the named user.
-func userClient(name string) client.Client {
-	u, err := testEnv.AddUser(envtest.User{Name: name}, nil)
+func userClient(name string, groups ...string) client.Client {
+	u, err := testEnv.AddUser(envtest.User{Name: name, Groups: groups}, nil)
 	Expect(err).NotTo(HaveOccurred())
 	config := u.Config()
 	// client-go's default of 5 requests a second makes a pass take seconds.
@@ -161,6 +167,25 @@ func TestOwnerPolicyCoversEverySpecField(t *testing.T) {
 		}
 	}
 	expectSpecHeld(t, reflect.TypeFor[vdiv1alpha1.VdiInstanceSpec](), compared, ownerMutable)
+}
+
+// The same for claims: a person changes running on their own, no more.
+// The specs with real users vouch for the policy's other validations.
+func TestClaimPolicyCoversEverySpecField(t *testing.T) {
+	policy, compared, rest := heldSpecFields(t, claimPolicyFile, claimCompare)
+	held := ""
+	for _, v := range policy.Spec.Variables {
+		if v.Name == "heldToRunning" {
+			held = v.Expression
+		}
+	}
+	if held != claimHeld {
+		t.Errorf("heldToRunning is %q, want %q", held, claimHeld)
+	}
+	if !slices.Contains(rest, claimFinalizersCompare) {
+		t.Error("the policy does not hold metadata.finalizers")
+	}
+	expectSpecHeld(t, reflect.TypeFor[vdiv1alpha1.VdiClaimSpec](), compared, claimMutable)
 }
 
 var _ = Describe("Owner policy", Ordered, func() {
