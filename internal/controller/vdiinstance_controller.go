@@ -760,10 +760,13 @@ func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 // class or a child that fails to apply would leave a former owner
 // reading and restarting the new owner's desktop. ensureOwnerRBAC binds
 // the new owner once the pass gets there.
+// It drops status.pairing with them, at once: the former owner's last
+// pairing names their client and its address.
 // From the cache: bindings an older manager left unlabeled reach it
 // through unlabeledSweep, once at start, not through a read per pass.
 func (r *VdiInstanceReconciler) revokeFormerOwner(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
 	owner := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: vdi.Spec.Owner}}
+	revoked := false
 	for _, name := range []string{ownerName(vdi), ownerClaimName(vdi)} {
 		binding := &rbacv1.RoleBinding{}
 		err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: vdi.Namespace}, binding)
@@ -782,8 +785,14 @@ func (r *VdiInstanceReconciler) revokeFormerOwner(ctx context.Context, vdi *vdiv
 		if client.IgnoreNotFound(err) != nil {
 			return err
 		}
+		revoked = true
 	}
-	return nil
+	if !revoked || vdi.Status.Pairing == nil {
+		return nil
+	}
+	before := vdi.DeepCopy()
+	vdi.Status.Pairing = nil
+	return r.Status().Patch(ctx, vdi, client.MergeFrom(before))
 }
 
 func (r *VdiInstanceReconciler) bindOwner(
