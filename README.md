@@ -730,6 +730,9 @@ cluster: the deskube-images README.
   another desktop of theirs grants them, and an admin deletes the
   claim. Made their own again, the desktop takes that claim again,
   `running: false` included.
+- The new owner inherits the former one's stop: if that claim held
+  the desktop stopped, `status.idleStopped` stays, and the desktop
+  stays off until the new owner's claim starts it.
 - `oc get vdiclaims --field-selector spec.desktopName=<name>` needs
   Kubernetes 1.31; the operator does not.
 - `hack/e2e-operator.sh` stops and starts its desktop through a claim,
