@@ -588,6 +588,15 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(sample.Spec.PoolName).To(Equal(pool.Name))
 		sample.Namespace = ns
 		Expect(k8sClient.Create(ctx, sample, client.DryRunAll)).To(Succeed())
+
+		desk := &vdiv1alpha1.VdiInstance{}
+		Expect(readManifest(filepath.Join(samples, "vdi_v1alpha1_vdiinstance.yaml"), desk)).To(Succeed())
+		onDesk := &vdiv1alpha1.VdiClaim{}
+		Expect(readManifest(filepath.Join(samples, "vdi_v1alpha1_vdiclaim_desktop.yaml"), onDesk)).To(Succeed())
+		Expect(onDesk.Spec.DesktopName).To(Equal(desk.Name))
+		Expect(onDesk.Spec.User).To(Equal(desk.Spec.Owner))
+		onDesk.Namespace = ns
+		Expect(k8sClient.Create(ctx, onDesk, client.DryRunAll)).To(Succeed())
 	})
 
 	It("entitles the pool's subjects to the pool and to claims", func() {

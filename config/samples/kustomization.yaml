@@ -4,4 +4,5 @@ resources:
 - vdi_v1alpha1_vdiinstance.yaml
 - vdi_v1alpha1_vdipool.yaml
 - vdi_v1alpha1_vdiclaim.yaml
+- vdi_v1alpha1_vdiclaim_desktop.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

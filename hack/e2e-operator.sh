@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Operator level proof: a VdiInstance becomes a desktop pod, its
-# spec.pairing carries the PIN, and a headless Moonlight receives video.
+# spec.pairing carries the PIN, a headless Moonlight receives video, and
+# its owner's VdiClaim stops and starts it.
 # Needs the manager running (make run or a deployment). ML=moonlight-cli
 # takes the client built locally from github.com/epheo/deskube-images.
 set -euo pipefail
@@ -16,6 +17,31 @@ GPU_LIMIT=${GPU:+", $GPU: \"1\""}
 mkdir -p "$CACHE"
 
 ml() { podman run --rm --network host -v "$CACHE:/root/.cache/moonlight:Z" -i "$ML" "$@"; }
+wait_phase() {
+  for _ in $(seq 1 60); do
+    phase=$(oc -n "$NS" get vdiinstance "$NAME" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+    [ "$phase" = "$1" ] && return 0
+    sleep 5
+  done
+  echo "  phase=$phase, want $1"
+  return 1
+}
+# The owner's start and stop. spec.running stays as declared.
+claim() {
+  oc -n "$NS" apply -f - <<EOF
+apiVersion: vdi.desku.be/v1alpha1
+kind: VdiClaim
+metadata:
+  name: $NAME
+spec:
+  desktopName: $NAME
+  user: $OWNER
+  running: $1
+EOF
+}
+
+# A claim left by a run that failed would keep the desktop stopped.
+oc -n "$NS" delete vdiclaim "$NAME" --ignore-not-found
 
 echo "== instance"
 oc -n "$NS" apply -f - <<EOF
@@ -79,6 +105,17 @@ grep -E "first audio packet|Video frames" "$WORK/stream.log"
 echo "== session state seen by the operator"
 sleep 3
 oc -n "$NS" get vdiinstance "$NAME"
+
+echo "== stop and start through a claim"
+claim false
+wait_phase Stopped
+[ "$(oc -n "$NS" get vdiclaim "$NAME" -o jsonpath='{.status.phase}')" = Bound ] || {
+  oc -n "$NS" get vdiclaim "$NAME" -o yaml | sed -n '/^status:/,$p'; exit 1; }
+[ "$(oc -n "$NS" get vdiinstance "$NAME" -o jsonpath='{.spec.running}')" = true ] || {
+  echo "spec.running was written"; exit 1; }
+claim true
+wait_phase Ready
+oc -n "$NS" delete vdiclaim "$NAME"
 echo "logs in $WORK"
 # The first packet proves little; count what arrived. A still desktop sends few frames.
 GOT=$(sed -n 's/.*Video frames received: .* s, \([0-9]*\)\..* fps.*/\1/p' "$WORK/stream.log" | head -1)

@@ -48,16 +48,16 @@ var (
 	policyBindingFile = filepath.Join("..", "..", "config", "policy", "vdiinstance_owner_fields_binding.yaml")
 	editorRoleFile    = filepath.Join("..", "..", "config", "rbac", "vdiinstance_editor_role.yaml")
 
-	// The spec fields an owner may change on their own desktop.
-	ownerMutable = map[string]bool{"running": true, "pairing": true}
+	// The spec fields an owner may change on their own desktop. They
+	// start and stop it on a claim.
+	ownerMutable = map[string]bool{"pairing": true}
 	// The spec field a person may change on their own claim.
 	claimMutable = map[string]bool{"running": true}
 
 	specCompare = regexp.MustCompile(`^object\.spec\.\?(\w+) == oldObject\.spec\.\?(\w+)$`)
-	// The metadata a pool trusts on a desktop, what would hold one
-	// against deletion, and running where a claim decides it.
+	// The metadata a pool trusts on a desktop, and what would hold one
+	// against deletion.
 	ownerOtherValidations = []string{
-		"!variables.pooled || object.spec.?running == oldObject.spec.?running",
 		"variables.mayDelete || object.metadata.?finalizers == oldObject.metadata.?finalizers",
 		"object.metadata.?labels == oldObject.metadata.?labels",
 		"variables.mayDelete || object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences",
@@ -263,18 +263,29 @@ var _ = Describe("Owner policy", Ordered, func() {
 		}, "20s", "200ms").Should(byPolicy("spec.image"))
 	})
 
-	It("lets an owner start, stop and pair their own desktop", func() {
-		Expect(patch(owner, "alice-desk", spec(map[string]any{"running": false}))).To(Succeed())
+	It("lets an owner pair their own desktop", func() {
 		Expect(patch(owner, "alice-desk", spec(map[string]any{"pairing": map[string]any{"pin": "4693"}}))).To(Succeed())
 		vdi := stored("alice-desk")
-		Expect(*vdi.Spec.Running).To(BeFalse())
 		Expect(vdi.Spec.Pairing.PIN).To(Equal("4693"))
 
-		// A full update passes as long as only those fields move.
-		vdi.Spec.Running = nil
+		// A full update passes as long as only pairing moves.
 		vdi.Spec.Pairing = nil
 		Expect(owner.Update(ctx, vdi)).To(Succeed())
+		Expect(stored("alice-desk").Spec.Pairing).To(BeNil())
+	})
+
+	It("leaves the start and stop of every desktop to a claim", func() {
+		// Written here, a stop is put back by Argo CD's self-heal, after
+		// the pod and its session went.
+		Expect(patch(owner, "alice-desk", spec(map[string]any{"running": false}))).To(byPolicy("spec.running"))
+		vdi := stored("alice-desk")
+		Expect(*vdi.Spec.Running).To(BeTrue())
+		vdi.Spec.Running = ptr.To(false)
+		Expect(owner.Update(ctx, vdi)).To(byPolicy("spec.running"))
 		Expect(*stored("alice-desk").Spec.Running).To(BeTrue())
+		// It is the power admins declare.
+		Expect(patch(admin, "alice-desk", spec(map[string]any{"running": false}))).To(Succeed())
+		Expect(patch(admin, "alice-desk", spec(map[string]any{"running": true}))).To(Succeed())
 	})
 
 	It("keeps every other field and the finalizers to admins", func() {
@@ -311,7 +322,7 @@ var _ = Describe("Owner policy", Ordered, func() {
 		Expect(vdi.OwnerReferences).To(BeEmpty())
 	})
 
-	It("leaves the start and stop of a pool's desktop to its claim", func() {
+	It("leaves the start and stop of a pool's desktop to its claim too", func() {
 		// As a pool makes one for alice.
 		pooled := &vdiv1alpha1.VdiInstance{
 			ObjectMeta: metav1.ObjectMeta{
@@ -327,27 +338,21 @@ var _ = Describe("Owner policy", Ordered, func() {
 		settings := resolve(pooled, nil)
 		r := &VdiInstanceReconciler{Client: k8sClient, Scheme: scheme.Scheme}
 		Expect(r.ensureOwnerRBAC(ctx, pooled, &settings)).To(Succeed())
-		onClaim := SatisfyAll(
-			WithTransform(apierrors.IsForbidden, BeTrue()),
-			MatchError(ContainSubstring("a pool's desktop is started and stopped on its claim, not here")),
-		)
 
 		// The pool would put running back, after the pod and its session went.
 		Eventually(func() error {
 			return patch(owner, "alice-pooled", spec(map[string]any{"running": false}))
-		}, "20s", "200ms").Should(onClaim)
+		}, "20s", "200ms").Should(byPolicy("spec.running"))
 		vdi := stored("alice-pooled")
 		Expect(*vdi.Spec.Running).To(BeTrue())
 		vdi.Spec.Running = nil
 		Expect(owner.Update(ctx, vdi)).To(Succeed())
 		vdi.Spec.Running = ptr.To(false)
-		Expect(owner.Update(ctx, vdi)).To(onClaim)
+		Expect(owner.Update(ctx, vdi)).To(byPolicy("spec.running"))
 
-		// Pairing is the owner's on any desktop, and running where no pool decides.
+		// Pairing is the owner's on any desktop.
 		Expect(patch(owner, "alice-pooled", spec(map[string]any{"pairing": map[string]any{"pin": "4693"}}))).To(Succeed())
 		Expect(stored("alice-pooled").Spec.Pairing.PIN).To(Equal("4693"))
-		Expect(patch(owner, "alice-desk", spec(map[string]any{"running": false}))).To(Succeed())
-		Expect(patch(owner, "alice-desk", spec(map[string]any{"running": true}))).To(Succeed())
 		// The pool writes it, as whoever may create desktops.
 		Expect(patch(admin, "alice-pooled", spec(map[string]any{"running": false}))).To(Succeed())
 	})
