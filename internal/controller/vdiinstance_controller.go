@@ -761,7 +761,7 @@ func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 // reading and restarting the new owner's desktop. ensureOwnerRBAC binds
 // the new owner once the pass gets there.
 // It drops status.pairing with them, at once: the former owner's last
-// pairing names their client and its address.
+// pairing, the name they gave their client among it, is theirs.
 // From the cache: bindings an older manager left unlabeled reach it
 // through unlabeledSweep, once at start, not through a read per pass.
 func (r *VdiInstanceReconciler) revokeFormerOwner(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {

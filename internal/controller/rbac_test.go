@@ -116,10 +116,9 @@ func TestOnlyReadIsAggregated(t *testing.T) {
 			t.Errorf("%s is not aggregated into view", want)
 		}
 	}
-	// A desktop's status.pairing names its owner's paired client and its
-	// address.
+	// Its reason, a pending PIN, left with VdiPairing: kept out until joining view is decided.
 	if viewers["vdiinstance-viewer-role"] {
-		t.Error("vdiinstance-viewer-role is aggregated into view, and with it each desktop's paired clients")
+		t.Error("vdiinstance-viewer-role is aggregated into view, which nobody has decided")
 	}
 	// A pending request's PIN pairs the first Moonlight that presents it:
 	// every viewer of the namespace could take the desktop.

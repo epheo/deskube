@@ -18,6 +18,8 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -48,10 +50,11 @@ type fakeSunshine struct {
 	goodPIN  string
 	approved []string
 	pins     []string
+	err      error
 }
 
 func (f *fakeSunshine) PendingPairings(context.Context) ([]sunshine.PendingPairing, error) {
-	return f.pending, nil
+	return f.pending, f.err
 }
 
 func (f *fakeSunshine) ApprovePairing(_ context.Context, id, pin, name string) (bool, error) {
@@ -175,6 +178,18 @@ var _ = Describe("Pairing", Ordered, func() {
 		}
 		walk("", u.Object, false)
 	}
+	// expectNowhere looks through the whole desktop, managed fields too.
+	expectNowhere := func(values ...string) {
+		GinkgoHelper()
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(vdiv1alpha1.GroupVersion.WithKind("VdiInstance"))
+		Expect(k8sClient.Get(ctx, key, u)).To(Succeed())
+		data, err := json.Marshal(u.Object)
+		Expect(err).NotTo(HaveOccurred())
+		for _, v := range values {
+			Expect(string(data)).NotTo(ContainSubstring(v))
+		}
+	}
 	expectNamesNoOne := func(message string) {
 		GinkgoHelper()
 		Expect(message).NotTo(BeEmpty())
@@ -201,7 +216,7 @@ var _ = Describe("Pairing", Ordered, func() {
 			}
 		}()
 
-		fake = &fakeSunshine{goodPIN: "4693", pending: []sunshine.PendingPairing{{ID: "abc", Name: "roth", Address: "100.64.0.2"}}}
+		fake = &fakeSunshine{goodPIN: "4693", pending: []sunshine.PendingPairing{{ID: "abc", Name: "roth-mbp", Address: "100.64.0.2"}}}
 		r = &VdiInstanceReconciler{
 			Client: k8sClient,
 			Scheme: scheme.Scheme,
@@ -290,11 +305,14 @@ var _ = Describe("Pairing", Ordered, func() {
 		Expect(st.Phase).To(Equal(vdiv1alpha1.PairingPaired))
 		Expect(st.Request).To(Equal("laptop"))
 		Expect(st.ClientName).To(Equal("laptop"))
-		Expect(st.Message).To(ContainSubstring("roth from 100.64.0.2"))
+		Expect(st.Message).To(Equal("paired as laptop"))
 		Expect(st.PairedAt).NotTo(BeNil())
 		Expect(fake.approved).To(ConsistOf("abc:laptop"))
 		Expect(endedAs("laptop").Phase).To(Equal(vdiv1alpha1.PairingPaired))
 		expectNoPIN("4693")
+		// Argo CD shows the desktop past RBAC, and an address says where a
+		// person is. Sunshine's name for the client is not the owner's choice.
+		expectNowhere("100.64.0.2", "roth-mbp")
 
 		Expect(fake.host).To(Equal("10.128.4.7"))
 		admin := &corev1.Secret{}
@@ -383,7 +401,7 @@ var _ = Describe("Pairing", Ordered, func() {
 	})
 
 	It("serves a request made again under the name of one already served", func() {
-		fake.pending = []sunshine.PendingPairing{{ID: "def", Name: "roth", Address: "100.64.0.2"}}
+		fake.pending = []sunshine.PendingPairing{{ID: "def", Name: "roth-mbp", Address: "100.64.0.2"}}
 		fake.approved = nil
 		// The status from before must not pass for its outcome.
 		_, vdi := reconcile()
@@ -393,6 +411,18 @@ var _ = Describe("Pairing", Ordered, func() {
 		_, vdi = reconcile()
 		Expect(fake.approved).To(ConsistOf("def:moonlight"))
 		Expect(vdi.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPaired))
+	})
+
+	It("keeps the admin API's errors to the request, off the desktop", func() {
+		fake.err = errors.New(`Get "https://10.128.4.7:32705/api/pin": dial tcp 10.128.4.7:32705: connect: connection refused`)
+		defer func() { fake.err = nil }()
+		request(alice, "unanswered", "4693", "")
+		_, vdi := reconcile()
+		Expect(vdi.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPending))
+		Expect(vdi.Status.Pairing.Message).To(Equal("Sunshine's admin API did not answer"))
+		expectNowhere("10.128.4.7")
+		// An admin reads the cause on the request.
+		Expect(stored("unanswered").Status.Message).To(ContainSubstring("connection refused"))
 	})
 
 	It("fails a request an admin withdrew", func() {

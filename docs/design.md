@@ -80,8 +80,8 @@ The controller owns, per instance:
   A pass first deletes the bindings that name a former owner: a
   missing class, or a child that fails, ends it before the rest, and
   the former owner would read and restart the new one's desktop. It
-  reads the cache alone. It drops `status.pairing` with them, which
-  names the former owner's client and its address;
+  reads the cache alone. It drops `status.pairing` with them: the
+  former owner's last pairing is theirs;
 - for a desktop no pool controls, a RoleBinding of the owner to the
   claim user role.
 
@@ -170,6 +170,14 @@ The pass, after the desktop's status is written:
   the request's final phase, then deletes it. A final request is
   never served again, so its outcome reaches the desktop first;
 - a desktop that does not exist fails its requests.
+
+`status.pairing.message` names no address, no user, and no client but
+by the name its owner chose: Argo CD shows a declared desktop to
+whoever may view its Application, past RBAC, and an address says
+where a person is. The manager logs the paired client's name and
+address, one line naming the desktop. An error's text may hold the
+pod IP or the manager's user: the desktop gets a fixed phrase, and
+the request, which only admins read, the error.
 
 `status.pairing` names the request it is about, and when it was first
 seen. A name alone would not tell a request made again under the name
@@ -277,9 +285,9 @@ Cost: the manager gets, lists and watches every VdiClass. A class holds
 no secret, only the names of pull secrets.
 `config/rbac` has viewer and editor ClusterRoles. Owners get nothing.
 Only the pool and claim viewer roles are aggregated, into `view`. The
-desktop viewer is not: it would show every viewer each desktop's
-paired client and its address. Nor the pairing viewer: it would hand
-every viewer each pending PIN. Aggregated into
+desktop viewer is not: it stayed out for the PIN a desktop no longer
+carries, until joining is decided. Nor the pairing viewer: it would
+hand every viewer each pending PIN. Aggregated into
 `admin`, the editor roles would let every namespace admin name any
 class, and have the manager bind a desktop to the nested-container
 SCC. `TestOnlyReadIsAggregated` holds that.
