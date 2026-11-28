@@ -151,5 +151,6 @@ rules:
   - assign
   - get
   - list
+  - seat
   - use
   - watch

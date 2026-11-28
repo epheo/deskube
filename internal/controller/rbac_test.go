@@ -25,6 +25,41 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 )
 
+// seat on a pool lets its holder write the labels, owner reference and
+// spec of the pool's desktops: hand a desktop, its home and its paired
+// clients to another claim. Only the manager may hold it.
+func TestOnlyTheManagerSeats(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("..", "..", "config", "rbac", "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	has := func(list []string, want string) bool {
+		return slices.Contains(list, want) || slices.Contains(list, "*")
+	}
+	managerSeats := false
+	for _, path := range files {
+		role := &rbacv1.ClusterRole{}
+		if err := readManifest(path, role); err != nil {
+			t.Fatal(err)
+		}
+		if role.Kind != "ClusterRole" {
+			continue
+		}
+		for _, rule := range role.Rules {
+			if !has(rule.APIGroups, "vdi.desku.be") || !has(rule.Resources, "vdipools") || !has(rule.Verbs, "seat") {
+				continue
+			}
+			if role.Name != "manager-role" {
+				t.Errorf("%s holds seat on pools: only the manager may", role.Name)
+			}
+			managerSeats = managerSeats || len(rule.ResourceNames) == 0
+		}
+	}
+	if !managerSeats {
+		t.Error("the manager does not hold seat on every pool: it could not write its own desktops")
+	}
+}
+
 // An aggregated role reaches everyone bound to view, edit or admin in
 // any namespace. Write on desktops or pools there would let a namespace
 // admin name any class, sandboxed and GPU ones included, and have the

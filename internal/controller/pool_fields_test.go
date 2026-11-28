@@ -48,8 +48,8 @@ var (
 
 	poolSpecCompare      = regexp.MustCompile(`^!variables\.heldToPool \|\| object\.spec\.\?(\w+) == oldObject\.spec\.\?(\w+)$`)
 	poolOtherValidations = []string{
-		"!variables.relabeled || variables.assigns",
-		"variables.refs == variables.oldRefs || variables.assigns || variables.collects",
+		"!variables.relabeled || variables.seats",
+		"variables.refs == variables.oldRefs || variables.seats || variables.collects",
 	}
 )
 
@@ -122,8 +122,9 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 			MatchError(ContainSubstring(message)),
 		)
 	}
-	relabel := byPolicy("only who may assign on the pool may set, change or remove a desktop's pool and claim labels")
-	rereference := byPolicy("only who may assign on the pool may set, change or remove a desktop's VdiPool owner reference")
+	relabel := byPolicy("only the pool's manager, which holds seat on it, sets, changes or removes a desktop's pool and claim labels")
+	rereference := byPolicy(
+		"only the pool's manager, which holds seat on it, sets, changes or removes a desktop's VdiPool owner reference")
 	poolRef := func(pool *vdiv1alpha1.VdiPool) []metav1.OwnerReference {
 		return []metav1.OwnerReference{{
 			APIVersion: vdiv1alpha1.GroupVersion.String(), Kind: "VdiPool", Name: pool.Name,
@@ -165,11 +166,22 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		installPoolFieldsPolicy(ns)
 
 		// mallory edits desktops, reads pools as view grants, and is a
-		// subject of pool one. dora edits desktops and assigns claims.
+		// subject of pool one. dora edits desktops, reads pools, and holds
+		// the shipped claim editor role, assign included.
 		bind("pf-mallory", desktopEditor,
 			rbacv1.PolicyRule{APIGroups: []string{group}, Resources: []string{"vdipools"}, Verbs: []string{"get", "list"}})
 		bind("pf-dora", desktopEditor,
-			rbacv1.PolicyRule{APIGroups: []string{group}, Resources: []string{"vdipools"}, Verbs: []string{"assign"}})
+			rbacv1.PolicyRule{APIGroups: []string{group}, Resources: []string{"vdipools"}, Verbs: []string{"get", "list"}})
+		claimEditor := &rbacv1.ClusterRole{}
+		Expect(readManifest(claimEditorRoleFile, claimEditor)).To(Succeed())
+		claimEditor.Name = "pool-fields-claim-editor"
+		Expect(k8sClient.Create(ctx, claimEditor)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, claimEditor)
+		Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "pf-dora-claims", Namespace: ns},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "pf-dora"}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: claimEditor.Name},
+		})).To(Succeed())
 		manager := managerClient("pool-fields-manager")
 		r = &VdiInstanceReconciler{
 			Client: manager, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
@@ -290,10 +302,6 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 
 		Expect(patch(alice, "one-pf-alice", spec(map[string]any{"pairing": map[string]any{"pin": "4693"}}))).To(Succeed())
 		Expect(desktop("one-pf-alice").Spec.Pairing.PIN).To(Equal("4693"))
-		// Whoever may assign on the pool, as an admin of claims may.
-		Eventually(func() error {
-			return patch(dora, "one-pf-alice", spec(map[string]any{"expose": map[string]any{"host": "desk.example.org"}}))
-		}, "20s", "200ms").Should(Succeed())
 		// The pool writes what it decides, as before.
 		p := &vdiv1alpha1.VdiPool{}
 		Expect(k8sClient.Get(ctx, key("one"), p)).To(Succeed())
@@ -301,6 +309,44 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		Expect(k8sClient.Update(ctx, p)).To(Succeed())
 		poolPass("one")
 		Expect(desktop("one-pf-alice").Spec.IdleTimeout).NotTo(BeNil())
+	})
+
+	It("keeps a pool's desktops from an admin of claims too: assign is for claims", func() {
+		// dora starts, stops and releases anyone's claim. She claims a
+		// desktop of her own the way any admin of claims may.
+		mine := &vdiv1alpha1.VdiClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "dora", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "one", User: "pf-dora"},
+		}
+		Eventually(func() error { return dora.Create(ctx, mine) }, "20s", "200ms").Should(Succeed())
+		poolPass("one")
+		Expect(claimStatus("dora").Phase).To(Equal(vdiv1alpha1.ClaimWaiting))
+
+		// Not alice's desktop, home and paired clients.
+		Expect(patch(dora, "one-pf-alice", labels(map[string]any{labelClaim: "dora", labelClaimUID: string(mine.UID)}))).
+			To(relabel)
+		for field, value := range map[string]any{
+			"image":  "registry.example/evil:1",
+			"expose": map[string]any{"host": "evil.example.org"},
+		} {
+			Expect(patch(dora, "one-pf-alice", spec(map[string]any{field: value}))).
+				To(byPolicy("only the pool changes spec."+field+" of its desktop"), field)
+		}
+		seen := &vdiv1alpha1.VdiPool{}
+		Expect(dora.Get(ctx, key("design"), seen)).To(Succeed())
+		planted := &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "design-dora", Namespace: ns, OwnerReferences: poolRef(seen),
+				Labels: map[string]string{labelPool: "design"},
+			},
+			Spec: vdiv1alpha1.VdiInstanceSpec{Image: "registry.example/evil:1"},
+		}
+		Expect(dora.Create(ctx, planted)).To(relabel)
+
+		poolPass("one")
+		Expect(desktop("one-pf-alice").Spec.Owner).To(Equal("pf-alice"))
+		Expect(claimStatus("alice").DesktopName).To(Equal("one-pf-alice"))
+		Expect(dora.Delete(ctx, mine)).To(Succeed())
 	})
 
 	It("leaves the garbage collector its finalizer, and the orphaning of a pool's desktop", func() {
@@ -331,5 +377,36 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		binding := &rbacv1.RoleBinding{}
 		Expect(k8sClient.Get(ctx, key("one-pf-alice-owner"), binding)).To(Succeed())
 		Expect(binding.Subjects).To(ConsistOf(HaveField("Name", "pf-alice")))
+	})
+
+	It("still seats, warms and hands out its desktops: the manager holds seat", func() {
+		warmOf := func() []string {
+			GinkgoHelper()
+			list := &vdiv1alpha1.VdiInstanceList{}
+			Expect(k8sClient.List(ctx, list, client.InNamespace(ns), client.MatchingLabels{labelPool: "design"})).To(Succeed())
+			var names []string
+			for i := range list.Items {
+				if d := &list.Items[i]; len(d.OwnerReferences) > 0 && d.Labels[labelClaim] == "" {
+					names = append(names, d.Name)
+				}
+			}
+			return names
+		}
+		// The one orphaned is no longer its own: it warms another.
+		poolPass("design")
+		warm := warmOf()
+		Expect(warm).To(HaveLen(1))
+		// An admin of claims claims for erin, as assign is for.
+		Expect(dora.Create(ctx, &vdiv1alpha1.VdiClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: "erin", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "design", User: "pf-erin"},
+		})).To(Succeed())
+		poolPass("design")
+		Expect(claimStatus("erin").DesktopName).To(Equal(warm[0]))
+		handed := desktop(warm[0])
+		Expect(handed.Spec.Owner).To(Equal("pf-erin"))
+		Expect(handed.Labels).To(HaveKeyWithValue(labelClaim, "erin"))
+		Expect(warmOf()).To(HaveLen(1))
+		Expect(warmOf()).NotTo(ContainElement(warm[0]))
 	})
 })
