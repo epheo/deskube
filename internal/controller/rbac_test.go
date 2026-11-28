@@ -1,0 +1,80 @@
+/*
+Copyright 2025 Thibaut Lapierre.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	rbacv1 "k8s.io/api/rbac/v1"
+)
+
+// An aggregated role reaches everyone bound to view, edit or admin in
+// any namespace. Write on desktops or pools there would let a namespace
+// admin name any class, sandboxed and GPU ones included, and have the
+// manager bind a desktop to the nested-container SCC: who runs desktops
+// is a grant the platform makes, per namespace.
+func TestOnlyReadIsAggregated(t *testing.T) {
+	dir := filepath.Join("..", "..", "config", "rbac")
+	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := map[string]bool{"get": true, "list": true, "watch": true}
+	viewers := map[string]bool{}
+	for _, path := range files {
+		role := &rbacv1.ClusterRole{}
+		if err := readManifest(path, role); err != nil {
+			t.Fatal(err)
+		}
+		if role.Kind != "ClusterRole" {
+			continue
+		}
+		aggregated := false
+		for label := range role.Labels {
+			if strings.HasPrefix(label, "rbac.authorization.k8s.io/aggregate-to-") {
+				aggregated = true
+				if label != "rbac.authorization.k8s.io/aggregate-to-view" {
+					t.Errorf("%s aggregates by %s: only view may take DeskuBe's roles", role.Name, label)
+				}
+			}
+		}
+		if !aggregated {
+			continue
+		}
+		viewers[role.Name] = true
+		for _, rule := range role.Rules {
+			for _, verb := range rule.Verbs {
+				if !read[verb] {
+					t.Errorf("%s is aggregated and grants %s on %v", role.Name, verb, rule.Resources)
+				}
+			}
+			if slices.Contains(rule.Resources, "secrets") {
+				t.Errorf("%s is aggregated and reads Secrets", role.Name)
+			}
+		}
+	}
+	// A project repo that declares one of these kinds is read whole only
+	// by whoever may list it: viewers would lose the repo, not the kind.
+	for _, want := range []string{"vdipool-viewer-role", "vdiclaim-viewer-role", "vdiinstance-viewer-role"} {
+		if !viewers[want] {
+			t.Errorf("%s is not aggregated into view", want)
+		}
+	}
+}
