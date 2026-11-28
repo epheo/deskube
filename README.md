@@ -585,6 +585,8 @@ It must not hold `*` on vdipools.
 whoever writes the repository could relabel a pool's desktop to
 another claim, change its image, or plant one of any image as a
 pool's warm desktop, all through a sync.
+Nor `*` on vdipairings: it reads every pending PIN, and whoever reads
+one may pair first.
 Argo CD's application controller holds `*` on everything by default.
 Bind it to roles scoped to what it applies, the shipped editor roles
 among them, or have it sync as such an account: Argo CD's sync
@@ -624,6 +626,9 @@ approves the waiting client through Sunshine's admin API.
   `generateName` gives each request a name of its own.
 - One request per desktop at a time: a newer one supersedes an older
   one, which is Failed and deleted.
+- Each pass settles the requests first, even one that ends early, at a
+  missing class say: another person's and superseded ones go, and the
+  owner's ten minutes after it was made.
 - The spec is immutable. Another PIN takes another request.
 - Paired or Failed, the operator deletes the request, at once: its PIN
   stays no longer than it serves. A request not used within ten
@@ -642,6 +647,11 @@ approves the waiting client through Sunshine's admin API.
   `request` names theirs.
 - A request is live only, never in git: one in git puts its PIN
   there.
+- Argo CD's orphaned resources view, `orphanedResources` on an
+  AppProject, could list VdiPairings to whoever may view an
+  Application of their namespace. Not verified. Never enable it on
+  namespaces with desktops, or exclude the kind with
+  `resource.exclusions` in `argocd-cm`.
 - `config/rbac` has viewer and editor roles for admins, aggregated
   nowhere. Whoever holds them reads every pending PIN of the
   namespace.

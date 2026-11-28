@@ -153,13 +153,23 @@ manager made would name the manager, which owns no desktop.
 A request event wakes its desktop's pass, through a cached index on
 `spec.desktopName`. Only creation and deletion: the spec is immutable,
 and the status is the manager's.
-The pass, after the desktop's status is written:
+Before anything else, as a pass may end early, at a missing class say:
 
-- serves the owner's newest open request. creationTimestamp counts in
-  seconds; of two made in one second, the one no pass served yet
-  came later;
-- fails and deletes the others: another person's, or an older one of
-  the owner's, superseded;
+- the owner's newest open request is the one served. creationTimestamp
+  counts in seconds; of two made in one second, the one no pass served
+  yet came later;
+- the others fail and go: another person's, or an older one of the
+  owner's, superseded;
+- the served one fails and goes too ten minutes after it was made;
+- the pass asks to come back by then, whatever ends it: the class
+  watch alone would not.
+
+Kept, a request holds its PIN for admins and wildcard accounts to
+read, for as long as passes end early.
+A desktop being deleted, or gone, fails all its requests.
+
+The rest waits for a full pass, after the desktop's status is written:
+
 - while the desktop is Ready, lists pending requests with
   `GET /api/pin` on the pod IP and submits the PIN to each with
   `POST /api/pin`. The first one Sunshine accepts is paired;
@@ -168,8 +178,7 @@ The pass, after the desktop's status is written:
 - writes the outcome to the desktop's `status.pairing` by merge patch:
   a conflict there cannot lose an approval Sunshine accepted. Then
   the request's final phase, then deletes it. A final request is
-  never served again, so its outcome reaches the desktop first;
-- a desktop that does not exist fails its requests.
+  never served again, so its outcome reaches the desktop first.
 
 `status.pairing.message` names no address, no user, and no client but
 by the name its owner chose: Argo CD shows a declared desktop to
@@ -179,10 +188,10 @@ address, one line naming the desktop. An error's text may hold the
 pod IP or the manager's user: the desktop gets a fixed phrase, and
 the request, which only admins read, the error.
 
-`status.pairing` names the request it is about, and when it was first
-seen. A name alone would not tell a request made again under the name
-of one already served: a final status from before a request's
-creation is another's.
+`status.pairing` names the request it is about, by name and uid, and
+when it was first seen. A name alone would not tell a request made
+again under the name of one already served; times count in seconds,
+and could not either within one.
 
 No grace before the delete: owners cannot read a request, an admin's
 watch sees its final phase, and the desktop keeps the outcome. Kept,
