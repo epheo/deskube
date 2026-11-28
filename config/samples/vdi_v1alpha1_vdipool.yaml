@@ -22,3 +22,6 @@ spec:
   # Personal only: no session for this long deletes the claim, the
   # desktop and its home.
   releaseAfter: 720h
+  # true: no desktop for a claim that holds none. The first step to
+  # remove the pool, which is refused while it holds desktops.
+  closed: false

@@ -253,7 +253,10 @@ Moonlight on it, see Owners.
   gets Ready, or when its person stops the claim.
 - Seats lowered below what is held take nobody's desktop. Nothing new
   is bound until the pool is under its seats.
-- Deleting the pool deletes its desktops and the claims it served.
+- `closed: true` gives no desktop to a claim that holds none: it
+  waits, and says the pool is closed. Those that hold one keep it.
+  A closed pool keeps no warm desktop.
+- A pool that holds desktops cannot be deleted, see Removing a pool.
 - While its class does not exist the pool makes no desktop: Ready
   False, reason `ClassNotFound`. So waits a claim whose pool does not
   exist.
@@ -261,6 +264,34 @@ Moonlight on it, see Owners.
   with a letter, 40 characters at most.
 - A username a DNS label cannot spell ends in a hash:
   `alice@example.com` gets `design-alice-example-com-ff8d9819`.
+
+### Removing a pool
+
+A pool's desktops go with it, homes included.
+So a policy from `config/policy` refuses to delete a pool while it
+holds desktops, `HELD` above 0: an admin's delete and a prune by
+Argo CD alike.
+Warm desktops and waiting claims do not hold it.
+To remove a pool, in order:
+
+1. Close it: `closed: true`, in git or by hand. Nobody gets a desktop
+   of it any more; whoever holds one keeps it.
+2. Its people delete their claims, or an admin does:
+
+       oc delete vdiclaim $(oc get vdiclaims \
+         -o jsonpath='{.items[?(@.spec.poolName=="design")].metadata.name}')
+
+   Each claim takes its desktop and its home with it.
+3. Wait for `HELD` to read 0: `oc get vdipool design`. The operator
+   counts on its next pass.
+4. Delete the pool, or remove it from git and let Argo CD prune it.
+   Its warm desktops and its waiting claims go with it.
+
+The admin needs delete on pools and on claims: the claim policy lets
+whoever may delete a pool delete its claims.
+Deleting the namespace takes everything in it, desktops included.
+Without the policy, deleting a pool deletes its desktops and their
+homes.
 
 ### Who may claim
 
@@ -486,6 +517,11 @@ cluster: the deskube-images README.
 - A PIN approves the first waiting client Sunshine accepts it for.
   Whoever can read it can race the owner's Moonlight: see Owners.
 - Pools are proven in envtest only, on no cluster yet.
+- Deleting the VdiPool or VdiInstance CRD deletes every pool or
+  desktop, homes included: the API server's cleanup of a CRD asks no
+  admission policy. Keep the CRDs out of what a GitOps tool prunes.
+- With the operator down, a pool emptied of its claims still reads
+  `HELD` above 0, and cannot be deleted until it runs.
 - A subject removed from a pool keeps their desktop, and the owner
   Role on it, until their claim is deleted or `releaseAfter` runs.
   With the list they lose `use` and the claim verbs: unless something

@@ -93,7 +93,8 @@ type VdiPoolSpec struct {
 type VdiPoolStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
-	// Held is the desktops a claim holds, stopped ones included.
+	// Held is the desktops a claim holds, stopped ones included. While
+	// it is above 0, config/policy refuses to delete the pool.
 	// +optional
 	Held int32 `json:"held"`
 	// InSession is the desktops a client streams from.

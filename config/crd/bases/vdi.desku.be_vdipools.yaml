@@ -253,7 +253,9 @@ spec:
                 format: int32
                 type: integer
               held:
-                description: Held is the desktops a claim holds, stopped ones included.
+                description: |-
+                  Held is the desktops a claim holds, stopped ones included. While
+                  it is above 0, config/policy refuses to delete the pool.
                 format: int32
                 type: integer
               inSession:
