@@ -19,7 +19,7 @@ behalf.
                 --> Role + RoleBinding for the owner
 
     VdiPool + VdiClaim --> VdiInstance (one per claim, and the warm ones)
-    VdiPool            --> Role + RoleBinding for who may claim
+    VdiPool            --> Role + RoleBindings for its subjects, when it names any
 
 The PIN in `spec.pairing` goes to Sunshine's admin API on the pod IP.
 
@@ -301,8 +301,7 @@ the claim editor carries `assign`.
 Without the policy a pool's users can claim in each other's name, and
 change and delete each other's claims.
 A pool's users can list each other's claims in the namespace.
-Removing a subject does not take their desktop back: an admin deletes
-their claim.
+Removing a subject does not take their desktop back, see Known gaps.
 
 ## Changes and sessions
 
@@ -473,6 +472,18 @@ cluster: the deskube-images README.
 - A PIN approves the first waiting client Sunshine accepts it for.
   Whoever can read it can race the owner's Moonlight: see Owners.
 - Pools are proven in envtest only, on no cluster yet.
+- A subject removed from a pool keeps their desktop, and the owner
+  Role on it, until their claim is deleted or `releaseAfter` runs.
+  With the list they lose `use` and the claim verbs: unless something
+  else grants those, they can neither start, stop nor give back, and
+  an admin deletes the claim.
+  Asking the API server whether each claim's user still holds `use`
+  would catch a removed User, not a Group: its members are not known.
+- `spec.owner` makes the manager a deputy: whoever may create or
+  update a VdiInstance has it bind any user to the owner Role in the
+  namespace, with no right to create a RoleBinding themselves.
+  `spec.subjects` of a pool is checked for that right; `spec.owner`
+  is not yet.
 - A desktop deleted and made again under its name reports `HomeApply`
   until garbage collection has removed the old home.
 
