@@ -19,6 +19,9 @@ package controller
 import (
 	"context"
 	"errors"
+	"net/http"
+	"strings"
+	"sync"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -29,6 +32,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
@@ -42,8 +46,9 @@ import (
 var _ = Describe("The manager's cache", Ordered, func() {
 	const ns = "vdi-cache"
 	var (
-		cached client.Client
-		r      *VdiInstanceReconciler
+		informers cache.Cache
+		cached    client.Client
+		r         *VdiInstanceReconciler
 	)
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Name: name, Namespace: ns} }
 	fresh := func(obj client.Object) client.Object { return obj.DeepCopyObject().(client.Object) }
@@ -66,7 +71,8 @@ var _ = Describe("The manager's cache", Ordered, func() {
 	BeforeAll(func() {
 		cacheCtx, stop := context.WithCancel(ctx)
 		DeferCleanup(stop)
-		informers, err := cache.New(cfg, cache.Options{Scheme: scheme.Scheme, ByObject: CacheByObject()})
+		var err error
+		informers, err = cache.New(cfg, cache.Options{Scheme: scheme.Scheme, ByObject: CacheByObject()})
 		Expect(err).NotTo(HaveOccurred())
 		go func() {
 			defer GinkgoRecover()
@@ -236,4 +242,96 @@ var _ = Describe("The manager's cache", Ordered, func() {
 			Expect(child.GetResourceVersion()).To(Equal(versions[i]), child.GetName())
 		}
 	})
+
+	It("asks the API server nothing of a sandbox identity a desktop does not have", func() {
+		var (
+			mu    sync.Mutex
+			asked []string
+		)
+		traced := rest.CopyConfig(cfg)
+		traced.Wrap(func(next http.RoundTripper) http.RoundTripper {
+			return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(req.URL.Path, "/fay-desktop") {
+					mu.Lock()
+					asked = append(asked, req.Method+" "+req.URL.Path)
+					mu.Unlock()
+				}
+				return next.RoundTrip(req)
+			})
+		})
+		calls := func() []string {
+			mu.Lock()
+			defer mu.Unlock()
+			defer func() { asked = nil }()
+			return asked
+		}
+		var err error
+		tracing := *r
+		tracing.Client, err = client.New(traced, client.Options{Scheme: scheme.Scheme, Cache: &client.CacheOptions{Reader: informers}})
+		Expect(err).NotTo(HaveOccurred())
+		tracing.APIReader, err = client.New(traced, client.Options{Scheme: scheme.Scheme})
+		Expect(err).NotTo(HaveOccurred())
+		pass := func() {
+			GinkgoHelper()
+			_, err := tracing.Reconcile(ctx, ctrl.Request{NamespacedName: key("fay")})
+			Expect(err).NotTo(HaveOccurred())
+		}
+		sandboxed := func(on bool) {
+			GinkgoHelper()
+			fay := &vdiv1alpha1.VdiInstance{}
+			Expect(k8sClient.Get(ctx, key("fay"), fay)).To(Succeed())
+			fay.Spec.NestedSandboxes = ptr.To(on)
+			Expect(k8sClient.Update(ctx, fay)).To(Succeed())
+			Eventually(func(g Gomega) {
+				g.Expect(cached.Get(ctx, key("fay"), fay)).To(Succeed())
+				g.Expect(fay.Spec.NestedSandboxes).To(Equal(ptr.To(on)))
+			}).Should(Succeed())
+		}
+		identity := func(c client.Reader) []error {
+			return []error{
+				c.Get(ctx, key("fay-desktop"), &corev1.ServiceAccount{}),
+				c.Get(ctx, key("fay-desktop"), &rbacv1.RoleBinding{}),
+			}
+		}
+		gone := func(errs []error) bool {
+			return apierrors.IsNotFound(errs[0]) && apierrors.IsNotFound(errs[1])
+		}
+
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "fay", Namespace: ns},
+			Spec: vdiv1alpha1.VdiInstanceSpec{
+				Image: testImage,
+				// No node port window: other specs count on the first ones.
+				Expose: vdiv1alpha1.ExposeSpec{ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer}},
+			},
+		})).To(Succeed())
+		Eventually(func() error { return cached.Get(ctx, key("fay"), &vdiv1alpha1.VdiInstance{}) }).Should(Succeed())
+		for range 3 {
+			pass()
+		}
+		Expect(k8sClient.Get(ctx, key("fay"), &appsv1.Deployment{})).To(Succeed())
+		Expect(calls()).To(BeEmpty())
+
+		sandboxed(true)
+		pass()
+		Expect(identity(k8sClient)).To(HaveEach(Succeed()))
+		Eventually(func() []error { return identity(cached) }).Should(HaveEach(Succeed()))
+		calls()
+
+		// Turned off, it loses both at once.
+		sandboxed(false)
+		pass()
+		Expect(gone(identity(k8sClient))).To(BeTrue())
+		Expect(calls()).To(ConsistOf(
+			"DELETE /api/v1/namespaces/vdi-cache/serviceaccounts/fay-desktop",
+			"DELETE /apis/rbac.authorization.k8s.io/v1/namespaces/vdi-cache/rolebindings/fay-desktop",
+		))
+		Eventually(func() bool { return gone(identity(cached)) }).Should(BeTrue())
+		pass()
+		Expect(calls()).To(BeEmpty())
+	})
 })
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
