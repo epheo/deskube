@@ -5,3 +5,5 @@ resources:
 - vdiinstance_owner_fields_binding.yaml
 - vdiclaim_entitlement.yaml
 - vdiclaim_entitlement_binding.yaml
+- vdipool_subjects.yaml
+- vdipool_subjects_binding.yaml

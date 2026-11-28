@@ -419,6 +419,21 @@ bind.
 - A binding keeps its role for life: told another role, the manager
   deletes the binding it made and makes it again.
 
+The subjects policy, `config/policy/vdipool_subjects.yaml`, applies to
+create and update of pools.
+The manager binds whoever `spec.subjects` names, with its own rights.
+Unchecked, the right to edit a pool was the right to entitle anyone
+to the pool and to every claim verb of the namespace: the manager as
+a confused deputy.
+Setting or changing the list now takes the right to create a
+RoleBinding in the namespace, asked of the authorizer. An emptied
+list counts as a change. Any other field, and a pool whose list stays
+as it was, takes no more than the right to write pools.
+Cost: RBAC asks more of whoever creates a RoleBinding, that they hold
+what the role grants or may bind it. The policy does not: someone who
+may create RoleBindings and holds neither gets through a pool what
+RBAC would refuse them.
+
 The claim policy, `config/policy/vdiclaim_entitlement.yaml`, applies
 to create, update and delete of claims.
 
