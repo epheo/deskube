@@ -486,6 +486,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		DeferCleanup(k8sClient.Delete, ctx, c)
 
 		installClaimPolicy()
+		installPoolDeletionPolicy()
 		installClaimUserRole()
 		manager := managerClient("pool-manager")
 		r = &VdiInstanceReconciler{
@@ -1186,29 +1187,78 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(warmOnes("closing")).To(HaveLen(1))
 	})
 
-	It("takes its desktops and its claims with it when deleted", func() {
-		pool := makePool("gone", vdiv1alpha1.VdiPoolSpec{Seats: 2, Warm: 1})
-		claim("g1", "gone", "mona")
-		Expect(k8sClient.Get(ctx, key("gone"), pool)).To(Succeed())
-		owned := desktops("gone")
+	It("refuses to delete a pool while a claim holds a desktop of it", func() {
+		pool := makePool("studio", vdiv1alpha1.VdiPoolSpec{Seats: 1})
+		claim("st1", "studio", "mona")
+		claim("st2", "studio", "nils")
+		Expect(counts("studio")).To(Equal(vdiv1alpha1.VdiPoolStatus{Held: 1, Waiting: 1}))
+		refused := SatisfyAll(
+			WithTransform(apierrors.IsForbidden, BeTrue()),
+			MatchError(ContainSubstring("ValidatingAdmissionPolicy")),
+			MatchError(ContainSubstring("VdiPool studio holds 1 desktop and its home: "+
+				"set spec.closed, delete its VdiClaims, then the pool")),
+		)
+		// The policy takes effect a moment after it is created. Nobody is
+		// exempt by a verb: this client is a cluster admin.
+		Eventually(func() error { return k8sClient.Delete(ctx, pool, client.DryRunAll) }, "20s", "200ms").Should(refused)
+		// Stopped, a desktop still holds its home.
+		setRunning("st1", "studio", false)
+		for _, propagation := range []metav1.DeletionPropagation{
+			metav1.DeletePropagationBackground, metav1.DeletePropagationForeground, metav1.DeletePropagationOrphan,
+		} {
+			Expect(k8sClient.Delete(ctx, pool, client.PropagationPolicy(propagation))).To(refused, string(propagation))
+		}
+		Expect(desktop("studio-mona").DeletionTimestamp).To(BeNil())
+
+		// Emptied for good: closed first, or the next in line takes the seat.
+		changePool("studio", func(spec *vdiv1alpha1.VdiPoolSpec) { spec.Closed = true })
+		Expect(k8sClient.Delete(ctx, getClaim("st1"))).To(Succeed())
+		// Until a pass counts it given back.
+		Expect(k8sClient.Delete(ctx, pool, client.DryRunAll)).To(refused)
+		pass("studio")
+		collect("studio")
+		Expect(gone(&vdiv1alpha1.VdiInstance{}, "studio-mona")).To(BeTrue())
+		// A waiting claim holds nothing.
+		Expect(status("st2").Phase).To(Equal(vdiv1alpha1.ClaimWaiting))
+		Expect(counts("studio")).To(Equal(vdiv1alpha1.VdiPoolStatus{Free: 1, Waiting: 1}))
+		Expect(k8sClient.Delete(ctx, pool)).To(Succeed())
+		pass("studio")
+		Expect(gone(&vdiv1alpha1.VdiClaim{}, "st2")).To(BeTrue())
+	})
+
+	It("lets a pool that holds warm desktops alone be deleted, and takes them with it", func() {
+		pool := makePool("spare", vdiv1alpha1.VdiPoolSpec{Seats: 2, Warm: 2})
+		Expect(counts("spare")).To(Equal(vdiv1alpha1.VdiPoolStatus{Warm: 2}))
+		Expect(k8sClient.Get(ctx, key("spare"), pool)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, pool)).To(Succeed())
+		pass("spare")
+		// Garbage collection deletes what the pool controls. envtest runs
+		// none: the test plays it.
+		owned := desktops("spare")
 		Expect(owned).To(HaveLen(2))
-		// Garbage collection deletes what the pool controls.
 		for i := range owned {
 			Expect(metav1.IsControlledBy(&owned[i], pool)).To(BeTrue())
+			Expect(k8sClient.Delete(ctx, &owned[i])).To(Succeed())
 		}
-		// A claim for a pool that was never there.
+	})
+
+	It("lets a pool no pass has served be deleted", func() {
+		fresh := &vdiv1alpha1.VdiPool{
+			ObjectMeta: metav1.ObjectMeta{Name: "fresh", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiPoolSpec{ClassName: class, Seats: 1},
+		}
+		Expect(k8sClient.Create(ctx, fresh)).To(Succeed())
+		Expect(poolStatus("fresh").Held).To(BeZero())
+		Expect(k8sClient.Delete(ctx, fresh)).To(Succeed())
+	})
+
+	It("keeps a claim for a pool yet to come, and says why it waits", func() {
 		c := &vdiv1alpha1.VdiClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: "early", Namespace: ns},
 			Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "to-come", User: "mona"},
 		}
 		Expect(k8sClient.Create(ctx, c)).To(Succeed())
 		Expect(poolOfClaim(ctx, c)).To(ConsistOf(reconcile.Request{NamespacedName: key("to-come")}))
-
-		Expect(k8sClient.Delete(ctx, pool)).To(Succeed())
-		pass("gone")
-		Expect(gone(&vdiv1alpha1.VdiClaim{}, "g1")).To(BeTrue())
-
-		// No pool ever served it: it waits, and says for what.
 		pass("to-come")
 		Expect(status("early")).To(Equal(vdiv1alpha1.VdiClaimStatus{
 			Phase: vdiv1alpha1.ClaimWaiting, Message: "VdiPool to-come does not exist",
