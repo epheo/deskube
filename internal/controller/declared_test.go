@@ -333,13 +333,21 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		}
 		Expect(subjects("moving-desk-owner")).To(ConsistOf(HaveField("Name", "declared-ada")))
 		Expect(subjects("moving-desk-owner-claim")).To(ConsistOf(HaveField("Name", "declared-ada")))
+		d := desktop("moving-desk")
+		d.Status.Pairing = &vdiv1alpha1.PairingStatus{
+			Request: "ada-laptop", ClientName: "laptop", Phase: vdiv1alpha1.PairingPaired,
+			Message: "paired ada-pc from 100.64.0.9", RequestedAt: &metav1.Time{Time: time.Now()},
+		}
+		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
 
 		// The pass stops at the missing class, before the owner's RBAC.
-		d := desktop("moving-desk")
+		d = desktop("moving-desk")
 		d.Spec.Owner, d.Spec.ClassName = "declared-ben", "declared-gone"
 		Expect(k8sClient.Update(ctx, d)).To(Succeed())
 		pass("moving-desk")
 		Expect(desktop("moving-desk").Status.Conditions).To(ContainElement(HaveField("Reason", "ClassNotFound")))
+		// ada's client and its address are not ben's to read.
+		Expect(desktop("moving-desk").Status.Pairing).To(BeNil())
 		Expect(subjects("moving-desk-owner")).To(BeEmpty())
 		Expect(subjects("moving-desk-owner-claim")).To(BeEmpty())
 		Eventually(func() error {
