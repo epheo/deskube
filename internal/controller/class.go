@@ -119,8 +119,10 @@ func (r *VdiInstanceReconciler) classOf(
 // waitForClass reports the missing class. A desktop not started stays
 // so, a running one keeps its pod, and only stopping still works. The
 // class watch brings the instance back.
-func (r *VdiInstanceReconciler) waitForClass(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) (ctrl.Result, error) {
-	if vdi.Spec.Running != nil && !*vdi.Spec.Running {
+func (r *VdiInstanceReconciler) waitForClass(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, running bool,
+) (ctrl.Result, error) {
+	if !running {
 		if err := r.stopDeployment(ctx, vdi); err != nil {
 			return ctrl.Result{}, err
 		}

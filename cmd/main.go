@@ -96,7 +96,8 @@ func main() {
 			"the built in one, and leaves those desktops without a filter where that operator is absent.")
 	var claimUserRole string
 	flag.StringVar(&claimUserRole, "claim-user-role", controller.DefaultClaimUserRole,
-		"ClusterRole a pool binds its subjects to for the claim verbs. The manager needs bind on it by name: "+
+		"ClusterRole a pool binds its subjects to for the claim verbs, and a declared desktop its owner. "+
+			"The manager needs bind on it by name: "+
 			"deployed under another name prefix, change both this and that rule.")
 	flag.Parse()
 

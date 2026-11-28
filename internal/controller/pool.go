@@ -748,7 +748,11 @@ func (r *VdiInstanceReconciler) ensurePoolRBAC(ctx context.Context, pool *vdiv1a
 	if err := r.bindSubjects(ctx, pool, users, "Role", role.Name); err != nil {
 		return err
 	}
-	return r.bindSubjects(ctx, pool, claims, "ClusterRole", cmp.Or(r.ClaimUserRole, DefaultClaimUserRole))
+	return r.bindSubjects(ctx, pool, claims, "ClusterRole", r.claimUserRole())
+}
+
+func (r *VdiInstanceReconciler) claimUserRole() string {
+	return cmp.Or(r.ClaimUserRole, DefaultClaimUserRole)
 }
 
 func (r *VdiInstanceReconciler) bindSubjects(
