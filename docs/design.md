@@ -347,11 +347,19 @@ applies to create and update of desktops, by anyone:
   The deletion policy refuses a pool's deletion while it holds a
   desktop, so the collector orphans warm desktops alone.
 - `metadata.finalizers` of a pool's desktop change only by the manager,
-  and by the garbage collector removing those a delete put there,
-  foregroundDeletion and orphan. A finalizer an editor added to a held
-  desktop hung its foreground delete at give back: the seat stayed
-  leaving and the home stayed. The owner fields policy holds them for
-  owners, not for whoever may create desktops. Annotations stay free.
+  and by whoever may delete the desktop removing those a delete put
+  there, foregroundDeletion and orphan: that only completes a delete
+  they could have sent in the background. A finalizer an editor added
+  to a held desktop hung its foreground delete at give back: the seat
+  stayed leaving and the home stayed. The owner fields policy holds
+  them for owners, not for whoever may create desktops. Annotations
+  stay free.
+  Not by the collector's name: a controller manager without
+  `--use-service-account-credentials`, upstream's default, runs every
+  controller as `system:kube-controller-manager`. Read by name, its
+  collector hung every give-back, Argo CD's foreground prune of a
+  pool, and a namespace deletion that held such desktops. Its name
+  is kept for dropping a VdiPool reference alone.
 
 `seat` is a verb on pools only this policy reads, and only the
 manager's role grants. It changes nothing else, so the manager holding

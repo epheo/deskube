@@ -16,6 +16,10 @@
 # The garbage collector drops the reference of a pool deleted with
 # orphan propagation. It is named: a role of its verbs is no proof, and
 # a desktop dropped by another is no longer served by its pool.
+# Whoever may delete a desktop removes the finalizers a delete put
+# there: a collector without its own name, as a controller manager
+# without --use-service-account-credentials runs it, completes
+# give-backs and foreground prunes.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -71,11 +75,14 @@ spec:
     expression: object.metadata.?finalizers.orValue([])
   - name: oldFinalizers
     expression: "request.operation == 'UPDATE' ? oldObject.metadata.?finalizers.orValue([]) : []"
-  # It removes what a delete put there, and adds none.
+  # Removing what a delete put there only completes a delete its
+  # remover could have sent in the background. It adds none.
   - name: unfinalizes
     expression: >-
-      variables.collector && variables.finalizers.all(f, f in variables.oldFinalizers) &&
-      variables.oldFinalizers.all(f, f in variables.finalizers || f in ['foregroundDeletion', 'orphan'])
+      variables.finalizers.all(f, f in variables.oldFinalizers) &&
+      variables.oldFinalizers.all(f, f in variables.finalizers || f in ['foregroundDeletion', 'orphan']) &&
+      authorizer.group('vdi.desku.be').resource('vdiinstances')
+      .namespace(request.namespace).name(request.name).check('delete').allowed()
   # Read as internal/controller pooledBy reads it: the label or the reference.
   - name: wasPooled
     expression: >-
@@ -96,7 +103,7 @@ spec:
       !variables.heldToPool || variables.finalizers == variables.oldFinalizers || variables.unfinalizes
     message: >-
       only the pool's manager, which holds seat on it, changes metadata.finalizers of its desktop;
-      the garbage collector removes its own
+      whoever may delete it removes foregroundDeletion and orphan
     reason: Forbidden
   # One entry per spec field but pairing.
   # internal/controller/pool_fields_test.go fails on a field left out.

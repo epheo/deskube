@@ -676,10 +676,15 @@ cluster: the deskube-images README.
 ## Known gaps
 
 - The garbage collector is known by its name,
-  `system:serviceaccount:kube-system:generic-garbage-collector`: the
-  controller manager must run with `--use-service-account-credentials`.
-  OpenShift, MicroShift and kubeadm do. Without it, giving back a pool's
-  desktop hangs on its finalizer.
+  `system:serviceaccount:kube-system:generic-garbage-collector`, to
+  orphan a pool's desktops: the controller manager runs it so with
+  `--use-service-account-credentials`. OpenShift, MicroShift and
+  kubeadm do; upstream's default does not. Without it, only a pool's
+  delete with orphan propagation hangs, until an admin drops the
+  reference. Rare: a pool that holds desktops is not deleted, so only
+  warm ones are orphaned. Give-backs, foreground prunes and namespace
+  deletions complete: whoever may delete a desktop removes the
+  finalizers a delete put there.
 - Whoever may create a pool may name any class, sandboxed and GPU
   ones included: no class is limited to some namespaces yet.
 - A pending `spec.pairing.pin` is read by whoever may read the
