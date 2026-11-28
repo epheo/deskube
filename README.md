@@ -261,9 +261,18 @@ Moonlight on it, see Owners.
 
 ### Who may claim
 
+There are two ways to entitle people to a pool.
+
 `spec.subjects` names Users and Groups.
 The operator binds them to a Role in the namespace: the verb `use` on
 this pool, and create, read, update, patch and delete on claims.
+
+Or leave `spec.subjects` empty and grant the same yourself, as a
+platform does for its own users: `use` on the pool by name, and the
+claim verbs in its namespace.
+The operator then makes no Role and no RoleBinding for the pool, and
+removes those it made when the list is emptied.
+
 RBAC cannot keep a person to their own claims, nor to the pools they
 may use. A second policy from `config/policy` does:
 

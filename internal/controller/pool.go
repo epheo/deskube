@@ -634,6 +634,11 @@ func (r *VdiInstanceReconciler) poolGone(ctx context.Context, pool client.Object
 func (r *VdiInstanceReconciler) ensurePoolRBAC(ctx context.Context, pool *vdiv1alpha1.VdiPool) error {
 	named := metav1.ObjectMeta{Name: pool.Name + "-users", Namespace: pool.Namespace}
 	role := &rbacv1.Role{ObjectMeta: named}
+	if len(pool.Spec.Subjects) == 0 {
+		// Its users are entitled elsewhere, by a platform for one. A
+		// binding of nobody would still say DeskuBe decides who they are.
+		return r.deleteOwned(ctx, pool, &rbacv1.RoleBinding{ObjectMeta: named}, role)
+	}
 	if _, err := r.createOrUpdate(ctx, role, func() error {
 		labelManaged(role, "")
 		role.Labels[labelPool] = pool.Name
@@ -666,6 +671,23 @@ func (r *VdiInstanceReconciler) ensurePoolRBAC(ctx context.Context, pool *vdiv1a
 		return controllerutil.SetControllerReference(pool, binding, r.Scheme)
 	})
 	return err
+}
+
+// deleteOwned deletes what the pool made under these names, and nothing
+// else that bears them.
+func (r *VdiInstanceReconciler) deleteOwned(
+	ctx context.Context, pool *vdiv1alpha1.VdiPool, objs ...client.Object,
+) error {
+	for _, obj := range objs {
+		err := r.Get(ctx, client.ObjectKeyFromObject(obj), obj)
+		if err == nil && metav1.IsControlledBy(obj, pool) {
+			err = r.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())})
+		}
+		if client.IgnoreNotFound(err) != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // poolOf names the pool that made a desktop, empty for one made by hand.
