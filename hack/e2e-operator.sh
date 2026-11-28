@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Operator level proof: a VdiInstance becomes a desktop pod, its
-# spec.pairing carries the PIN, a headless Moonlight receives video, and
+# Operator level proof: a VdiInstance becomes a desktop pod, its owner's
+# VdiPairing carries the PIN, a headless Moonlight receives video, and
 # its owner's VdiClaim stops and starts it.
 # Needs the manager running (make run or a deployment). ML=moonlight-cli
 # takes the client built locally from github.com/epheo/deskube-images.
@@ -67,7 +67,7 @@ done
 [ "$phase" = Ready ] || { oc -n "$NS" get vdiinstance "$NAME" -o yaml | sed -n '/^status:/,$p'; exit 1; }
 HOST=${addr%:*}; PORT=${addr##*:}
 
-echo "== pair through spec.pairing"
+echo "== pair through a VdiPairing"
 ml pair -port "$PORT" "$HOST" > "$WORK/pair.log" 2>&1 &
 PAIR=$!
 PIN=""
@@ -82,13 +82,25 @@ if grep -q "Already paired" "$WORK/pair.log"; then
   # The pairing lives in the home volume and outlives the pod.
   echo "  client already paired, nothing to approve"
 else
-  oc -n "$NS" patch vdiinstance "$NAME" --type=merge \
-    -p "{\"spec\":{\"pairing\":{\"pin\":\"$PIN\",\"clientName\":\"e2e\"}}}"
-  # status.pairing may still report an earlier PIN.
+  # create, not apply: apply reads the request first, and only admins may.
+  REQ=$(oc -n "$NS" create -o name -f - <<EOF
+apiVersion: vdi.desku.be/v1alpha1
+kind: VdiPairing
+metadata:
+  generateName: $NAME-
+spec:
+  desktopName: $NAME
+  user: $OWNER
+  pin: "$PIN"
+  clientName: e2e
+EOF
+)
+  REQ=${REQ#*/}
+  # status.pairing may still report an earlier request.
   for _ in $(seq 1 30); do
-    ppin=$(oc -n "$NS" get vdiinstance "$NAME" -o jsonpath='{.status.pairing.pin}' 2>/dev/null || true)
+    preq=$(oc -n "$NS" get vdiinstance "$NAME" -o jsonpath='{.status.pairing.request}' 2>/dev/null || true)
     pphase=$(oc -n "$NS" get vdiinstance "$NAME" -o jsonpath='{.status.pairing.phase}' 2>/dev/null || true)
-    [ "$ppin" = "$PIN" ] && { [ "$pphase" = Paired ] || [ "$pphase" = Failed ]; } && break
+    [ "$preq" = "$REQ" ] && { [ "$pphase" = Paired ] || [ "$pphase" = Failed ]; } && break
     sleep 2
   done
   oc -n "$NS" get vdiinstance "$NAME" -o jsonpath='{.status.pairing}{"\n"}'
