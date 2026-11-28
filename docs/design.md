@@ -461,7 +461,17 @@ cache would not hold them.
 
 Not done:
 
-- A subject removed from a pool keeps the desktop they hold.
+- A subject removed from a pool keeps the desktop they hold, and the
+  owner Role on it, until their claim is deleted or releaseAfter runs.
+  They lose the claim verbs with `use`, so giving back is an admin's
+  to do unless something else grants them.
+  The pool does not look at entitlement after a claim is bound. A
+  SubjectAccessReview for `use`, per claim, would catch a removed
+  User. Not a Group: the review needs the user's groups, which only
+  their requests carry.
+- `spec.owner` of a VdiInstance has the deputy the subjects policy
+  closes for pools: whoever may write a desktop has the manager bind
+  any user to its owner Role.
 - A Shared claim stopped by its user holds its seat until deleted.
 - Nothing ran on a cluster. envtest runs no garbage collector: that a
   deleted desktop's home goes, and a deleted pool's desktops, rests on
