@@ -159,6 +159,10 @@ func (r *VdiInstanceReconciler) reconcile(ctx context.Context, vdi *vdiv1alpha1.
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if claim != nil || !ptr.Deref(vdi.Spec.Running, true) {
+		// A claim decides now, or git turned the desktop off: the idle stop is over.
+		vdi.Status.IdleStopped = nil
+	}
 	running := wantsRunning(vdi, claim)
 	class, err := r.classOf(ctx, vdi)
 	if apierrors.IsNotFound(err) {
@@ -244,7 +248,7 @@ func (r *VdiInstanceReconciler) reconcile(ctx context.Context, vdi *vdiv1alpha1.
 	if err := r.ensureOwnerRBAC(ctx, vdi, &settings); err != nil {
 		return ctrl.Result{}, err
 	}
-	result, err := r.updateStatus(ctx, vdi, &settings, running, dep, svc, live)
+	result, err := r.updateStatus(ctx, vdi, &settings, claim, running, dep, svc, live)
 	if err != nil {
 		return result, err
 	}
@@ -789,8 +793,8 @@ var verbsRead = []string{"get", "list", "watch"}
 // this pass, when there was one: the status then shows what the change
 // was decided on.
 func (r *VdiInstanceReconciler) updateStatus(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, running bool,
-	dep *appsv1.Deployment, svc *corev1.Service, live *sessionRead,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
+	claim *vdiv1alpha1.VdiClaim, running bool, dep *appsv1.Deployment, svc *corev1.Service, live *sessionRead,
 ) (ctrl.Result, error) {
 	vdi.Status.AdminSecret = adminSecretName(vdi)
 	vdi.Status.ObservedGeneration = vdi.Generation
@@ -832,11 +836,11 @@ func (r *VdiInstanceReconciler) updateStatus(
 	ready := podReady && streaming && host != ""
 	setCondition(vdi, ConditionReady, ready, "Aggregate", "")
 
-	idleLeft, err := r.trackIdle(ctx, vdi, settings.IdleTimeout, running, ready)
+	idleLeft, stopped, err := r.trackIdle(ctx, vdi, claim, settings.IdleTimeout, running, ready)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	running = running && ptr.Deref(vdi.Spec.Running, true)
+	running = running && !stopped
 	vdi.Status.Phase = phase(running, ready, pod)
 
 	if err := r.Status().Update(ctx, vdi); err != nil {
@@ -925,25 +929,29 @@ func podState(pod *corev1.Pod) (reason, message string) {
 }
 
 // trackIdle keeps lastActive fresh while a session runs and turns the
-// desktop off once it sat free for idleTimeout: on its claim when a
-// pool made it, on the desktop itself otherwise. It returns how long
-// the desktop may still idle, zero when no timeout applies.
+// desktop off once it sat free for idleTimeout: on the claim that holds
+// it, through its pool for a pool's desktop, and in its status when no
+// claim holds it. Never on spec.running: written there, the stop is put
+// back by Argo CD's self-heal, which starts the desktop again.
+// It returns how long the desktop may still idle, zero when no timeout
+// applies, and whether it stopped the desktop this pass.
 func (r *VdiInstanceReconciler) trackIdle(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, timeout *metav1.Duration, running, ready bool,
-) (time.Duration, error) {
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, claim *vdiv1alpha1.VdiClaim,
+	timeout *metav1.Duration, running, ready bool,
+) (left time.Duration, stopped bool, err error) {
 	if !running {
 		vdi.Status.LastActive = nil
-		return 0, nil
+		return 0, false, nil
 	}
 	if !ready {
-		return 0, nil
+		return 0, false, nil
 	}
 	pool := poolOf(vdi)
 	if pool != "" && vdi.Labels[labelClaim] == "" {
 		// Nobody sits idle at a warm desktop: it stays up, and its clock
 		// starts when a claim takes it.
 		vdi.Status.LastActive = nil
-		return 0, nil
+		return 0, false, nil
 	}
 	now := metav1.Now()
 	if vdi.Status.SessionState == sessionBusy || vdi.Status.LastActive == nil {
@@ -951,28 +959,28 @@ func (r *VdiInstanceReconciler) trackIdle(
 	}
 	// Zero is how a desktop turns off its class's timeout.
 	if timeout == nil || timeout.Duration <= 0 || vdi.Status.SessionState != sessionFree {
-		return 0, nil
+		return 0, false, nil
 	}
-	left := timeout.Duration - now.Sub(vdi.Status.LastActive.Time)
-	if left > 0 {
-		return left, nil
+	if left = timeout.Duration - now.Sub(vdi.Status.LastActive.Time); left > 0 {
+		return left, false, nil
 	}
 	if pool != "" {
-		return 0, r.idleClaim(ctx, vdi, timeout.Duration)
+		// The pool carries the stop to the desktop, or gives it back.
+		return 0, false, r.idleClaim(ctx, vdi, timeout.Duration)
 	}
-	logf.FromContext(ctx).Info("idle timeout reached, stopping the desktop", "idleTimeout", timeout.Duration)
-	// Update returns the stored status and would wipe the one built here,
-	// so the spec change goes through a copy.
-	stopped := vdi.DeepCopy()
-	stopped.Spec.Running = ptr.To(false)
-	if err := r.Update(ctx, stopped); err != nil {
-		return 0, err
+	log := logf.FromContext(ctx).WithValues("idleTimeout", timeout.Duration)
+	if claim != nil {
+		log.Info("idle timeout reached, stopping the claim", "claim", claim.Name)
+		if err := r.stopClaim(ctx, claim); err != nil {
+			return 0, false, err
+		}
+	} else {
+		log.Info("idle timeout reached, stopping the desktop")
+		vdi.Status.IdleStopped = &now
 	}
-	vdi.ResourceVersion = stopped.ResourceVersion
-	vdi.Spec.Running = ptr.To(false)
 	message := "stopped after " + timeout.Duration.String() + " without a session"
 	setCondition(vdi, ConditionReady, false, "IdleShutdown", message)
-	return 0, nil
+	return 0, true, nil
 }
 
 // Waiting reasons a retry does not cure on its own.

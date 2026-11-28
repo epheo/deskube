@@ -486,6 +486,10 @@ func (in *VdiInstanceStatus) DeepCopyInto(out *VdiInstanceStatus) {
 		in, out := &in.LastActive, &out.LastActive
 		*out = (*in).DeepCopy()
 	}
+	if in.IdleStopped != nil {
+		in, out := &in.IdleStopped, &out.IdleStopped
+		*out = (*in).DeepCopy()
+	}
 	if in.Pairing != nil {
 		in, out := &in.Pairing, &out.Pairing
 		*out = new(PairingStatus)

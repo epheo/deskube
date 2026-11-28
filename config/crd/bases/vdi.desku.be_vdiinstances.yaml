@@ -117,9 +117,10 @@ spec:
                 type: object
               idleTimeout:
                 description: |-
-                  IdleTimeout stops the desktop after this long without a session.
-                  The operator sets running to false; set it back to true to resume.
-                  0s never stops it, even when its class sets a timeout.
+                  IdleTimeout stops the desktop after this long without a session:
+                  running false on the claim that holds it, else status.idleStopped.
+                  A claim with running true resumes it. 0s never stops it, even when
+                  its class sets a timeout.
                 type: string
               image:
                 description: Image is the desktop's container image, its class's when
@@ -1216,8 +1217,10 @@ spec:
                 type: object
               running:
                 default: true
-                description: Running is the desired power state. A stopped desktop
-                  keeps its home.
+                description: |-
+                  Running is the power state declared. A stopped desktop keeps its
+                  home. Its owner stops it on top with a VdiClaim that names it. The
+                  operator writes it only on a pool's desktop, from the pool's claim.
                 type: boolean
               stream:
                 description: StreamSpec is passed to the session inside the desktop.
@@ -1313,6 +1316,13 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              idleStopped:
+                description: |-
+                  IdleStopped is when the idle stop turned off a desktop no claim
+                  holds. It stays off until a claim holds it, or spec.running is
+                  set to false.
+                format: date-time
+                type: string
               lastActive:
                 description: LastActive is when a session was last seen, or when the
                   desktop became Ready.

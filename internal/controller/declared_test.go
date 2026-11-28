@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -109,6 +110,41 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		data, err := json.Marshal(map[string]any{"spec": map[string]any{"running": value}})
 		Expect(err).NotTo(HaveOccurred())
 		Expect(c.Patch(ctx, onDesk(name, "", ""), client.RawPatch(types.MergePatchType, data))).To(Succeed())
+	}
+	// envtest runs no kubelet and no deployment controller: the test plays both.
+	scaled := func(name string, ready int32) {
+		GinkgoHelper()
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key(name), dep)).To(Succeed())
+		dep.Status.Replicas, dep.Status.ReadyReplicas = ready, ready
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+	}
+	startPod := func(name string) {
+		GinkgoHelper()
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: ns, Labels: map[string]string{labelInstance: name}},
+			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: containerName, Image: testImage}}},
+		}
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod.Status.PodIP = "10.128.0.11"
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		scaled(name, 1)
+		probe = &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}
+		pass(name)
+		Expect(desktop(name).Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
+	}
+	stopPod := func(name string) {
+		GinkgoHelper()
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: ns}}
+		Expect(k8sClient.Delete(ctx, pod, client.GracePeriodSeconds(0))).To(Succeed())
+		scaled(name, 0)
+		pass(name)
+	}
+	idleFor := func(name string, d time.Duration) {
+		GinkgoHelper()
+		vdi := desktop(name)
+		vdi.Status.LastActive = &metav1.Time{Time: time.Now().Add(-d)}
+		Expect(k8sClient.Status().Update(ctx, vdi)).To(Succeed())
 	}
 	byPolicy := func(message string) OmegaMatcher {
 		return SatisfyAll(
@@ -312,5 +348,58 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		Expect(ada.Delete(ctx, onDesk("ada", "", ""))).To(Succeed())
 		pass("ada-desk")
 		Expect(replicas("ada-desk")).To(Equal(int32(1)))
+	})
+
+	It("stops an idle desktop no claim holds in its status, and its owner's claim wakes it", func() {
+		d := desktop("ada-desk")
+		d.Spec.IdleTimeout = &metav1.Duration{Duration: time.Minute}
+		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		startPod("ada-desk")
+		declared := desktop("ada-desk")
+
+		idleFor("ada-desk", 2*time.Minute)
+		pass("ada-desk")
+		d = desktop("ada-desk")
+		Expect(d.Status.IdleStopped.Time).To(BeTemporally("~", time.Now(), 10*time.Second))
+		Expect(d.Status.Phase).To(Equal(vdiv1alpha1.PhaseStopping))
+		// Nothing for Argo CD's self-heal to put back.
+		Expect(d.Spec).To(Equal(declared.Spec))
+		Expect(d.Generation).To(Equal(declared.Generation))
+		pass("ada-desk")
+		Expect(replicas("ada-desk")).To(BeZero())
+		stopPod("ada-desk")
+		Expect(desktop("ada-desk").Status.Phase).To(Equal(vdiv1alpha1.PhaseStopped))
+		// It stays off, pass after pass.
+		pass("ada-desk")
+		Expect(replicas("ada-desk")).To(BeZero())
+
+		Expect(ada.Create(ctx, onDesk("ada", "ada-desk", "declared-ada"))).To(Succeed())
+		pass("ada-desk")
+		Expect(desktop("ada-desk").Status.IdleStopped).To(BeNil())
+		Expect(replicas("ada-desk")).To(Equal(int32(1)))
+		Expect(status("ada")).To(Equal(bound("ada-desk", 1)))
+	})
+
+	It("stops an idle desktop on its owner's claim, not on the desktop", func() {
+		startPod("ada-desk")
+		declared := desktop("ada-desk")
+		idleFor("ada-desk", 2*time.Minute)
+		pass("ada-desk")
+		c := &vdiv1alpha1.VdiClaim{}
+		Expect(k8sClient.Get(ctx, key("ada"), c)).To(Succeed())
+		Expect(*c.Spec.Running).To(BeFalse())
+		d := desktop("ada-desk")
+		Expect(d.Spec).To(Equal(declared.Spec))
+		Expect(d.Status.IdleStopped).To(BeNil())
+		Expect(d.Status.Phase).To(Equal(vdiv1alpha1.PhaseStopping))
+		pass("ada-desk")
+		Expect(replicas("ada-desk")).To(BeZero())
+		stopPod("ada-desk")
+
+		// Its owner starts it again where it was stopped.
+		running(ada, "ada", true)
+		pass("ada-desk")
+		Expect(replicas("ada-desk")).To(Equal(int32(1)))
+		Expect(desktop("ada-desk").Generation).To(Equal(declared.Generation))
 	})
 })

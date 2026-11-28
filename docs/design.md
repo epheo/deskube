@@ -46,7 +46,7 @@ One desktop for one owner.
       resources:   {requests, limits}            CPU and memory of the pod
       home:        {size: 20Gi, storageClassName}
       owner:       alice                         Kubernetes user, gets RBAC on this object
-      running:     true                          power state, idle shutdown flips it
+      running:     true                          declared power state; a claim stops it on top
       idleTimeout: 30m                           optional
       expose:      {type: NodePort | LoadBalancer, basePort, host, webUI}
       stream:      {encoder: software | vaapi | nvenc, keyboardLayout}
@@ -62,6 +62,7 @@ One desktop for one owner.
       adminSecret:  <name>-sunshine-admin
       sessionState: free | busy                  from /serverinfo
       lastActive:   time                         busy seen, or became Ready
+      idleStopped:  time                         the idle stop of a desktop no claim holds
       pairing:      {pin, phase: Pending | Paired | Failed, message, requestedAt, pairedAt}
       conditions:   PodReady, StreamingReady, NetworkReady, Ready, SeccompFiltered, UpdatePending
 
@@ -259,8 +260,8 @@ A person's start and stop, and the idle stop, are written on the
 claim, which nobody declares in git.
 The pool carries the claim's `running` to the desktop: a pool's
 desktop is never in git either.
-A desktop made by hand keeps the idle stop that writes its own
-`spec.running`, for now.
+A desktop declared one by one takes its claim's `running` without it
+being written anywhere: see Declared desktops.
 
 A pool's desktop is a VdiInstance:
 
@@ -637,6 +638,20 @@ takes its owner's start and stop from a claim that names it in
 - releaseAfter stays a pool's: a declared desktop is never released.
 - Deleting the claim leaves the desktop as declared: it starts again
   if git says running.
+
+The idle stop writes no desktop's spec.running, of any desktop.
+Written there, Argo CD's self-heal put it back, and started the
+desktop again.
+
+- With a claim, it writes `running: false` on the claim, as for a
+  Personal pool's desktop.
+- With none, it records `status.idleStopped` and the next pass scales
+  the pod to 0. A claim that holds the desktop clears it: one with
+  `running: true`, made or set by the owner, wakes it.
+- spec.running set to false clears it too: the declared power, turned
+  off and on again, is how a desktop without an owner wakes.
+- Only the manager writes the status. A pass reads it before the
+  Deployment, so the stop holds across passes and restarts.
 
 A policy cannot read the desktop, so the checks split.
 At admission, the claim policy:

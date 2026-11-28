@@ -104,13 +104,8 @@ the session ends.
 ## Starting and stopping
 
 `spec.running: false` removes the pod and keeps the home.
-`spec.idleTimeout: 30m` does that after half an hour without a session;
-the operator flips `running` to false, set it back to true to resume.
-`idleTimeout: 0s` never stops a desktop, even when its class sets a timeout.
-A pool's desktop takes both from its claim and its pool, see Pools.
-
-Git declares a desktop's power in `spec.running`.
-Its owner starts and stops it with a VdiClaim that names it:
+Git declares it. The owner starts and stops their desktop on top of
+it, with a VdiClaim that names it:
 
     apiVersion: vdi.desku.be/v1alpha1
     kind: VdiClaim
@@ -125,10 +120,20 @@ Its owner starts and stops it with a VdiClaim that names it:
   as declared.
 - `running: true` on the claim starts it again. So does deleting the
   claim, when git says `running: true`.
+- `spec.idleTimeout: 30m` stops it after half an hour without a
+  session: `running: false` on the claim. With no claim the stop is
+  kept in `status.idleStopped`, and a claim with `running: true` starts
+  it again. So does `spec.running` set to false, then true.
+- `idleTimeout: 0s` never stops a desktop, even when its class sets a
+  timeout.
+- Nothing writes the desktop's `spec`: Argo CD's self-heal has nothing
+  to put back.
 - Only the owner's claim counts, their oldest. Any other is `Refused`
   and says why, as is a claim on a pool's desktop.
 - A claim on a desktop that does not exist waits for it.
 - `releaseAfter` is a pool's: a declared desktop is never released.
+- A pool's desktop takes `running` and `idleTimeout` from its claim
+  and its pool, see Pools.
 
 The operator binds the owner of a desktop no pool controls to
 `deskube-vdiclaim-user-role`, the claim verbs pools give their users.
@@ -487,6 +492,8 @@ carries the kubelet's reason when a desktop does not start.
 `status.webUI` is the URL of Sunshine's web UI while it is published,
 empty otherwise.
 `status.lastActive` is the last time a session was seen.
+`status.idleStopped` is when the idle stop turned off a desktop no
+claim holds.
 `status.pairing` is the last pairing request: its PIN, Pending, Paired
 or Failed, and why.
 

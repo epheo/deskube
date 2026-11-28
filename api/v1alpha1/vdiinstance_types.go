@@ -144,13 +144,16 @@ type VdiInstanceSpec struct {
 	// Owner is the Kubernetes user allowed to read this instance and pair clients.
 	// +optional
 	Owner string `json:"owner,omitempty"`
-	// Running is the desired power state. A stopped desktop keeps its home.
+	// Running is the power state declared. A stopped desktop keeps its
+	// home. Its owner stops it on top with a VdiClaim that names it. The
+	// operator writes it only on a pool's desktop, from the pool's claim.
 	// +kubebuilder:default=true
 	// +optional
 	Running *bool `json:"running,omitempty"`
-	// IdleTimeout stops the desktop after this long without a session.
-	// The operator sets running to false; set it back to true to resume.
-	// 0s never stops it, even when its class sets a timeout.
+	// IdleTimeout stops the desktop after this long without a session:
+	// running false on the claim that holds it, else status.idleStopped.
+	// A claim with running true resumes it. 0s never stops it, even when
+	// its class sets a timeout.
 	// +optional
 	IdleTimeout *metav1.Duration `json:"idleTimeout,omitempty"`
 	// +optional
@@ -237,6 +240,11 @@ type VdiInstanceStatus struct {
 	// LastActive is when a session was last seen, or when the desktop became Ready.
 	// +optional
 	LastActive *metav1.Time `json:"lastActive,omitempty"`
+	// IdleStopped is when the idle stop turned off a desktop no claim
+	// holds. It stays off until a claim holds it, or spec.running is
+	// set to false.
+	// +optional
+	IdleStopped *metav1.Time `json:"idleStopped,omitempty"`
 	// Pairing reports the last PIN handed over in spec.pairing.
 	// +optional
 	Pairing *PairingStatus `json:"pairing,omitempty"`
