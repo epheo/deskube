@@ -251,6 +251,10 @@ func seatClaims(
 			st.phase = vdiv1alpha1.ClaimRefused
 			st.message = c.Spec.User + " already has claim " + w.Name + " on pool " + pool.Name
 		case st.desktop != nil:
+		case pool.Spec.Closed:
+			queue++
+			st.phase, st.position = vdiv1alpha1.ClaimWaiting, queue
+			st.message = "pool " + pool.Name + " is closed"
 		case people < seats && len(s.warm) > 0:
 			st.desktop, s.warm = s.warm[0], s.warm[1:]
 			people++
@@ -269,7 +273,12 @@ func seatClaims(
 		s.seats = append(s.seats, st)
 	}
 
-	keep := max(0, min(int(pool.Spec.Warm), seats-people-s.leaving))
+	warm := int(pool.Spec.Warm)
+	if pool.Spec.Closed {
+		// Nobody may take one.
+		warm = 0
+	}
+	keep := max(0, min(warm, seats-people-s.leaving))
 	if len(s.warm) > keep {
 		for _, d := range s.warm[keep:] {
 			s.discard(d)

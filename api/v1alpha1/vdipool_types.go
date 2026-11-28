@@ -79,6 +79,12 @@ type VdiPoolSpec struct {
 	// Unset or 0s never does.
 	// +optional
 	ReleaseAfter *metav1.Duration `json:"releaseAfter,omitempty"`
+	// Closed gives no desktop to a claim that holds none: it waits. The
+	// claims that hold one keep it. A closed pool keeps no warm desktop.
+	// Emptying a pool for good starts here: whoever is entitled
+	// elsewhere could claim again while its claims are deleted.
+	// +optional
+	Closed bool `json:"closed,omitempty"`
 }
 
 // VdiPoolStatus counts the pool's seats. Held, warm and free add up to
