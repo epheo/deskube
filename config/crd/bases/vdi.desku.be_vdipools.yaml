@@ -186,6 +186,7 @@ spec:
               VdiPoolStatus counts the pool's seats. Held, warm and free add up to
               spec.seats, less the desktops being deleted, unless seats were
               lowered below what is held.
+              Every count is defaulted: a status patch leaves out one that stays 0.
             properties:
               conditions:
                 items:
@@ -247,18 +248,21 @@ spec:
                 - type
                 x-kubernetes-list-type: map
               free:
+                default: 0
                 description: |-
                   Free is the seats without a desktop. A desktop being deleted still
                   has its seat.
                 format: int32
                 type: integer
               held:
+                default: 0
                 description: |-
                   Held is the desktops a claim holds, stopped ones included. While
                   it is above 0, config/policy refuses to delete the pool.
                 format: int32
                 type: integer
               inSession:
+                default: 0
                 description: InSession is the desktops a client streams from.
                 format: int32
                 type: integer
@@ -266,18 +270,22 @@ spec:
                 format: int64
                 type: integer
               ready:
+                default: 0
                 description: Ready is the desktops a client can dial, warm ones included.
                 format: int32
                 type: integer
               stopped:
+                default: 0
                 description: Stopped is the held desktops their claim stopped.
                 format: int32
                 type: integer
               waiting:
+                default: 0
                 description: Waiting is the claims the pool has no seat for.
                 format: int32
                 type: integer
               warm:
+                default: 0
                 description: Warm is the desktops no claim holds yet.
                 format: int32
                 type: integer

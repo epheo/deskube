@@ -238,7 +238,7 @@ makes the desktop for it.
 
     VdiPool status:
       held, warm, free                        add up to seats, less the desktops being deleted
-      inSession, ready, stopped, waiting
+      inSession, ready, stopped, waiting      every count there from the first pass, 0 included
       conditions:   Ready, False with ClassNotFound
 
     VdiClaim spec:

@@ -36,6 +36,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
@@ -698,6 +699,25 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(olga.Delete(ctx, asked("open"))).To(Succeed())
 		pass("open")
 		collect("open")
+	})
+
+	It("shows every count from its first pass, 0 included", func() {
+		makePool("tally", vdiv1alpha1.VdiPoolSpec{Seats: 1})
+		// Typed, a count the API server does not have reads as 0.
+		raw := &unstructured.Unstructured{}
+		raw.SetGroupVersionKind(vdiv1alpha1.GroupVersion.WithKind("VdiPool"))
+		Expect(k8sClient.Get(ctx, key("tally"), raw)).To(Succeed())
+		status, _, err := unstructured.NestedMap(raw.Object, "status")
+		Expect(err).NotTo(HaveOccurred())
+		for _, count := range []string{"held", "warm", "waiting", "inSession", "ready", "stopped"} {
+			Expect(status).To(HaveKeyWithValue(count, BeEquivalentTo(0)), count)
+		}
+		Expect(status).To(HaveKeyWithValue("free", BeEquivalentTo(1)))
+
+		version := raw.GetResourceVersion()
+		pass("tally")
+		Expect(k8sClient.Get(ctx, key("tally"), raw)).To(Succeed())
+		Expect(raw.GetResourceVersion()).To(Equal(version))
 	})
 
 	It("makes a desktop for a claim", func() {
