@@ -74,6 +74,7 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		var err error
 		informers, err = cache.New(cfg, cache.Options{Scheme: scheme.Scheme, ByObject: CacheByObject()})
 		Expect(err).NotTo(HaveOccurred())
+		Expect(indexFields(cacheCtx, informers)).To(Succeed())
 		go func() {
 			defer GinkgoRecover()
 			Expect(informers.Start(cacheCtx)).To(Succeed())

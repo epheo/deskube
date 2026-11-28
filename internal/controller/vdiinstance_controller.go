@@ -111,8 +111,8 @@ type VdiInstanceReconciler struct {
 	// have the Security Profiles Operator install.
 	SandboxSeccompProfile string
 	// ClaimUserRole names the ClusterRole a pool binds its subjects to
-	// for the claim verbs, DefaultClaimUserRole when empty. The manager
-	// may bind no other.
+	// for the claim verbs, and a declared desktop its owner,
+	// DefaultClaimUserRole when empty. The manager may bind no other.
 	ClaimUserRole string
 }
 
@@ -133,7 +133,10 @@ func (r *VdiInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	vdi := &vdiv1alpha1.VdiInstance{}
 	if err := r.Get(ctx, req.NamespacedName, vdi); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
+		if apierrors.IsNotFound(err) {
+			return ctrl.Result{}, r.desktopGone(ctx, req.NamespacedName)
+		}
+		return ctrl.Result{}, err
 	}
 	// Children carry owner references, garbage collection removes them.
 	if !vdi.DeletionTimestamp.IsZero() {
@@ -151,9 +154,15 @@ func (r *VdiInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 func (r *VdiInstanceReconciler) reconcile(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
+	// Before the class: a desktop whose class went away still stops.
+	claim, err := r.desktopClaim(ctx, vdi)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	running := wantsRunning(vdi, claim)
 	class, err := r.classOf(ctx, vdi)
 	if apierrors.IsNotFound(err) {
-		return r.waitForClass(ctx, vdi)
+		return r.waitForClass(ctx, vdi, running)
 	}
 	if err != nil {
 		return ctrl.Result{}, err
@@ -218,7 +227,7 @@ func (r *VdiInstanceReconciler) reconcile(ctx context.Context, vdi *vdiv1alpha1.
 		}
 		return ctrl.Result{RequeueAfter: 3 * time.Second}, nil
 	}
-	dep, held, live, err := r.ensureDeployment(ctx, vdi, &settings, pullSecrets, seccomp.Profile)
+	dep, held, live, err := r.ensureDeployment(ctx, vdi, &settings, running, pullSecrets, seccomp.Profile)
 	if err != nil {
 		return r.fail(ctx, vdi, ConditionPodReady, "DeploymentApply", err)
 	}
@@ -235,7 +244,7 @@ func (r *VdiInstanceReconciler) reconcile(ctx context.Context, vdi *vdiv1alpha1.
 	if err := r.ensureOwnerRBAC(ctx, vdi, &settings); err != nil {
 		return ctrl.Result{}, err
 	}
-	result, err := r.updateStatus(ctx, vdi, &settings, dep, svc, live)
+	result, err := r.updateStatus(ctx, vdi, &settings, running, dep, svc, live)
 	if err != nil {
 		return result, err
 	}
@@ -462,7 +471,7 @@ func (r *VdiInstanceReconciler) ensureSandboxIdentity(
 }
 
 func (r *VdiInstanceReconciler) ensureDeployment(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, running bool,
 	pullSecrets []corev1.LocalObjectReference, seccomp *corev1.SeccompProfile,
 ) (dep *appsv1.Deployment, held *heldUpdate, live *sessionRead, err error) {
 	dep = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: vdi.Name, Namespace: vdi.Namespace}}
@@ -470,7 +479,6 @@ func (r *VdiInstanceReconciler) ensureDeployment(
 		held, live = nil, nil
 		// The pod keeps this one label: another would restart every desktop.
 		labels := map[string]string{labelInstance: vdi.Name}
-		running := vdi.Spec.Running == nil || *vdi.Spec.Running
 		replicas := int32(1)
 		if !running {
 			replicas = 0
@@ -709,22 +717,20 @@ func servicePorts(base int32, pinNodePorts, web bool) []corev1.ServicePort {
 // with the web UI published, read its admin password, of no use to the
 // owner otherwise. RBAC cannot tell one field from another: config/policy
 // narrows the writes to running and pairing.
+// The owner of a desktop no pool controls also gets the claim verbs, to
+// claim it. A pool's desktop is claimed from the pool, with the verbs
+// that come with the pool.
 func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
 ) error {
-	name := vdi.Name + "-owner"
+	named := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: vdi.Namespace} }
+	role := &rbacv1.Role{ObjectMeta: named(vdi.Name + "-owner")}
+	binding := &rbacv1.RoleBinding{ObjectMeta: named(role.Name)}
+	// Not -claims: a pool named <desktop>-owner binds its subjects under that name.
+	claims := &rbacv1.RoleBinding{ObjectMeta: named(vdi.Name + "-owner-claim")}
 	if vdi.Spec.Owner == "" {
-		for _, obj := range []client.Object{
-			&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: vdi.Namespace}},
-			&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: vdi.Namespace}},
-		} {
-			if err := r.Delete(ctx, obj); client.IgnoreNotFound(err) != nil {
-				return err
-			}
-		}
-		return nil
+		return r.deleteOwned(ctx, vdi, claims, binding, role)
 	}
-	role := &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: vdi.Namespace}}
 	if _, err := r.createOrUpdate(ctx, role, func() error {
 		labelManaged(role, vdi.Name)
 		group := vdiv1alpha1.GroupVersion.Group
@@ -747,13 +753,33 @@ func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 	}); err != nil {
 		return err
 	}
-	binding := &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: vdi.Namespace}}
+	if err := r.bindOwner(ctx, vdi, binding, "Role", role.Name); err != nil {
+		return err
+	}
+	if poolOf(vdi) != "" {
+		return r.deleteOwned(ctx, vdi, claims)
+	}
+	return r.bindOwner(ctx, vdi, claims, "ClusterRole", r.claimUserRole())
+}
+
+func (r *VdiInstanceReconciler) bindOwner(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, binding *rbacv1.RoleBinding, kind, role string,
+) error {
+	ref := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: kind, Name: role}
 	_, err := r.createOrUpdate(ctx, binding, func() error {
+		if binding.UID != "" && binding.RoleRef != ref {
+			return errOtherRole
+		}
 		labelManaged(binding, vdi.Name)
 		binding.Subjects = []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: vdi.Spec.Owner}}
-		binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}
+		binding.RoleRef = ref
 		return controllerutil.SetControllerReference(vdi, binding, r.Scheme)
 	})
+	if errors.Is(err, errOtherRole) {
+		// A binding keeps its role for life: deleted, it is made again on
+		// the pass its deletion brings.
+		return r.deleteOwned(ctx, vdi, binding)
+	}
 	return err
 }
 
@@ -763,10 +789,9 @@ var verbsRead = []string{"get", "list", "watch"}
 // this pass, when there was one: the status then shows what the change
 // was decided on.
 func (r *VdiInstanceReconciler) updateStatus(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, running bool,
 	dep *appsv1.Deployment, svc *corev1.Service, live *sessionRead,
 ) (ctrl.Result, error) {
-	running := vdi.Spec.Running == nil || *vdi.Spec.Running
 	vdi.Status.AdminSecret = adminSecretName(vdi)
 	vdi.Status.ObservedGeneration = vdi.Generation
 
@@ -811,7 +836,7 @@ func (r *VdiInstanceReconciler) updateStatus(
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	running = vdi.Spec.Running == nil || *vdi.Spec.Running
+	running = running && ptr.Deref(vdi.Spec.Running, true)
 	vdi.Status.Phase = phase(running, ready, pod)
 
 	if err := r.Status().Update(ctx, vdi); err != nil {
@@ -1113,17 +1138,15 @@ func labelManaged(obj metav1.Object, instance string) {
 	obj.SetLabels(labels)
 }
 
-// SetupWithManager registers the controller, its owned resources, and
-// the classes its instances name. A second controller keeps those
-// classes from going away; both read the one index. A third seats the
-// claims of each pool.
+// SetupWithManager registers the controller, its owned resources, the
+// classes its instances name, and the claims on them. A second
+// controller keeps those classes from going away; both read the one
+// index. A third seats the claims of each pool.
 func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	err := mgr.GetFieldIndexer().IndexField(
-		context.Background(), &vdiv1alpha1.VdiInstance{}, classNameField, indexClassName)
-	if err != nil {
+	if err := indexFields(context.Background(), mgr.GetFieldIndexer()); err != nil {
 		return err
 	}
-	err = ctrl.NewControllerManagedBy(mgr).
+	err := ctrl.NewControllerManagedBy(mgr).
 		For(&vdiv1alpha1.VdiClass{}).
 		Watches(&vdiv1alpha1.VdiInstance{}, handler.EnqueueRequestsFromMapFunc(classOfInstance)).
 		Named("vdiclass").
@@ -1154,6 +1177,7 @@ func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
 		Watches(&vdiv1alpha1.VdiClass{}, handler.EnqueueRequestsFromMapFunc(r.desktopsOfClass)).
+		Watches(&vdiv1alpha1.VdiClaim{}, handler.EnqueueRequestsFromMapFunc(desktopOfClaim)).
 		Named("vdiinstance").
 		Complete(r)
 }

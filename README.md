@@ -17,9 +17,11 @@ behalf.
                 --> NetworkPolicy (the pod takes nothing else)
                 --> Secret (Sunshine admin password, a read-only file in the pod)
                 --> Role + RoleBinding for the owner
+                --> RoleBinding of the owner to the claim verbs, no pool's desktop
 
     VdiPool + VdiClaim --> VdiInstance (one per claim, and the warm ones)
     VdiPool            --> Role + RoleBindings for its subjects, when it names any
+    VdiClaim           --> start and stop of its owner's VdiInstance, by desktopName
 
 The PIN in `spec.pairing` goes to Sunshine's admin API on the pod IP.
 
@@ -99,11 +101,40 @@ The desktop takes the resolution and refresh rate Moonlight asks for,
 applied when the app launches, and returns to 1920x1080 at 60 Hz when
 the session ends.
 
+## Starting and stopping
+
 `spec.running: false` removes the pod and keeps the home.
 `spec.idleTimeout: 30m` does that after half an hour without a session;
 the operator flips `running` to false, set it back to true to resume.
 `idleTimeout: 0s` never stops a desktop, even when its class sets a timeout.
 A pool's desktop takes both from its claim and its pool, see Pools.
+
+Git declares a desktop's power in `spec.running`.
+Its owner starts and stops it with a VdiClaim that names it:
+
+    apiVersion: vdi.desku.be/v1alpha1
+    kind: VdiClaim
+    metadata:
+      name: alice-desk
+    spec:
+      desktopName: alice-desk
+      user: alice
+      running: false
+
+- The desktop runs while both `running` say so. With no claim it runs
+  as declared.
+- `running: true` on the claim starts it again. So does deleting the
+  claim, when git says `running: true`.
+- Only the owner's claim counts, their oldest. Any other is `Refused`
+  and says why, as is a claim on a pool's desktop.
+- A claim on a desktop that does not exist waits for it.
+- `releaseAfter` is a pool's: a declared desktop is never released.
+
+The operator binds the owner of a desktop no pool controls to
+`deskube-vdiclaim-user-role`, the claim verbs pools give their users.
+The claim policy asks that `spec.user` is the requester's own, and
+that they may update the desktop, which only its owner's Role grants,
+admins aside.
 
 ## Classes
 
@@ -342,6 +373,10 @@ which stops and releases desktops.
 Whoever may delete the pool may change and delete its claims, not
 make one: the namespace controller empties a namespace that way, and
 the garbage collector takes its finalizer off a claim.
+A claim on a declared desktop is held to the same, with the desktop
+in place of the pool: update on the desktop instead of `use`, delete
+on the desktop, and `assign` on every pool of the namespace, as the
+claim editor role grants.
 `config/rbac` has viewer and editor ClusterRoles for pools and claims;
 the pool editor carries `use`, the claim editor `assign`.
 The viewer roles of pools and claims are aggregated into `view`, so
@@ -352,7 +387,8 @@ grant made per namespace.
 
 Without the policy a pool's users can claim in each other's name, and
 change and delete each other's claims.
-A pool's users can list each other's claims in the namespace.
+A pool's users, and the owners of declared desktops, can list each
+other's claims in the namespace.
 Removing a subject does not take their desktop back, see Known gaps.
 
 ## Changes and sessions

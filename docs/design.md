@@ -242,7 +242,8 @@ makes the desktop for it.
       conditions:   Ready, False with ClassNotFound
 
     VdiClaim spec:
-      poolName:     design                    immutable
+      poolName:     design                    immutable; or desktopName, not both
+      desktopName:  alice-desk                immutable, a declared desktop
       user:         alice                     immutable, the Kubernetes username
       running:      true                      the person's start and stop
 
@@ -597,6 +598,9 @@ to create, update and delete of claims.
   and the garbage collector takes its finalizer off a claim deleted
   in the foreground. Neither holds a verb of DeskuBe's.
 - Status writes go to the status subresource and are not matched.
+- A claim on a declared desktop takes the desktop in place of the
+  pool: update on the desktop in place of `use`, delete on the desktop
+  in place of delete on the pool. See Declared desktops.
 
 The manager's cache holds pools and claims whole, as it does
 instances: claims are made by people and carry no label.
@@ -620,6 +624,63 @@ Not done:
 - Nothing ran on a cluster. envtest runs no garbage collector: that a
   deleted desktop's home goes, and a deleted pool's desktops, rests on
   their owner references.
+
+### Declared desktops
+
+Git declares power; people's use is live only.
+A desktop declared one by one, a VdiInstance in git with spec.owner,
+takes its owner's start and stop from a claim that names it in
+`spec.desktopName`, as a pool's desktop takes them from its claim.
+
+- It runs while its spec.running and the claim's both say so. With no
+  claim it runs as declared.
+- releaseAfter stays a pool's: a declared desktop is never released.
+- Deleting the claim leaves the desktop as declared: it starts again
+  if git says running.
+
+A policy cannot read the desktop, so the checks split.
+At admission, the claim policy:
+
+- spec.user is the requester's own;
+- the requester may update the desktop. The owner Role grants it by
+  name: a stranger in the namespace cannot make the claim at all.
+- whoever may assign on every pool of the namespace acts for anyone.
+  The claim editor role grants that, and the manager holds it.
+- whoever may delete the desktop may change and delete its claims.
+
+The manager, on each pass of the desktop:
+
+- the claim's user is the desktop's spec.owner. An admin passes
+  admission for anyone, and the owner may change after the claim is
+  made;
+- the desktop is no pool's: two claims would start and stop it;
+- of the owner's claims the oldest counts, unless a younger one holds
+  the desktop already: creationTimestamp counts in seconds.
+
+Every other claim is Refused, and says why.
+A claim whose desktop does not exist waits, "VdiInstance <name> does
+not exist": it may be yet to come.
+The status is the manager's alone to write, as for a pool's claims.
+
+The owner of a desktop no pool controls is bound to the claim user
+role by the RoleBinding `<desktop>-owner-claim`, as a pool binds its
+subjects. The manager holds bind on that role and no claim verb more.
+Not `-claims`: a pool named `<desktop>-owner` binds its subjects under
+that name.
+A pool's desktop's owner is not bound: they claim from the pool, with
+what its entitlement grants. Bound twice they would keep the claim
+verbs after their removal from the pool's subjects.
+Cost: the owner can list every claim of the namespace, as a pool's
+users can.
+
+A desktop finds its claims through `spec.desktopName`, indexed in the
+manager's cache: a pass reads its own claims, not the namespace's.
+The CRD declares the field selectable, so the API server answers the
+same field selector, from Kubernetes 1.31. The manager reads claims
+through its cache only, so it needs no such version.
+The claim watch maps a claim to the desktop it names; a claim on a
+desktop wakes no pool. As the claims of a pool named "" they would
+pass for the claims of a pool that is gone, and be deleted.
 
 ## Port allocation
 
