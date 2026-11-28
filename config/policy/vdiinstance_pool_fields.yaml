@@ -50,12 +50,13 @@ spec:
       .map(l, l['vdi.desku.be/pool'])
   # The manager names one pool alike everywhere. Names that disagree are
   # refused: an authorizer check per name would exceed the cost limit.
+  # With no pool named, claim labels alone, seat on every pool of the
+  # namespace: the manager writes none without the pool label.
   - name: seats
     expression: >-
-      variables.pools.size() == 0 ||
-      (variables.pools.all(p, p == variables.pools[0]) &&
-      authorizer.group('vdi.desku.be').resource('vdipools')
-      .namespace(request.namespace).name(variables.pools[0]).check('seat').allowed())
+      variables.pools.all(p, p == variables.pools[0]) &&
+      authorizer.group('vdi.desku.be').resource('vdipools').namespace(request.namespace)
+      .name(variables.pools.size() > 0 ? variables.pools[0] : '').check('seat').allowed()
   - name: relabeled
     expression: >-
       ['vdi.desku.be/pool', 'vdi.desku.be/claim', 'vdi.desku.be/claim-uid']
