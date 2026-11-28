@@ -57,8 +57,8 @@ type VdiPoolSpec struct {
 	// +kubebuilder:default=Personal
 	// +optional
 	Assignment PoolAssignment `json:"assignment,omitempty"`
-	// Subjects may claim a desktop of this pool. The operator binds them
-	// to a Role in the namespace: use on this pool, and their claims.
+	// Subjects may claim a desktop of this pool. The operator binds them,
+	// in the namespace, to use on this pool and to the claim verbs.
 	// Empty, the operator binds nobody: grant both elsewhere.
 	// +kubebuilder:validation:items:XValidation:rule="self.kind == 'User' || self.kind == 'Group'",message="a subject is a User or a Group"
 	// +optional

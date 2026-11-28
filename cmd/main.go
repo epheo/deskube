@@ -94,6 +94,10 @@ func main() {
 		"Seccomp profile already on the nodes, relative to the kubelet's seccomp directory, for desktops with "+
 			"nestedSandboxes. It must allow nested namespaces. Empty lets the Security Profiles Operator install "+
 			"the built in one, and leaves those desktops without a filter where that operator is absent.")
+	var claimUserRole string
+	flag.StringVar(&claimUserRole, "claim-user-role", controller.DefaultClaimUserRole,
+		"ClusterRole a pool binds its subjects to for the claim verbs. The manager needs bind on it by name: "+
+			"deployed under another name prefix, change both this and that rule.")
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
@@ -169,6 +173,7 @@ func main() {
 		ManagerNamespace:      managerNamespace,
 		APIReader:             mgr.GetAPIReader(),
 		SandboxSeccompProfile: sandboxSeccompProfile,
+		ClaimUserRole:         claimUserRole,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "VdiInstance")
 		os.Exit(1)

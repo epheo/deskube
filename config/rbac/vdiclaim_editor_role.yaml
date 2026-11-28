@@ -1,5 +1,5 @@
 # permissions for admins to edit vdiclaims, anyone's.
-# A pool's own users need none of this: the operator gives them a Role.
+# A pool's own users need none of this: see vdiclaim_user_role.yaml.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:

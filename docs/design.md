@@ -378,7 +378,7 @@ ensureHome refuses a home another desktop controls and reports
 HomeApply until it is gone. The Deployment comes after the home, so
 the old pod is not kept either.
 
-Deleting a pool: its desktops, Role and RoleBinding go by owner
+Deleting a pool: its desktops, Role and RoleBindings go by owner
 reference. Its claims carry none, people make them. The controller
 deletes them when the pool is gone, after reading past the cache that
 it is.
@@ -388,18 +388,36 @@ and waits: its pool may be yet to come.
 Cost: a pool deleted and made again within the same moment may serve
 claims of its predecessor.
 
-Entitlement: per pool a Role and a RoleBinding, `<pool>-users`, bind
-`spec.subjects` to `use` on that pool by name and to create, get,
-list, watch, update, patch and delete on the namespace's claims.
+Entitlement, for a pool with subjects:
+
+- a Role `<pool>-users`, `use` on that pool by name, and a RoleBinding
+  of the subjects to it;
+- a RoleBinding `<pool>-claims` of the subjects to the shipped
+  ClusterRole `vdiclaim-user-role`: create, get, list, watch, update,
+  patch and delete on the namespace's claims.
+
 RBAC names no claim before it exists, so it cannot keep a person to
 their own. The claim policy does, see below.
-A pool without subjects gets neither: its users are entitled by RBAC
-granted elsewhere, by a platform for its own users. A binding of
-nobody would still say DeskuBe decides who they are.
-When the list is emptied the pool deletes the two it made, and no
-other object of that name.
-Cost: RBAC lets the manager hand out only what it holds. It holds
-`create` and `update` on claims and `use` on pools for that alone.
+A pool without subjects gets none of the three: its users are
+entitled by RBAC granted elsewhere, by a platform for its own users.
+A binding of nobody would still say DeskuBe decides who they are.
+When the list is emptied the pool deletes what it made, and no other
+object of those names.
+
+RBAC lets the manager hand out only what it holds, or what it may
+bind.
+- The claim verbs: it holds `bind` on that one ClusterRole, by name,
+  and so neither `create` nor `update` on claims. It makes no claim.
+- `use`: a ClusterRole cannot name one pool per namespace, so `use`
+  takes a Role, and the manager must hold what it writes into one.
+  It holds `use` on pools for that alone. Without `create` on claims
+  it buys nothing.
+- kustomize prefixes the ClusterRole's name, not the one in the
+  manager's rule. Both spell `deskube-vdiclaim-user-role`, and a unit
+  test holds them to the prefix of `config/default`. Deployed under
+  another prefix, change the rule and pass `--claim-user-role`.
+- A binding keeps its role for life: told another role, the manager
+  deletes the binding it made and makes it again.
 
 The claim policy, `config/policy/vdiclaim_entitlement.yaml`, applies
 to create, update and delete of claims.
@@ -413,9 +431,8 @@ to create, update and delete of claims.
 - A delete is by the claim's user. RBAC grants delete on every claim
   of the namespace; this is what keeps one person off another's.
 - Whoever holds `assign` on the pool skips all four. The manager holds
-  it: that is how the policy tells it from a person. It has `create`
-  on claims too, see above, so it could claim for anyone. It can
-  already make any VdiInstance.
+  it: that is how the policy tells it from a person. It holds no
+  `create` on claims, so it claims for nobody.
 - Whoever may delete the pool may change and delete its claims, not
   make one. The namespace controller empties a namespace that way,
   and the garbage collector takes its finalizer off a claim deleted
@@ -424,7 +441,7 @@ to create, update and delete of claims.
 
 The manager's cache holds pools and claims whole, as it does
 instances: claims are made by people and carry no label.
-The Role and RoleBinding carry `app.kubernetes.io/managed-by`, or the
+The Role and RoleBindings carry `app.kubernetes.io/managed-by`, or the
 cache would not hold them.
 
 Not done:

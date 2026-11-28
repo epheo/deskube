@@ -155,6 +155,7 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		// and a change to it wakes the pool.
 		Eventually(func() error { return cached.Get(ctx, key("cached-users"), &rbacv1.Role{}) }).Should(Succeed())
 		Eventually(func() error { return cached.Get(ctx, key("cached-users"), &rbacv1.RoleBinding{}) }).Should(Succeed())
+		Eventually(func() error { return cached.Get(ctx, key("cached-claims"), &rbacv1.RoleBinding{}) }).Should(Succeed())
 	})
 
 	It("adopts the unlabeled children an older manager made, in one pass", func() {

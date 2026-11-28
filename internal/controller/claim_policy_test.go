@@ -40,7 +40,18 @@ var (
 	claimPolicyFile        = filepath.Join("..", "..", "config", "policy", "vdiclaim_entitlement.yaml")
 	claimPolicyBindingFile = filepath.Join("..", "..", "config", "policy", "vdiclaim_entitlement_binding.yaml")
 	claimEditorRoleFile    = filepath.Join("..", "..", "config", "rbac", "vdiclaim_editor_role.yaml")
+	claimUserRoleFile      = filepath.Join("..", "..", "config", "rbac", "vdiclaim_user_role.yaml")
 )
+
+// installClaimUserRole ships the ClusterRole pools bind their subjects
+// to, under the name config/default gives it.
+func installClaimUserRole() {
+	role := &rbacv1.ClusterRole{}
+	Expect(readManifest(claimUserRoleFile, role)).To(Succeed())
+	role.Name = DefaultClaimUserRole
+	Expect(k8sClient.Create(ctx, role)).To(Succeed())
+	DeferCleanup(k8sClient.Delete, ctx, role)
+}
 
 func installClaimPolicy() {
 	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
@@ -101,6 +112,7 @@ var _ = Describe("Claim policy", Ordered, func() {
 	BeforeAll(func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		installClaimPolicy()
+		installClaimUserRole()
 
 		// The entitlement is the one the reconciler hands out. The pools'
 		// class does not exist: these specs need no desktop.
@@ -216,6 +228,10 @@ var _ = Describe("Claim policy", Ordered, func() {
 		Expect(patch(manager, "alice", running(true))).To(Succeed())
 		Expect(patch(manager, "alice", running(false))).To(Succeed())
 		Expect(*stored("alice").Spec.Running).To(BeFalse())
+		// It makes none, for all the policy would let it: it binds people
+		// to the claim verbs without holding create itself.
+		Expect(manager.Create(ctx, claim("by-manager", "design", "alice"))).To(byRBAC("create"))
+		Expect(manager.Update(ctx, stored("alice"))).To(byRBAC("update"))
 		Expect(manager.Delete(ctx, claim("alice", "", ""))).To(Succeed())
 	})
 
