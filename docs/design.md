@@ -64,6 +64,7 @@ One desktop for one owner.
       lastActive:   time                         busy seen, or became Ready
       idleStopped:  time                         the idle stop of a desktop no claim holds
       pairing:      {pin, phase: Pending | Paired | Failed, message, requestedAt, pairedAt}
+      restart:      2026-11-28T10:00:00Z         the last vdi.desku.be/restart rolled out
       conditions:   PodReady, StreamingReady, NetworkReady, Ready, SeccompFiltered, UpdatePending
 
 The controller owns, per instance:
@@ -997,6 +998,49 @@ desktop in a session keeps its pod.
 - Cost: a Sunshine the manager cannot reach while its pod stays ready
   holds every pod change, an operator upgrade's too, until the desktop
   stops.
+- A restart request is held by none of this: see Restart requests.
+
+## Restart requests
+
+A restart cannot be a pod deleted by hand.
+Its ReplicaSet makes the next pod at once, while the old one
+terminates for up to 10 seconds.
+On one node both mount the ReadWriteOnce home, and both desktops
+write it.
+Recreate ends the old pod before the new one starts, but only on a
+template change.
+So a restart is a template change the operator makes.
+
+- `vdi.desku.be/restart` on the desktop asks for one: any non-empty
+  value, a new one per request.
+- ensureDeployment stamps a new value into the pod template's
+  annotations.
+- A new stamp skips the session hold, and the Sunshine probe before a
+  restart: ending the session is what was asked.
+- The whole wanted template goes in, held changes included;
+  UpdatePending clears.
+- At zero replicas the stamp goes in and nothing starts: a restart
+  never powers a desktop on.
+- status.restart is the stamp the Deployment carries, read after the
+  write. A client shows the restart as requested until the two match.
+- The controller has no predicate on VdiInstance: an annotation change
+  starts a pass.
+
+An annotation, not a spec field:
+
+- Neither the owner fields policy nor the pool fields policy holds
+  annotations. An owner restarts their own desktop, a desktop editor a
+  pool's, with no exception in either policy, nor in the tests that
+  make each hold every spec field.
+- The operator compares the value with the stamp, and never removes
+  it. A GitOps tool that keeps it, drops it or applies it again causes
+  no loop. A field the operator cleared would be put back by self-heal,
+  and restart the desktop on each sync.
+- Removed, it leaves the last stamp in the template: no restart.
+- Cost: a sync that puts an older value back restarts the desktop once
+  more. Keep the annotation out of git.
+- Cost: on a pool's desktop, a desktop editor without seat may end the
+  session this way. They may delete the desktop as well.
 
 ## Order of work
 

@@ -1357,6 +1357,12 @@ spec:
                 description: VdiInstancePhase is a one word summary of the status
                   conditions.
                 type: string
+              restart:
+                description: |-
+                  Restart is the last vdi.desku.be/restart annotation the operator
+                  rolled out, once the Deployment's pod template carries it. While
+                  the annotation holds another value, its restart is still to come.
+                type: string
               sessionState:
                 description: SessionState is free or busy, from Sunshine serverinfo.
                 type: string
