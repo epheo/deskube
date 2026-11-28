@@ -745,7 +745,7 @@ func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 	if err := r.bindOwner(ctx, vdi, binding, "Role", role.Name); err != nil {
 		return err
 	}
-	if poolOf(vdi) != "" {
+	if pooledBy(vdi) != "" {
 		return r.deleteOwned(ctx, vdi, claims)
 	}
 	return r.bindOwner(ctx, vdi, claims, "ClusterRole", r.claimUserRole())

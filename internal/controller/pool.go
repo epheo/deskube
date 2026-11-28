@@ -785,15 +785,23 @@ func (r *VdiInstanceReconciler) bindSubjects(
 }
 
 // poolOf names the pool that made a desktop, empty for one made by hand.
-// Any version of the group, as config/policy reads it: the owner grants
-// policy asks no claim verbs for a pool's desktop because the manager
-// binds none there, and the two must agree on which desktops those are.
+// Any version of the group, as config/policy reads it.
 func poolOf(vdi *vdiv1alpha1.VdiInstance) string {
 	ref := metav1.GetControllerOf(vdi)
 	if ref == nil || ref.Kind != "VdiPool" || !strings.HasPrefix(ref.APIVersion, vdiv1alpha1.GroupVersion.Group+"/") {
 		return ""
 	}
 	return ref.Name
+}
+
+// pooledBy names the pool a desktop counts as its, by its controller
+// reference or by its pool label alone: only who may assign on the pool
+// writes either. The owner grants policy asks no claim verb for such a
+// desktop because the manager binds none there: the two must read the
+// same desktops so. One orphaned with its pool keeps the label, and the
+// garbage collector that orphans it is asked no claim verb.
+func pooledBy(vdi *vdiv1alpha1.VdiInstance) string {
+	return cmp.Or(poolOf(vdi), vdi.Labels[labelPool])
 }
 
 // holder returns the claim that holds a pool's desktop, nil when none

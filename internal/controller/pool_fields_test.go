@@ -321,5 +321,15 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		Expect(k8sClient.Get(ctx, key("design"), seen)).To(Succeed())
 		Expect(patch(collector, warm, map[string]any{"metadata": map[string]any{"ownerReferences": poolRef(seen)}})).
 			To(rereference)
+
+		// One with an owner too: the pool label it keeps says it is a
+		// pool's, so its owner is granted no claim verb and none is asked.
+		Expect(patch(collector, "one-pf-alice", map[string]any{"metadata": map[string]any{"ownerReferences": nil}})).
+			To(Succeed())
+		pass("one-pf-alice")
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("one-pf-alice-owner-claim"), &rbacv1.RoleBinding{}))).To(BeTrue())
+		binding := &rbacv1.RoleBinding{}
+		Expect(k8sClient.Get(ctx, key("one-pf-alice-owner"), binding)).To(Succeed())
+		Expect(binding.Subjects).To(ConsistOf(HaveField("Name", "pf-alice")))
 	})
 })

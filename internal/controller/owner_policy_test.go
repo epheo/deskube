@@ -122,7 +122,7 @@ func TestOwnerGrantsPolicyAsksWhatTheOwnerIsGranted(t *testing.T) {
 
 // The policy asks no claim verb for a pool's desktop because the manager
 // binds none there: both must read the same desktops as a pool's.
-func TestPoolOfReadsAnyVersionOfTheGroup(t *testing.T) {
+func TestPooledByReadsTheLabelAndAnyVersionOfTheGroup(t *testing.T) {
 	ref := func(apiVersion string) *vdiv1alpha1.VdiInstance {
 		return &vdiv1alpha1.VdiInstance{ObjectMeta: metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{
 			APIVersion: apiVersion, Kind: "VdiPool", Name: "design", Controller: ptr.To(true),
@@ -134,9 +134,14 @@ func TestPoolOfReadsAnyVersionOfTheGroup(t *testing.T) {
 		"vdi.desku.be.example.com/v1":     "",
 		"example.com/v1":                  "",
 	} {
-		if got := poolOf(ref(apiVersion)); got != want {
-			t.Errorf("poolOf, owner reference %s: %q, want %q", apiVersion, got, want)
+		if got := pooledBy(ref(apiVersion)); got != want {
+			t.Errorf("pooledBy, owner reference %s: %q, want %q", apiVersion, got, want)
 		}
+	}
+	// Orphaned with its pool.
+	labeled := &vdiv1alpha1.VdiInstance{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{labelPool: "design"}}}
+	if got := pooledBy(labeled); got != "design" {
+		t.Errorf("pooledBy, pool label alone: %q, want design", got)
 	}
 }
 
