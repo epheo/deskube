@@ -28,6 +28,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -328,6 +329,22 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		Expect(k8sClient.Update(ctx, p)).To(Succeed())
 		poolPass("one")
 		Expect(desktop("one-pf-alice").Spec.IdleTimeout).NotTo(BeNil())
+	})
+
+	It("lets a desktop editor without seat and the owner restart a pool's desktop", func() {
+		restart := func(c client.Client, value string) {
+			GinkgoHelper()
+			Expect(patch(c, "one-pf-alice", map[string]any{
+				"metadata": map[string]any{"annotations": map[string]any{annotationRestart: value}},
+			})).To(Succeed())
+			pass("one-pf-alice")
+			dep := &appsv1.Deployment{}
+			Expect(k8sClient.Get(ctx, key("one-pf-alice"), dep)).To(Succeed())
+			Expect(dep.Spec.Template.Annotations).To(HaveKeyWithValue(annotationRestart, value))
+			Expect(desktop("one-pf-alice").Status.Restart).To(Equal(value))
+		}
+		restart(mallory, "2026-11-28T10:00:00Z")
+		restart(alice, "2026-11-28T10:05:00Z")
 	})
 
 	It("keeps a pool's desktops from an admin of claims too: assign is for claims", func() {
