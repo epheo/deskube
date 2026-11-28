@@ -165,6 +165,39 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		Eventually(func() error { return cached.Get(ctx, key("cached-claims"), &rbacv1.RoleBinding{}) }).Should(Succeed())
 	})
 
+	It("finds a desktop's claims through the cache's index, as the manager does", func() {
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "gus", Namespace: ns},
+			Spec: vdiv1alpha1.VdiInstanceSpec{
+				Image: testImage, Owner: "gus",
+				// No node port window: other specs count on the first ones.
+				Expose: vdiv1alpha1.ExposeSpec{ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer}},
+			},
+		})).To(Succeed())
+		onDesk := func(name, desk string) *vdiv1alpha1.VdiClaim {
+			return &vdiv1alpha1.VdiClaim{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Spec:       vdiv1alpha1.VdiClaimSpec{DesktopName: desk, User: "gus", Running: ptr.To(false)},
+			}
+		}
+		Expect(k8sClient.Create(ctx, onDesk("gus", "gus"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, onDesk("gus-elsewhere", "elsewhere"))).To(Succeed())
+		Eventually(func() error { return cached.Get(ctx, key("gus"), &vdiv1alpha1.VdiInstance{}) }).Should(Succeed())
+		Eventually(func() error { return cached.Get(ctx, key("gus-elsewhere"), &vdiv1alpha1.VdiClaim{}) }).Should(Succeed())
+
+		claims, err := claimsOfDesktop(ctx, cached, key("gus"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(claims).To(ConsistOf(HaveField("Name", "gus")))
+		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: key("gus")})
+		Expect(err).NotTo(HaveOccurred())
+		claim := &vdiv1alpha1.VdiClaim{}
+		Expect(k8sClient.Get(ctx, key("gus"), claim)).To(Succeed())
+		Expect(claim.Status.Phase).To(Equal(vdiv1alpha1.ClaimBound))
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key("gus"), dep)).To(Succeed())
+		Expect(*dep.Spec.Replicas).To(BeZero())
+	})
+
 	It("adopts the unlabeled children an older manager made, in one pass", func() {
 		erin := &vdiv1alpha1.VdiInstance{
 			ObjectMeta: metav1.ObjectMeta{Name: "erin", Namespace: ns},
