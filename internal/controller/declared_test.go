@@ -160,6 +160,7 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		installClaimUserRole()
 		installOwnerGrantsPolicy(ns)
 		installPoolFieldsPolicy(ns)
+		installPolicy(policyFile, policyBindingFile, ns)
 		// An admin of claims, as config/rbac ships one.
 		editor := &rbacv1.ClusterRole{}
 		Expect(readManifest(claimEditorRoleFile, editor)).To(Succeed())
@@ -373,6 +374,36 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		Expect(status("ada-design")).To(Equal(refused("VdiInstance design-ada is a desktop of pool design: claim one there")))
 		Expect(replicas("design-ada")).To(Equal(int32(1)))
 		Expect(dora.Delete(ctx, stop)).To(Succeed())
+	})
+
+	It("says when its spec.running powers it off, which only an admin turns on", func() {
+		// As the idle stop, or its owner, left it before claims.
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "old-desk", Namespace: ns},
+			Spec: vdiv1alpha1.VdiInstanceSpec{
+				Image: testImage, Owner: "declared-ada", Running: ptr.To(false),
+				Expose: vdiv1alpha1.ExposeSpec{ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer}},
+			},
+		})).To(Succeed())
+		pass("old-desk")
+		Eventually(func() error {
+			return ada.Create(ctx, onDesk("ada-old", "old-desk", "declared-ada"))
+		}, "20s", "200ms").Should(Succeed())
+		pass("old-desk")
+		Expect(replicas("old-desk")).To(BeZero())
+		powered := bound("old-desk", 1)
+		powered.Message = "VdiInstance old-desk is powered off by its spec.running: an admin turns it on"
+		Expect(status("ada-old")).To(Equal(powered))
+		// Its owner may not: the policy holds spec.running.
+		on := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"running":true}}`))
+		Eventually(func() error {
+			return ada.Patch(ctx, desktop("old-desk"), on)
+		}, "20s", "200ms").Should(byPolicy("only an admin may change spec.running"))
+
+		Expect(k8sClient.Patch(ctx, desktop("old-desk"), on)).To(Succeed())
+		pass("old-desk")
+		Expect(replicas("old-desk")).To(Equal(int32(1)))
+		Expect(status("ada-old")).To(Equal(bound("old-desk", 1)))
 	})
 
 	It("keeps a claim on a desktop yet to come waiting, and binds it once it comes", func() {

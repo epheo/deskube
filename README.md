@@ -134,6 +134,8 @@ that names it:
 - Only the owner's claim counts, their oldest. Any other is `Refused`
   and says why, as is a claim on a pool's desktop.
 - A claim on a desktop that does not exist waits for it.
+- A claim on a desktop `spec.running` powers off says so: an admin
+  turns it on, see Upgrading.
 - `releaseAfter` is a pool's: a declared desktop is never released.
 - A pool's desktop takes `running` and `idleTimeout` from its claim
   and its pool, see Pools.
@@ -593,6 +595,34 @@ Behind a LoadBalancer the web UI also needs `spec.expose.host`, set to
 the address browsers use: Sunshine refuses changes from an origin it
 was not started with, and the operator never restarts a desktop for an
 address that arrives later.
+
+## Upgrading to claims on declared desktops
+
+Before them, the idle stop and owners wrote `spec.running: false` on
+desktops no pool made. Owners may no longer write it, and their claim
+does not start such a desktop: it says the desktop is powered off by
+its `spec.running`, and that an admin turns it on.
+The operator writes nothing: an old idle stop and a power off git
+declares look the same.
+
+Once, after the upgrade, an admin lists them:
+
+    oc get vdiinstances -A -l '!vdi.desku.be/pool' \
+      -o jsonpath='{range .items[?(@.spec.running==false)]}{.metadata.namespace}{" "}{.metadata.name}{"\n"}{end}'
+
+and turns on each that git does not declare off:
+
+    oc -n <namespace> patch vdiinstance <name> --type=merge -p '{"spec":{"running":true}}'
+
+One git declares is turned on in git.
+
+The owner of every desktop no pool controls now gets the claim verbs,
+`<desktop>-owner-claim`, and nobody was asked for them when the owner
+was set: the owner grants policy asks from now on. Review the owners
+once:
+
+    oc get vdiinstances -A -l '!vdi.desku.be/pool' \
+      -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,OWNER:.spec.owner
 
 ## Development
 
