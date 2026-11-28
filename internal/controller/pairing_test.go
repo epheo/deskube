@@ -18,14 +18,20 @@ package controller
 
 import (
 	"context"
+	"path/filepath"
+	"sync"
+	"testing"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,6 +47,7 @@ type fakeSunshine struct {
 	pending  []sunshine.PendingPairing
 	goodPIN  string
 	approved []string
+	pins     []string
 }
 
 func (f *fakeSunshine) PendingPairings(context.Context) ([]sunshine.PendingPairing, error) {
@@ -49,33 +56,151 @@ func (f *fakeSunshine) PendingPairings(context.Context) ([]sunshine.PendingPairi
 
 func (f *fakeSunshine) ApprovePairing(_ context.Context, id, pin, name string) (bool, error) {
 	f.approved = append(f.approved, id+":"+name)
+	f.pins = append(f.pins, pin)
 	return pin == f.goodPIN, nil
 }
 
+// Argo CD shows a desktop's live spec and status to whoever may view
+// its Application, and whoever reads a pending PIN pairs first.
+func TestDesktopCarriesNoPIN(t *testing.T) {
+	type schema struct {
+		Properties map[string]schema `json:"properties"`
+	}
+	var crd struct {
+		Spec struct {
+			Versions []struct {
+				Name   string `json:"name"`
+				Schema struct {
+					OpenAPIV3Schema schema `json:"openAPIV3Schema"`
+				} `json:"schema"`
+			} `json:"versions"`
+		} `json:"spec"`
+	}
+	if err := readManifest(filepath.Join("..", "..", "config", "crd", "bases", "vdi.desku.be_vdiinstances.yaml"), &crd); err != nil {
+		t.Fatal(err)
+	}
+	if len(crd.Spec.Versions) == 0 {
+		t.Fatal("the CRD has no version")
+	}
+	for _, v := range crd.Spec.Versions {
+		root := v.Schema.OpenAPIV3Schema.Properties
+		if _, ok := root["spec"].Properties["pairing"]; ok {
+			t.Errorf("%s has spec.pairing", v.Name)
+		}
+		pairing, ok := root["status"].Properties["pairing"]
+		if !ok {
+			t.Errorf("%s has no status.pairing", v.Name)
+		}
+		if _, ok := pairing.Properties["pin"]; ok {
+			t.Errorf("%s has status.pairing.pin", v.Name)
+		}
+	}
+}
+
 var _ = Describe("Pairing", Ordered, func() {
-	const ns = "vdi-pairing-test"
+	const (
+		ns = "vdi-pairing-test"
+		// Not in the desktop's name: a message naming the desktop names neither.
+		owner, other = "pr-alice", "pr-bob"
+	)
 	var (
-		r    *VdiInstanceReconciler
-		fake *fakeSunshine
-		key  = types.NamespacedName{Name: "desk", Namespace: ns}
+		r          *VdiInstanceReconciler
+		fake       *fakeSunshine
+		key        = types.NamespacedName{Name: "desk", Namespace: ns}
+		alice, bob client.Client
+		mu         sync.Mutex
+		// The last state of each deleted request, as a watch delivers it.
+		ended = map[string]vdiv1alpha1.VdiPairingStatus{}
 	)
 
 	reconcile := func() (ctrl.Result, *vdiv1alpha1.VdiInstance) {
+		GinkgoHelper()
 		result, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
 		Expect(err).NotTo(HaveOccurred())
 		vdi := &vdiv1alpha1.VdiInstance{}
 		Expect(k8sClient.Get(ctx, key, vdi)).To(Succeed())
 		return result, vdi
 	}
-	requestPIN := func(pin, clientName string) {
-		vdi := &vdiv1alpha1.VdiInstance{}
-		Expect(k8sClient.Get(ctx, key, vdi)).To(Succeed())
-		vdi.Spec.Pairing = &vdiv1alpha1.PairingSpec{PIN: pin, ClientName: clientName}
-		Expect(k8sClient.Update(ctx, vdi)).To(Succeed())
+	request := func(c client.Client, name, pin, clientName string) {
+		GinkgoHelper()
+		p := pairingRequest(name, ns, key.Name, owner, pin)
+		p.Spec.ClientName = clientName
+		Expect(c.Create(ctx, p)).To(Succeed())
+	}
+	stored := func(name string) *vdiv1alpha1.VdiPairing {
+		GinkgoHelper()
+		p := &vdiv1alpha1.VdiPairing{}
+		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, p)).To(Succeed())
+		return p
+	}
+	// endedAs waits for the request's deletion and returns its last status.
+	endedAs := func(name string) vdiv1alpha1.VdiPairingStatus {
+		GinkgoHelper()
+		var st vdiv1alpha1.VdiPairingStatus
+		Eventually(func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			var ok bool
+			st, ok = ended[name]
+			return ok
+		}, "10s", "50ms").Should(BeTrue(), name+" was not deleted")
+		err := k8sClient.Get(ctx, types.NamespacedName{Name: name, Namespace: ns}, &vdiv1alpha1.VdiPairing{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		return st
+	}
+	// expectNoPIN looks through the whole desktop, managed fields too.
+	expectNoPIN := func(pin string) {
+		GinkgoHelper()
+		u := &unstructured.Unstructured{}
+		u.SetGroupVersionKind(vdiv1alpha1.GroupVersion.WithKind("VdiInstance"))
+		Expect(k8sClient.Get(ctx, key, u)).To(Succeed())
+		var walk func(path string, v any, values bool)
+		walk = func(path string, v any, values bool) {
+			switch v := v.(type) {
+			case map[string]any:
+				for k, x := range v {
+					Expect(k).NotTo(BeElementOf("pin", "f:pin"), path)
+					// Only spec and status: a uid or resourceVersion may hold the digits.
+					walk(path+"."+k, x, values || path == "" && (k == "spec" || k == "status"))
+				}
+			case []any:
+				for _, x := range v {
+					walk(path+"[]", x, values)
+				}
+			case string:
+				if values {
+					Expect(v).NotTo(ContainSubstring(pin), path)
+				}
+			}
+		}
+		walk("", u.Object, false)
+	}
+	expectNamesNoOne := func(message string) {
+		GinkgoHelper()
+		Expect(message).NotTo(BeEmpty())
+		for _, name := range []string{"alice", "bob"} {
+			Expect(message).NotTo(ContainSubstring(name))
+		}
 	}
 
 	BeforeAll(func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		installPairingPolicy(ns)
+		watcher, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme.Scheme})
+		Expect(err).NotTo(HaveOccurred())
+		w, err := watcher.Watch(ctx, &vdiv1alpha1.VdiPairingList{}, client.InNamespace(ns))
+		Expect(err).NotTo(HaveOccurred())
+		DeferCleanup(w.Stop)
+		go func() {
+			for ev := range w.ResultChan() {
+				if p, ok := ev.Object.(*vdiv1alpha1.VdiPairing); ok && ev.Type == watch.Deleted {
+					mu.Lock()
+					ended[p.Name] = p.Status
+					mu.Unlock()
+				}
+			}
+		}()
+
 		fake = &fakeSunshine{goodPIN: "4693", pending: []sunshine.PendingPairing{{ID: "abc", Name: "roth", Address: "100.64.0.2"}}}
 		r = &VdiInstanceReconciler{
 			Client: k8sClient,
@@ -91,7 +216,7 @@ var _ = Describe("Pairing", Ordered, func() {
 		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
 			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: ns},
 			Spec: vdiv1alpha1.VdiInstanceSpec{
-				Image: testImage,
+				Image: testImage, Owner: owner,
 				// Pinned away from the windows the instance specs expect.
 				Expose: vdiv1alpha1.ExposeSpec{Host: "desk.example.org", BasePort: 32704},
 			},
@@ -99,22 +224,53 @@ var _ = Describe("Pairing", Ordered, func() {
 		_, vdi := reconcile()
 		Expect(vdi.Status.Phase).To(Equal(vdiv1alpha1.PhaseProvisioning))
 		Expect(vdi.Status.Pairing).To(BeNil())
+
+		// The other owner's desktop, for its owner Role alone.
+		theirs := &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "other-desk", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiInstanceSpec{Image: testImage, Owner: other},
+		}
+		Expect(k8sClient.Create(ctx, theirs)).To(Succeed())
+		settings := resolve(theirs, nil)
+		Expect(r.ensureOwnerRBAC(ctx, theirs, &settings)).To(Succeed())
+
+		alice, bob = userClient(owner), userClient(other)
+		// RBAC and the policy take effect a moment after they are created.
+		Eventually(func() error {
+			return alice.Create(ctx, pairingRequest("probe", ns, key.Name, owner, "0000"), client.DryRunAll)
+		}, "20s", "200ms").Should(Succeed())
+		Eventually(func() error {
+			return bob.Create(ctx, pairingRequest("probe", ns, key.Name, owner, "0000"), client.DryRunAll)
+		}, "20s", "200ms").Should(MatchError(ContainSubstring("spec.user must be your own username")))
 	})
 
 	It("waits while the desktop is not ready", func() {
-		requestPIN("4693", "laptop")
+		request(alice, "laptop", "4693", "laptop")
 		result, vdi := reconcile()
 		st := vdi.Status.Pairing
 		Expect(st.Phase).To(Equal(vdiv1alpha1.PairingPending))
-		Expect(st.PIN).To(Equal("4693"))
+		Expect(st.Request).To(Equal("laptop"))
+		Expect(st.ClientName).To(Equal("laptop"))
 		Expect(st.Message).To(ContainSubstring("not ready"))
 		Expect(st.RequestedAt.Time).To(BeTemporally("~", time.Now(), 10*time.Second))
-		Expect(vdi.Spec.Pairing).NotTo(BeNil())
+		Expect(stored("laptop").Status).To(Equal(vdiv1alpha1.VdiPairingStatus{
+			Phase: vdiv1alpha1.PairingPending, Message: "desktop is not ready",
+		}))
 		Expect(result.RequeueAfter).To(BeNumerically("<=", requeueStarting))
 		Expect(fake.approved).To(BeEmpty())
 	})
 
-	It("approves the waiting client with the admin credentials once Ready, then drops the PIN", func() {
+	It("lets no owner read a request, their own included", func() {
+		forbidden := WithTransform(apierrors.IsForbidden, BeTrue())
+		for _, c := range []client.Client{alice, bob} {
+			Expect(c.Get(ctx, types.NamespacedName{Name: "laptop", Namespace: ns}, &vdiv1alpha1.VdiPairing{})).To(forbidden)
+			Expect(c.List(ctx, &vdiv1alpha1.VdiPairingList{}, client.InNamespace(ns))).To(forbidden)
+			_, err := c.(client.WithWatch).Watch(ctx, &vdiv1alpha1.VdiPairingList{}, client.InNamespace(ns))
+			Expect(err).To(forbidden)
+		}
+	})
+
+	It("approves the waiting client with the admin credentials once Ready, then deletes the request", func() {
 		// envtest runs no kubelet and no deployment controller: the test plays both.
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Name: "desk-0", Namespace: ns, Labels: map[string]string{labelInstance: key.Name}},
@@ -132,11 +288,13 @@ var _ = Describe("Pairing", Ordered, func() {
 		Expect(vdi.Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
 		st := vdi.Status.Pairing
 		Expect(st.Phase).To(Equal(vdiv1alpha1.PairingPaired))
-		Expect(st.PIN).To(Equal("4693"))
+		Expect(st.Request).To(Equal("laptop"))
+		Expect(st.ClientName).To(Equal("laptop"))
 		Expect(st.Message).To(ContainSubstring("roth from 100.64.0.2"))
 		Expect(st.PairedAt).NotTo(BeNil())
-		Expect(vdi.Spec.Pairing).To(BeNil())
 		Expect(fake.approved).To(ConsistOf("abc:laptop"))
+		Expect(endedAs("laptop").Phase).To(Equal(vdiv1alpha1.PairingPaired))
+		expectNoPIN("4693")
 
 		Expect(fake.host).To(Equal("10.128.4.7"))
 		admin := &corev1.Secret{}
@@ -151,77 +309,113 @@ var _ = Describe("Pairing", Ordered, func() {
 		Expect(vdi.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPaired))
 	})
 
+	It("fails a request another owner made for the desktop, and sends Sunshine nothing", func() {
+		fake.approved, fake.pins = nil, nil
+		// Their own name passes admission, and the PIN is the one Sunshine waits for.
+		theirs := pairingRequest("their-try", ns, key.Name, other, "4693")
+		Expect(bob.Create(ctx, theirs)).To(Succeed())
+		_, vdi := reconcile()
+		st := endedAs("their-try")
+		Expect(st.Phase).To(Equal(vdiv1alpha1.PairingFailed))
+		expectNamesNoOne(st.Message)
+		Expect(fake.approved).To(BeEmpty())
+		Expect(fake.pins).To(BeEmpty())
+		Expect(vdi.Status.Pairing.Request).To(Equal("laptop"))
+	})
+
 	It("reaches the admin API through the client address from outside the cluster", func() {
 		r.ProbeExternal = true
 		defer func() { r.ProbeExternal = false }()
-		requestPIN("1111", "")
+		request(alice, "outside", "1111", "")
 		reconcile()
 		Expect(fake.host).To(Equal("desk.example.org"))
 	})
 
 	It("fails on a wrong PIN and waits when nobody is pairing", func() {
 		fake.approved = nil
-		requestPIN("0000", "")
+		request(alice, "wrong", "0000", "")
 		_, vdi := reconcile()
+		Expect(vdi.Status.Pairing.Request).To(Equal("wrong"))
 		Expect(vdi.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingFailed))
-		Expect(vdi.Status.Pairing.PIN).To(Equal("0000"))
-		Expect(vdi.Spec.Pairing).To(BeNil())
+		Expect(endedAs("wrong").Phase).To(Equal(vdiv1alpha1.PairingFailed))
 		// The CRD defaults the client name.
 		Expect(fake.approved).To(ConsistOf("abc:moonlight"))
+		Expect(vdi.Status.Pairing.ClientName).To(Equal("moonlight"))
 
 		fake.pending = nil
-		requestPIN("4693", "")
+		request(alice, "nobody", "4693", "")
 		result, vdi := reconcile()
 		Expect(vdi.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPending))
 		Expect(vdi.Status.Pairing.Message).To(ContainSubstring("no Moonlight client"))
-		Expect(vdi.Spec.Pairing).NotTo(BeNil())
+		Expect(stored("nobody").Status.Phase).To(Equal(vdiv1alpha1.PairingPending))
 		Expect(result.RequeueAfter).To(Equal(requeuePairing))
 	})
 
-	It("gives a newer PIN its own ten minutes", func() {
+	It("lets a newer request supersede an older one, with ten minutes of its own", func() {
 		_, vdi := reconcile()
 		first := vdi.Status.Pairing.RequestedAt
 		vdi.Status.Pairing.RequestedAt = &metav1.Time{Time: first.Add(-5 * time.Minute)}
 		Expect(k8sClient.Status().Update(ctx, vdi)).To(Succeed())
 
-		requestPIN("1234", "")
+		request(alice, "newer", "1234", "")
 		_, vdi = reconcile()
-		Expect(vdi.Status.Pairing.PIN).To(Equal("1234"))
+		st := endedAs("nobody")
+		Expect(st.Phase).To(Equal(vdiv1alpha1.PairingFailed))
+		Expect(st.Message).To(Equal("superseded by VdiPairing newer"))
+		Expect(vdi.Status.Pairing.Request).To(Equal("newer"))
+		Expect(vdi.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPending))
 		Expect(vdi.Status.Pairing.RequestedAt.Time).To(BeTemporally("~", time.Now(), 10*time.Second))
+		Expect(stored("newer").Status.Phase).To(Equal(vdiv1alpha1.PairingPending))
 	})
 
-	It("keeps a PIN the owner wrote after the one being cleared", func() {
-		stale := &vdiv1alpha1.VdiInstance{}
-		Expect(k8sClient.Get(ctx, key, stale)).To(Succeed())
-		requestPIN("5678", "")
-		Expect(r.clearPairingRequest(ctx, stale, "1234")).To(Succeed())
-		vdi := &vdiv1alpha1.VdiInstance{}
-		Expect(k8sClient.Get(ctx, key, vdi)).To(Succeed())
-		Expect(vdi.Spec.Pairing.PIN).To(Equal("5678"))
-	})
-
-	It("gives up ten minutes after the request", func() {
+	It("gives up ten minutes after the request, and deletes it", func() {
 		_, vdi := reconcile()
-		Expect(vdi.Status.Pairing.PIN).To(Equal("5678"))
+		Expect(vdi.Status.Pairing.Request).To(Equal("newer"))
 		vdi.Status.Pairing.RequestedAt = &metav1.Time{Time: time.Now().Add(-pairingTTL - time.Second)}
 		Expect(k8sClient.Status().Update(ctx, vdi)).To(Succeed())
 
 		_, vdi = reconcile()
 		Expect(vdi.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingFailed))
 		Expect(vdi.Status.Pairing.Message).To(ContainSubstring("expired"))
-		Expect(vdi.Spec.Pairing).To(BeNil())
+		st := endedAs("newer")
+		Expect(st.Phase).To(Equal(vdiv1alpha1.PairingFailed))
+		Expect(st.Message).To(ContainSubstring("expired"))
 	})
 
-	It("fails a request the owner withdrew", func() {
-		requestPIN("4321", "")
+	It("serves a request made again under the name of one already served", func() {
+		fake.pending = []sunshine.PendingPairing{{ID: "def", Name: "roth", Address: "100.64.0.2"}}
+		fake.approved = nil
+		// The status from before must not pass for its outcome.
+		_, vdi := reconcile()
+		vdi.Status.Pairing.RequestedAt = &metav1.Time{Time: time.Now().Add(-time.Minute)}
+		Expect(k8sClient.Status().Update(ctx, vdi)).To(Succeed())
+		request(alice, "newer", "4693", "")
+		_, vdi = reconcile()
+		Expect(fake.approved).To(ConsistOf("def:moonlight"))
+		Expect(vdi.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPaired))
+	})
+
+	It("fails a request an admin withdrew", func() {
+		fake.pending = nil
+		request(alice, "withdrawn", "4321", "")
 		_, vdi := reconcile()
 		Expect(vdi.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPending))
 
-		patch := client.MergeFrom(vdi.DeepCopy())
-		vdi.Spec.Pairing = nil
-		Expect(k8sClient.Patch(ctx, vdi, patch)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, stored("withdrawn"))).To(Succeed())
 		_, vdi = reconcile()
 		Expect(vdi.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingFailed))
 		Expect(vdi.Status.Pairing.Message).To(ContainSubstring("withdrawn"))
+	})
+
+	It("fails and deletes a request for a desktop that does not exist", func() {
+		fake.pins = nil
+		Expect(alice.Create(ctx, pairingRequest("nowhere", ns, "no-desk", owner, "4693"))).To(Succeed())
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "no-desk", Namespace: ns}})
+		Expect(err).NotTo(HaveOccurred())
+		st := endedAs("nowhere")
+		Expect(st.Phase).To(Equal(vdiv1alpha1.PairingFailed))
+		Expect(st.Message).To(Equal("VdiInstance no-desk does not exist"))
+		expectNamesNoOne(st.Message)
+		Expect(fake.pins).To(BeEmpty())
 	})
 })

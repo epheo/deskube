@@ -18,18 +18,18 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 	"github.com/epheo/deskube/internal/sunshine"
@@ -50,23 +50,91 @@ type PairingClient interface {
 // NewPairingClient builds the admin API client for one desktop.
 type NewPairingClient func(host string, basePort int32, username, password string) PairingClient
 
-// reconcilePairing hands spec.pairing to Sunshine, records the outcome in
-// status.pairing, and removes spec.pairing once the outcome is final.
+// The manager holds create on pairing requests only to grant it: the
+// owner Role carries it, and RBAC lets the manager write into a Role only
+// what it holds. A request it made would name the manager, which owns
+// no desktop: the requester policy refuses it, or a pass fails it.
+// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipairings,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=vdi.desku.be,resources=vdipairings/status,verbs=update
+
+func indexPairingDesktop(obj client.Object) []string {
+	return []string{obj.(*vdiv1alpha1.VdiPairing).Spec.DesktopName}
+}
+
+// pairingsOf lists the requests that name a desktop. One being deleted
+// no longer counts.
+func pairingsOf(
+	ctx context.Context, reader client.Reader, desktop client.ObjectKey,
+) ([]*vdiv1alpha1.VdiPairing, error) {
+	list := &vdiv1alpha1.VdiPairingList{}
+	named := client.MatchingFields{desktopNameField: desktop.Name}
+	if err := reader.List(ctx, list, client.InNamespace(desktop.Namespace), named); err != nil {
+		return nil, err
+	}
+	var requests []*vdiv1alpha1.VdiPairing
+	for i := range list.Items {
+		if p := &list.Items[i]; p.DeletionTimestamp.IsZero() {
+			requests = append(requests, p)
+		}
+	}
+	return requests, nil
+}
+
+// desktopOfPairing names the desktop a request event concerns.
+func desktopOfPairing(_ context.Context, obj client.Object) []reconcile.Request {
+	p := obj.(*vdiv1alpha1.VdiPairing)
+	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: p.Spec.DesktopName, Namespace: p.Namespace}}}
+}
+
+// reconcilePairing serves the owner's newest request for the desktop,
+// fails the others, records the outcome in status.pairing, and deletes
+// each request once final.
 // It runs after the instance status is written, with its own merge patch:
 // a conflict on the instance must not lose an approval Sunshine accepted.
+// A request's final phase is written after the instance's: a final
+// request is never served again, so its outcome must be on the desktop
+// first.
 func (r *VdiInstanceReconciler) reconcilePairing(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, result ctrl.Result,
 ) (ctrl.Result, error) {
+	requests, err := pairingsOf(ctx, r.Client, client.ObjectKeyFromObject(vdi))
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	served := servedPairing(vdi, requests)
+	for _, p := range requests {
+		var message string
+		switch {
+		case p == served:
+			continue
+		case pairingFinal(p.Status.Phase):
+			// endPairing keeps the phase it has.
+		case !ownersRequest(vdi, p):
+			// Names no person: an admin may pass it on to the requester,
+			// who learns nothing of the owner.
+			message = "only the owner of VdiInstance " + vdi.Name + " may pair it"
+		default:
+			message = "superseded by VdiPairing " + served.Name
+		}
+		if err := r.endPairing(ctx, p, vdiv1alpha1.PairingFailed, message); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+
 	before := vdi.DeepCopy()
-	again := r.stepPairing(ctx, vdi)
+	again := r.stepPairing(ctx, vdi, served)
 	if !equality.Semantic.DeepEqual(before.Status.Pairing, vdi.Status.Pairing) {
 		if err := r.Status().Patch(ctx, vdi, client.MergeFrom(before)); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
-	req, st := vdi.Spec.Pairing, vdi.Status.Pairing
-	if req != nil && st != nil && st.PIN == req.PIN && st.Phase != vdiv1alpha1.PairingPending {
-		if err := r.clearPairingRequest(ctx, vdi, req.PIN); err != nil {
+	if st := vdi.Status.Pairing; served != nil {
+		if st.Phase == vdiv1alpha1.PairingPending {
+			err = r.reportPairing(ctx, served, st)
+		} else {
+			err = r.endPairing(ctx, served, st.Phase, st.Message)
+		}
+		if err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -76,22 +144,80 @@ func (r *VdiInstanceReconciler) reconcilePairing(
 	return result, nil
 }
 
-// stepPairing moves the request one step on and returns when to look
-// again, zero when nothing waits.
-func (r *VdiInstanceReconciler) stepPairing(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) time.Duration {
-	req, st := vdi.Spec.Pairing, vdi.Status.Pairing
+// ownersRequest is a request the desktop's owner made: the requester
+// policy holds spec.user to whoever created it. Create takes no name in
+// RBAC, so any owner of the namespace may name any desktop.
+func ownersRequest(vdi *vdiv1alpha1.VdiInstance, p *vdiv1alpha1.VdiPairing) bool {
+	return vdi.Spec.Owner != "" && p.Spec.User == vdi.Spec.Owner
+}
+
+func pairingFinal(phase vdiv1alpha1.PairingPhase) bool {
+	return phase == vdiv1alpha1.PairingPaired || phase == vdiv1alpha1.PairingFailed
+}
+
+// servedPairing is the owner's newest request still open, nil when there
+// is none. Another owner's never competes: it would withdraw the owner's.
+func servedPairing(vdi *vdiv1alpha1.VdiInstance, requests []*vdiv1alpha1.VdiPairing) *vdiv1alpha1.VdiPairing {
+	var served *vdiv1alpha1.VdiPairing
+	for _, p := range requests {
+		if !ownersRequest(vdi, p) || pairingFinal(p.Status.Phase) {
+			continue
+		}
+		if served == nil || newerPairing(vdi.Status.Pairing, p, served) {
+			served = p
+		}
+	}
+	return served
+}
+
+// newerPairing orders two requests by creation. creationTimestamp counts
+// in seconds: of two made in one second, the one no pass served yet came
+// later.
+func newerPairing(st *vdiv1alpha1.PairingStatus, a, b *vdiv1alpha1.VdiPairing) bool {
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return b.CreationTimestamp.Before(&a.CreationTimestamp)
+	}
+	if ta, tb := tracks(st, a), tracks(st, b); ta != tb {
+		return tb
+	}
+	return a.Name > b.Name
+}
+
+// tracks says whether st is about the request. A name alone is not
+// enough: one made again under the name of a request already served
+// would pass for it, final without Sunshine asked. The operator sees a
+// request after it is made, so a final status from before it is
+// another's.
+func tracks(st *vdiv1alpha1.PairingStatus, p *vdiv1alpha1.VdiPairing) bool {
+	if st == nil || st.Request != p.Name || st.RequestedAt == nil {
+		return false
+	}
+	return !pairingFinal(st.Phase) || !st.RequestedAt.Before(&p.CreationTimestamp)
+}
+
+// stepPairing moves the served request one step on and returns when to
+// look again, zero when nothing waits.
+func (r *VdiInstanceReconciler) stepPairing(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, req *vdiv1alpha1.VdiPairing,
+) time.Duration {
+	st := vdi.Status.Pairing
 	if req == nil {
 		if st != nil && st.Phase == vdiv1alpha1.PairingPending {
 			setPairing(st, vdiv1alpha1.PairingFailed, "withdrawn before Sunshine accepted it")
 		}
 		return 0
 	}
-	// The PIN tells a new request from a final one whose removal failed.
-	if st == nil || st.PIN != req.PIN || st.RequestedAt == nil {
-		st = &vdiv1alpha1.PairingStatus{PIN: req.PIN, RequestedAt: ptrNow()}
+	if !tracks(st, req) {
+		seen := metav1.Now()
+		// tracks needs it: a manager clock behind the API server's would
+		// record a request seen before it was made.
+		if seen.Before(&req.CreationTimestamp) {
+			seen = req.CreationTimestamp
+		}
+		st = &vdiv1alpha1.PairingStatus{Request: req.Name, ClientName: req.Spec.ClientName, RequestedAt: &seen}
 		vdi.Status.Pairing = st
 	}
-	if st.Phase != "" && st.Phase != vdiv1alpha1.PairingPending {
+	if pairingFinal(st.Phase) {
 		return 0
 	}
 	left := pairingTTL - time.Since(st.RequestedAt.Time)
@@ -114,7 +240,7 @@ func (r *VdiInstanceReconciler) stepPairing(ctx context.Context, vdi *vdiv1alpha
 // approve submits the PIN for each client waiting on Sunshine; the first
 // one it is accepted for is paired.
 func (r *VdiInstanceReconciler) approve(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, req *vdiv1alpha1.PairingSpec,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, req *vdiv1alpha1.VdiPairing,
 ) (vdiv1alpha1.PairingPhase, string) {
 	pod, err := r.findPod(ctx, vdi)
 	if err != nil {
@@ -143,12 +269,12 @@ func (r *VdiInstanceReconciler) approve(
 	if len(pending) == 0 {
 		return vdiv1alpha1.PairingPending, "no Moonlight client is waiting for a PIN"
 	}
-	name := req.ClientName
+	name := req.Spec.ClientName
 	if name == "" {
 		name = "moonlight"
 	}
 	for _, p := range pending {
-		ok, err := api.ApprovePairing(ctx, p.ID, req.PIN, name)
+		ok, err := api.ApprovePairing(ctx, p.ID, req.Spec.PIN, name)
 		if err != nil {
 			return vdiv1alpha1.PairingPending, "admin API: " + err.Error()
 		}
@@ -160,24 +286,46 @@ func (r *VdiInstanceReconciler) approve(
 	return vdiv1alpha1.PairingFailed, "PIN rejected, start pairing again in Moonlight"
 }
 
-// clearPairingRequest removes spec.pairing, unless the owner replaced the
-// PIN since it was read.
-func (r *VdiInstanceReconciler) clearPairingRequest(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, pin string,
+// reportPairing shows an admin how a pending request stands.
+func (r *VdiInstanceReconciler) reportPairing(
+	ctx context.Context, p *vdiv1alpha1.VdiPairing, st *vdiv1alpha1.PairingStatus,
 ) error {
-	ops, err := json.Marshal([]map[string]string{
-		{"op": "test", "path": "/spec/pairing/pin", "value": pin},
-		{"op": "remove", "path": "/spec/pairing"},
-	})
+	if p.Status.Phase == st.Phase && p.Status.Message == st.Message {
+		return nil
+	}
+	p.Status.Phase, p.Status.Message = st.Phase, st.Message
+	return client.IgnoreNotFound(r.Status().Update(ctx, p))
+}
+
+// endPairing gives a request its final phase, unless it has one, and
+// deletes it: its PIN stays no longer than it serves. Owners read no
+// request, so the phase is for admins; the desktop's status.pairing
+// keeps the outcome of the one it served.
+func (r *VdiInstanceReconciler) endPairing(
+	ctx context.Context, p *vdiv1alpha1.VdiPairing, phase vdiv1alpha1.PairingPhase, message string,
+) error {
+	if !pairingFinal(p.Status.Phase) {
+		p.Status.Phase, p.Status.Message = phase, message
+		if err := r.Status().Update(ctx, p); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+	}
+	return client.IgnoreNotFound(r.Delete(ctx, p, client.Preconditions{UID: ptr.To(p.UID)}))
+}
+
+// pairingsGone fails the requests naming a desktop that does not exist.
+// Kept, each would hold its PIN until a desktop of that name came.
+func (r *VdiInstanceReconciler) pairingsGone(ctx context.Context, desktop client.ObjectKey) error {
+	requests, err := pairingsOf(ctx, r.Client, desktop)
 	if err != nil {
 		return err
 	}
-	err = r.Patch(ctx, vdi, client.RawPatch(types.JSONPatchType, ops))
-	if apierrors.IsInvalid(err) {
-		// The test failed: a newer PIN waits, or the owner withdrew it.
-		return nil
+	for _, p := range requests {
+		if err := r.endPairing(ctx, p, vdiv1alpha1.PairingFailed, "VdiInstance "+desktop.Name+" does not exist"); err != nil {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 func setPairing(st *vdiv1alpha1.PairingStatus, phase vdiv1alpha1.PairingPhase, message string) {

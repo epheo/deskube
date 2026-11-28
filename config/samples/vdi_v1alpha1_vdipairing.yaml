@@ -1,0 +1,17 @@
+# Moonlight shows a PIN when you add the desktop's address. alice hands
+# it over with this, instead of typing it inside the desktop:
+#   oc create -f vdi_v1alpha1_vdipairing.yaml
+# Not oc apply, which reads the request first: nobody but admins may.
+# Not in kustomization.yaml either: only alice may create it.
+# The operator deletes it once Paired or Failed. The desktop's
+# status.pairing says which, under the name the request got.
+apiVersion: vdi.desku.be/v1alpha1
+kind: VdiPairing
+metadata:
+  generateName: alice-desk-
+spec:
+  desktopName: alice-desk
+  # Your own username: nobody, admins included, asks in another's.
+  user: alice
+  pin: "1234"
+  clientName: laptop

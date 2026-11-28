@@ -1,6 +1,7 @@
 # The manager binds a desktop's spec.owner in its namespace: to get,
-# update and patch on the desktop, to get on its admin Secret, and, on a
-# desktop no pool controls, to the claim verbs. Whoever writes the owner
+# update and patch on the desktop, to get on its admin Secret, to create
+# on pairing requests, and, on a desktop no pool controls, to the claim
+# verbs. Whoever writes the owner
 # has those RoleBindings made for them. Without this, the right to edit
 # a desktop was the right to grant all that to anyone.
 # RBAC asks of whoever makes a RoleBinding that they may create one,
@@ -57,6 +58,8 @@ spec:
       .namespace(request.namespace).name(object.metadata.name + '-sunshine-admin')
   - name: claims
     expression: authorizer.group('vdi.desku.be').resource('vdiclaims').namespace(request.namespace)
+  - name: pairings
+    expression: authorizer.group('vdi.desku.be').resource('vdipairings').namespace(request.namespace)
   validations:
   - expression: >-
       !(variables.grants || variables.grantsClaims) ||
@@ -79,6 +82,9 @@ spec:
   # Whether the web UI is on or not: a class can turn it on later.
   - expression: "!variables.grants || variables.secret.check('get').allowed()"
     message: spec.owner grants get on the desktop's admin Secret, only who holds it may set or change the owner
+    reason: Forbidden
+  - expression: "!variables.grants || variables.pairings.check('create').allowed()"
+    message: spec.owner grants create on pairing requests, only who holds it may set or change the owner
     reason: Forbidden
   # One entry per verb of config/rbac/vdiclaim_user_role.yaml. The verbs,
   # and not bind on that role: its name carries the prefix a deployment

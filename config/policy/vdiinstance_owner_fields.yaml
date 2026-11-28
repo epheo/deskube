@@ -1,7 +1,9 @@
 # Owners hold update and patch on their own desktop through RBAC, which
 # cannot tell one field from another. Whoever may not create desktops in
-# the namespace may only pair the ones they can write. Their owner
-# starts and stops them on a claim: spec.running is the power declared.
+# the namespace changes no spec field of the ones they can write: an
+# owner pairs with a VdiPairing, and starts and stops on a claim, as
+# spec.running is the power declared. Annotations stay free, a restart
+# request among them.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -27,7 +29,7 @@ spec:
     expression: >-
       authorizer.group('vdi.desku.be').resource('vdiinstances')
       .namespace(request.namespace).name(request.name).check('delete').allowed()
-  # One entry per spec field but pairing.
+  # One entry per spec field.
   # internal/controller/policy_test.go fails on a field left out.
   validations:
   - expression: object.spec.?className == oldObject.spec.?className

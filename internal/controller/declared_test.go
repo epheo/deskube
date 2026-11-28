@@ -482,11 +482,14 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		declare("pin-desk", "declared-ada")
 		d := desktop("pin-desk")
 		d.Spec.IdleTimeout = &metav1.Duration{Duration: time.Minute}
-		d.Spec.Pairing = &vdiv1alpha1.PairingSpec{PIN: "4693"}
 		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		Eventually(func() error {
+			return ada.Create(ctx, pairingRequest("ada-laptop", ns, "pin-desk", "declared-ada", "4693"))
+		}, "20s", "200ms").Should(Succeed())
 		startPod("pin-desk")
-		// Idle for two minutes, and the PIN waited ten.
+		// Idle for two minutes, and the request waited ten.
 		d = desktop("pin-desk")
+		Expect(d.Status.Pairing.Request).To(Equal("ada-laptop"))
 		d.Status.LastActive = &metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
 		d.Status.Pairing.RequestedAt = &metav1.Time{Time: time.Now().Add(-11 * time.Minute)}
 		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
@@ -494,8 +497,9 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		d = desktop("pin-desk")
 		Expect(d.Status.IdleStopped).NotTo(BeNil())
 		Expect(d.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingFailed))
-		Expect(d.Spec.Pairing).To(BeNil())
-		// Its own removal of the PIN started nothing.
+		err := k8sClient.Get(ctx, key("ada-laptop"), &vdiv1alpha1.VdiPairing{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		// Its own deletion of the request started nothing.
 		pass("pin-desk")
 		Expect(replicas("pin-desk")).To(BeZero())
 		stopPod("pin-desk")
@@ -507,9 +511,8 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		Expect(k8sClient.Update(ctx, d)).To(Succeed())
 		pass("pin-desk")
 		Expect(replicas("pin-desk")).To(BeZero())
-		// Nor its owner's PIN.
-		pin := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"pairing":{"pin":"1357"}}}`))
-		Eventually(func() error { return ada.Patch(ctx, desktop("pin-desk"), pin) }, "20s", "200ms").Should(Succeed())
+		// Nor its owner's request.
+		Expect(ada.Create(ctx, pairingRequest("ada-phone", ns, "pin-desk", "declared-ada", "1357"))).To(Succeed())
 		pass("pin-desk")
 		Expect(replicas("pin-desk")).To(BeZero())
 

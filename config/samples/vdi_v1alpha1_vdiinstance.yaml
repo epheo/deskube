@@ -8,9 +8,4 @@ spec:
   # alice starts and stops it with a VdiClaim:
   # vdi_v1alpha1_vdiclaim_desktop.yaml.
   owner: alice
-  # Moonlight shows a PIN when you add the desktop's address. Put it here
-  # instead of typing it inside the desktop; the operator removes it once
-  # the pairing succeeded or failed, and status.pairing says which.
-  # pairing:
-  #   pin: "1234"
-  #   clientName: laptop
+  # alice pairs Moonlight with a VdiPairing: vdi_v1alpha1_vdipairing.yaml.

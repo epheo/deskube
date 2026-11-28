@@ -29,9 +29,9 @@ import (
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 )
 
-// The CRD declares it selectable, so the API server answers the same
+// The CRDs declare it selectable, so the API server answers the same
 // field selector the cache's index does: a reader past the cache finds
-// a desktop's claims too.
+// a desktop's claims and pairing requests too.
 const desktopNameField = "spec.desktopName"
 
 func indexDesktopName(obj client.Object) []string {
@@ -44,6 +44,9 @@ func indexDesktopName(obj client.Object) []string {
 // indexFields registers the indexes the controllers list by.
 func indexFields(ctx context.Context, indexer client.FieldIndexer) error {
 	if err := indexer.IndexField(ctx, &vdiv1alpha1.VdiInstance{}, classNameField, indexClassName); err != nil {
+		return err
+	}
+	if err := indexer.IndexField(ctx, &vdiv1alpha1.VdiPairing{}, desktopNameField, indexPairingDesktop); err != nil {
 		return err
 	}
 	return indexer.IndexField(ctx, &vdiv1alpha1.VdiClaim{}, desktopNameField, indexDesktopName)
