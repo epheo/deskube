@@ -1,0 +1,36 @@
+# Deleting a pool deletes its desktops and their homes: they carry its
+# owner reference. A prune by Argo CD would take people's files as a
+# side effect. A pool that holds desktops is not deleted: its people
+# give them back, or an admin deletes its claims, first.
+# A finalizer on the pool would not hold them: the garbage collector
+# deletes the dependents of a pool deleted in the foreground first,
+# whatever other finalizer it carries.
+# status.held counts the claims Bound, stopped ones included. Only the
+# manager writes it. Warm desktops and waiting claims hold nobody's
+# files, and do not count.
+# Nobody is exempt, cluster admins included. An orphaning delete is
+# refused too: it would leave desktops nothing counts, and claims no
+# pool serves.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vdipool-deletion
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["vdi.desku.be"]
+      apiVersions: ["*"]
+      operations: ["DELETE"]
+      resources: ["vdipools"]
+  variables:
+  # A pool no pass has served has no status.
+  - name: held
+    expression: oldObject.?status.?held.orValue(0)
+  validations:
+  - expression: variables.held == 0
+    messageExpression: >-
+      'VdiPool ' + oldObject.metadata.name + ' holds ' + string(variables.held) +
+      (variables.held == 1 ? ' desktop and its home' : ' desktops and their homes') +
+      ': set spec.closed, delete its VdiClaims, then the pool'
+    reason: Forbidden

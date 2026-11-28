@@ -7,3 +7,5 @@ resources:
 - vdiclaim_entitlement_binding.yaml
 - vdipool_subjects.yaml
 - vdipool_subjects_binding.yaml
+- vdipool_deletion.yaml
+- vdipool_deletion_binding.yaml

@@ -37,10 +37,52 @@ import (
 var (
 	subjectsPolicyFile        = filepath.Join("..", "..", "config", "policy", "vdipool_subjects.yaml")
 	subjectsPolicyBindingFile = filepath.Join("..", "..", "config", "policy", "vdipool_subjects_binding.yaml")
+	deletionPolicyFile        = filepath.Join("..", "..", "config", "policy", "vdipool_deletion.yaml")
+	deletionPolicyBindingFile = filepath.Join("..", "..", "config", "policy", "vdipool_deletion_binding.yaml")
 
 	subjectsClaims     = "authorizer.group('vdi.desku.be').resource('vdiclaims').namespace(request.namespace)"
 	subjectsClaimsVerb = regexp.MustCompile(`^variables\.unchanged \|\| variables\.claims\.check\('(\w+)'\)\.allowed\(\)$`)
 )
+
+func installPoolDeletionPolicy() {
+	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
+	Expect(readManifest(deletionPolicyFile, policy)).To(Succeed())
+	Expect(k8sClient.Create(ctx, policy)).To(Succeed())
+	DeferCleanup(k8sClient.Delete, ctx, policy)
+	binding := &admissionregistrationv1.ValidatingAdmissionPolicyBinding{}
+	Expect(readManifest(deletionPolicyBindingFile, binding)).To(Succeed())
+	Expect(k8sClient.Create(ctx, binding)).To(Succeed())
+	DeferCleanup(k8sClient.Delete, ctx, binding)
+}
+
+// A policy left out of the kustomization is proven by the specs, which
+// install it from its file, and missing on every cluster.
+func TestPolicyKustomizationDeploysEveryPolicy(t *testing.T) {
+	dir := filepath.Join("..", "..", "config", "policy")
+	var kustomization struct {
+		Resources []string `json:"resources"`
+	}
+	if err := readManifest(filepath.Join(dir, "kustomization.yaml"), &kustomization); err != nil {
+		t.Fatal(err)
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		name := filepath.Base(file)
+		if name != "kustomization.yaml" && !slices.Contains(kustomization.Resources, name) {
+			t.Errorf("config/policy/kustomization.yaml does not deploy %s", name)
+		}
+	}
+	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
+	if err := readManifest(deletionPolicyFile, policy); err != nil {
+		t.Fatal(err)
+	}
+	if fp := policy.Spec.FailurePolicy; fp == nil || *fp != admissionregistrationv1.Fail {
+		t.Errorf("the deletion policy's failurePolicy is %v, want Fail", fp)
+	}
+}
 
 // The policy asks of whoever writes a pool's subjects every verb the
 // subjects are bound to. A verb added to the role and not to the policy
