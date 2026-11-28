@@ -24,11 +24,17 @@ spec:
       operations: ["DELETE"]
       resources: ["vdipools"]
   variables:
+  # A namespace being deleted takes all in it. The namespace controller
+  # deletes in no order: refused, it would wait on the manager to count
+  # the claims it deleted, and forever were the manager gone.
+  # Not a matchCondition: those get no namespaceObject.
+  - name: terminating
+    expression: namespaceObject.status.phase == 'Terminating'
   # A pool no pass has served has no status.
   - name: held
     expression: oldObject.?status.?held.orValue(0)
   validations:
-  - expression: variables.held == 0
+  - expression: variables.terminating || variables.held == 0
     messageExpression: >-
       'VdiPool ' + oldObject.metadata.name + ' holds ' + string(variables.held) +
       (variables.held == 1 ? ' desktop and its home' : ' desktops and their homes') +

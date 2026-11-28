@@ -1252,6 +1252,85 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		Expect(k8sClient.Delete(ctx, fresh)).To(Succeed())
 	})
 
+	// envtest runs no namespace controller and no garbage collector: the
+	// test plays both.
+	It("empties a namespace being deleted, whatever order its objects go in", func() {
+		sweeper := systemClient("pool-sweeper", "system:controller:namespace-controller")
+		pools, claims, instances := &vdiv1alpha1.VdiPool{}, &vdiv1alpha1.VdiClaim{}, &vdiv1alpha1.VdiInstance{}
+		for i, tc := range []struct {
+			order   []client.Object
+			manager bool
+		}{
+			{[]client.Object{pools, claims, instances}, true},
+			{[]client.Object{claims, instances, pools}, true},
+			{[]client.Object{instances, pools, claims}, true},
+			// The manager gone, held is never counted again.
+			{[]client.Object{claims, instances, pools}, false},
+		} {
+			space := "vdi-pool-end-" + strconv.Itoa(i)
+			at := func(name string) client.ObjectKey { return client.ObjectKey{Name: name, Namespace: space} }
+			passIn := func() error {
+				_, err := r.reconcilePool(ctx, reconcile.Request{NamespacedName: at("doomed")})
+				return err
+			}
+			serve := func() {
+				GinkgoHelper()
+				if err := passIn(); tc.manager && err != nil {
+					// What the pool would make again, the namespace refuses.
+					Expect(apierrors.HasStatusCause(err, corev1.NamespaceTerminatingCause)).To(BeTrue(), err.Error())
+				}
+			}
+			collectIn := func() {
+				GinkgoHelper()
+				list := &vdiv1alpha1.VdiInstanceList{}
+				Expect(k8sClient.List(ctx, list, client.InNamespace(space))).To(Succeed())
+				for i := range list.Items {
+					d := &list.Items[i]
+					switch owner := metav1.GetControllerOf(d); {
+					case !d.DeletionTimestamp.IsZero():
+						d.Finalizers = nil
+						Expect(k8sClient.Update(ctx, d)).To(Succeed())
+					case owner != nil && apierrors.IsNotFound(k8sClient.Get(ctx, at(owner.Name), &vdiv1alpha1.VdiPool{})):
+						Expect(k8sClient.Delete(ctx, d)).To(Succeed())
+					}
+				}
+			}
+
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: space}})).To(Succeed())
+			pool := &vdiv1alpha1.VdiPool{
+				ObjectMeta: metav1.ObjectMeta{Name: "doomed", Namespace: space},
+				Spec:       vdiv1alpha1.VdiPoolSpec{ClassName: class, Seats: 3, Warm: 1},
+			}
+			Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+			Expect(passIn()).To(Succeed())
+			for _, user := range []string{"una", "vic"} {
+				Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiClaim{
+					ObjectMeta: metav1.ObjectMeta{Name: user, Namespace: space},
+					Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: "doomed", User: user},
+				})).To(Succeed())
+				Expect(passIn()).To(Succeed())
+			}
+			Expect(sweeper.Delete(ctx, pool, client.DryRunAll)).To(MatchError(ContainSubstring("holds 2 desktops")))
+
+			Expect(k8sClient.Delete(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: space}})).To(Succeed())
+			// The policy reads the namespace from a cache.
+			Eventually(func() error { return sweeper.Delete(ctx, pool, client.DryRunAll) }, "20s", "200ms").Should(Succeed())
+			for _, kind := range tc.order {
+				Expect(sweeper.DeleteAllOf(ctx, kind, client.InNamespace(space),
+					client.PropagationPolicy(metav1.DeletePropagationBackground))).To(Succeed(), "%s: %T", space, kind)
+				serve()
+				collectIn()
+				serve()
+			}
+			for _, list := range []client.ObjectList{
+				&vdiv1alpha1.VdiPoolList{}, &vdiv1alpha1.VdiClaimList{}, &vdiv1alpha1.VdiInstanceList{},
+			} {
+				Expect(k8sClient.List(ctx, list, client.InNamespace(space))).To(Succeed())
+				Expect(meta.ExtractList(list)).To(BeEmpty(), "%s: %T", space, list)
+			}
+		}
+	})
+
 	It("keeps a claim for a pool yet to come, and says why it waits", func() {
 		c := &vdiv1alpha1.VdiClaim{
 			ObjectMeta: metav1.ObjectMeta{Name: "early", Namespace: ns},
