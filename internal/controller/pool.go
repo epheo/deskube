@@ -89,7 +89,8 @@ func (r *VdiInstanceReconciler) reconcilePool(ctx context.Context, req reconcile
 		return reconcile.Result{}, err
 	}
 	result, err := r.servePool(ctx, pool)
-	if isTransient(err) {
+	// NotFound: the pool, or a desktop, was deleted since the read.
+	if isTransient(err) || apierrors.IsNotFound(err) {
 		logf.FromContext(ctx).V(1).Info("retrying after a stale read", "cause", err.Error())
 		return reconcile.Result{RequeueAfter: time.Second}, nil
 	}
@@ -113,6 +114,9 @@ func (r *VdiInstanceReconciler) servePool(ctx context.Context, pool *vdiv1alpha1
 		s, err = seatPool(ctx, r.reader(), pool, classFound)
 	}
 	if err != nil {
+		return reconcile.Result{}, err
+	}
+	if err := r.reportHeld(ctx, pool, s); err != nil {
 		return reconcile.Result{}, err
 	}
 	if err := r.applySeating(ctx, pool, s); err != nil {
@@ -161,6 +165,8 @@ type seating struct {
 	leaving int
 	// changes says the pass binds, makes or deletes a desktop.
 	changes bool
+	// binds counts the claims the pass gives a desktop to.
+	binds int
 }
 
 func (s *seating) discard(d *vdiv1alpha1.VdiInstance) {
@@ -258,10 +264,12 @@ func seatClaims(
 		case people < seats && len(s.warm) > 0:
 			st.desktop, s.warm = s.warm[0], s.warm[1:]
 			people++
+			s.binds++
 			s.changes = true
 		case classFound && people+len(s.warm)+s.leaving < seats:
 			people++
 			makes++
+			s.binds++
 		default:
 			queue++
 			st.phase, st.position = vdiv1alpha1.ClaimWaiting, queue
@@ -592,6 +600,24 @@ func (r *VdiInstanceReconciler) setClaimStatus(
 	before := claim.DeepCopy()
 	claim.Status = want
 	return client.IgnoreNotFound(r.Status().Patch(ctx, claim, client.MergeFrom(before)))
+}
+
+// reportHeld writes status.held before a claim is bound: config/policy
+// reads it to refuse deleting a pool that holds desktops. Written
+// after, a delete that read the old count would pass, and the garbage
+// collector take the desktop just given.
+// The API server checks a delete against the pool as stored, in one
+// compare and swap. The lock does the same for this write: a delete
+// that came first fails it, and nothing is bound.
+// Sent even when the count stands: the cache may hold a count the pool
+// no longer has.
+func (r *VdiInstanceReconciler) reportHeld(ctx context.Context, pool *vdiv1alpha1.VdiPool, s *seating) error {
+	if s.binds == 0 {
+		return nil
+	}
+	before := pool.DeepCopy()
+	pool.Status.Held = int32(s.count(vdiv1alpha1.ClaimBound))
+	return r.Status().Patch(ctx, pool, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
 func (r *VdiInstanceReconciler) reportPool(
