@@ -27,7 +27,8 @@ rules:
   verbs:
   - get
 # config/policy lets only who holds assign on a pool claim for another
-# person, or change and delete another's claim.
+# person, or change and delete another's claim. A desktop's claim takes
+# assign on every pool of the namespace, as this role grants.
 - apiGroups:
   - vdi.desku.be
   resources:
