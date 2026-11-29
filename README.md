@@ -546,8 +546,8 @@ in two cases alone:
   which adopts its home, and the former owner's clients in it.
 
 `status.clientsOf` marks whose clients Sunshine holds: a hash keyed in
-the admin Secret, not the name, as the owner and Argo CD viewers read
-it. `before-owner` marks clients paired before a first owner. The key
+the admin Secret, not the name, as the owner, every viewer of the
+namespace and Argo CD viewers read it. `before-owner` marks clients paired before a first owner. The key
 changes with the password, so an owner who noted a former mark cannot
 test names against it. No condition or message names the former owner
 either. While it marks another than `spec.owner`:
