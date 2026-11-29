@@ -1039,7 +1039,12 @@ past the cache until its first full pass:
   that still mounts it, for a fresh one, or to make the desktop again
   for its owner. Every pass while refused ends there; an orphaned
   home's deletion wakes no desktop, so it looks again every 30
-  seconds;
+  seconds. A policy it cannot write fails closed: the former
+  Deployment, no controller and managed by DeskuBe, is scaled to zero
+  by a replicas patch, no owner reference changed, and the condition
+  says so, or that the former desktop may still take clients when
+  that fails too. Deleting the policy would fail open: a pod no policy
+  selects takes all traffic;
 - unmarked, but taken by a full pass of this desktop before marks,
   when a taken home got no controller: kept, and listed first when
   the desktop has an owner, as a first owner's. A desktop made again

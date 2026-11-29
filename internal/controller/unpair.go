@@ -25,11 +25,13 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -497,19 +499,55 @@ func (r *VdiInstanceReconciler) refuseHome(ctx context.Context, vdi *vdiv1alpha1
 		return ctrl.Result{}, err
 	}
 	recordStop(vdi, claim)
+	message := "home " + homeClaimName(vdi) +
+		", left by a former desktop of this name, is not known to be its owner's: delete it, and Deployment " +
+		vdi.Name + " if it still mounts it, for a fresh home, or make the desktop again for its owner"
 	// A former pod may still run on the home: the policy selects it too.
+	// Failing that, it stops: removing the policy would open it to all.
 	closed := closedPolicy(vdi.Name, vdi.Status.BasePort, r.ProbeExternal, r.ManagerNamespace)
-	if err := r.writeNetworkPolicy(ctx, vdi, closed); err != nil {
-		return ctrl.Result{}, err
+	closeErr := r.writeNetworkPolicy(ctx, vdi, closed)
+	var stopErr error
+	if closeErr != nil {
+		log := logf.FromContext(ctx).WithValues("desktop", client.ObjectKeyFromObject(vdi))
+		log.Info("cannot close the former desktop's policy, stopping it", "cause", closeErr.Error())
+		if stopErr = r.stopFormer(ctx, vdi); stopErr != nil {
+			log.Info("cannot stop the former desktop", "cause", stopErr.Error())
+			message += "; the former desktop may still take clients: its policy could not be closed, nor its Deployment stopped"
+		} else {
+			message += "; the former desktop is stopped: its policy could not be closed"
+		}
 	}
-	setCondition(vdi, ConditionPodReady, false, reasonHomeRefused, "home "+homeClaimName(vdi)+
-		", left by a former desktop of this name, is not known to be its owner's: delete it, and Deployment "+
-		vdi.Name+" if it still mounts it, for a fresh home, or make the desktop again for its owner")
+	setCondition(vdi, ConditionPodReady, false, reasonHomeRefused, message)
 	setCondition(vdi, ConditionReady, false, reasonHomeRefused, "")
 	vdi.Status.Phase = vdiv1alpha1.PhaseFailed
 	if err := r.Status().Update(ctx, vdi); err != nil {
 		return ctrl.Result{}, err
 	}
-	// Deleting an orphaned home wakes no desktop.
+	if closeErr != nil && stopErr != nil {
+		return ctrl.Result{}, closeErr
+	}
+	// Deleting an orphaned home wakes no desktop. A policy not closed is
+	// tried again on the same beat.
 	return ctrl.Result{RequeueAfter: requeueReady}, nil
+}
+
+// stopFormer scales to zero the Deployment a former desktop of this name
+// left, deleted with orphans: a replicas patch, no owner reference
+// change. One a desktop controls is no former one's.
+func (r *VdiInstanceReconciler) stopFormer(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
+	dep := &appsv1.Deployment{}
+	err := r.reader().Get(ctx, client.ObjectKey{Name: vdi.Name, Namespace: vdi.Namespace}, dep)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if metav1.GetControllerOf(dep) != nil || dep.Labels[labelManagedBy] != managedBy ||
+		ptr.Deref(dep.Spec.Replicas, 1) == 0 {
+		return nil
+	}
+	before := dep.DeepCopy()
+	dep.Spec.Replicas = ptr.To(int32(0))
+	return r.Patch(ctx, dep, client.MergeFrom(before))
 }

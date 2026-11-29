@@ -612,6 +612,13 @@ volumes reads it.
   to do: delete the home, and the former desktop's Deployment if it
   still mounts it, for a fresh home; or make the desktop again for its
   owner.
+- If the closed policy cannot be written, the former desktop's
+  Deployment is scaled to zero, and the message says so; if that fails
+  too, it says the former desktop may still take clients, and retries.
+  Removing the policy instead would open the pod to everything.
+- Measured on OpenShift with OVN-Kubernetes: the former owner's paired
+  laptop got nothing from the former pod, by pod address or node port.
+  Other network plugins may treat node port traffic otherwise.
 
 Unmarked is no one's known: a home from before marks, from a desktop
 with no owner, or one whose mark was removed. To keep its files, an
