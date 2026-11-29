@@ -888,12 +888,17 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		home := &corev1.PersistentVolumeClaim{}
 		Expect(k8sClient.Get(ctx, key("unrecorded-home"), home)).To(Succeed())
 		Expect(home.Annotations).NotTo(HaveKey(annotationClientsOf))
+		before := adminSecret("unrecorded").Data
 
 		adopt("unrecorded", "ua-cid")
 		fake.calls = nil
 		pass("unrecorded")
 		Expect(fake.calls).To(Equal([]string{"list:closed"}))
 		Expect(holds("unrecorded", "ua-cid")).To(BeTrue())
+		// Whoever owned it may have read them.
+		after := adminSecret("unrecorded").Data
+		Expect(after[adminPasswordKey]).NotTo(Equal(before[adminPasswordKey]))
+		Expect(after[clientsKeyKey]).NotTo(Equal(before[clientsKeyKey]))
 	})
 
 })

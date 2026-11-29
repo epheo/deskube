@@ -1047,9 +1047,11 @@ An admin who knows a home is its owner's, its key lost, removes the
 clients listed first, and unpaired when there are any.
 A taken home gets the desktop as controller, and goes with it.
 The admin Secret a former desktop left keeps its password and key
-only with the home taken along. With a fresh home it gets new ones:
-its owner may have read them, and the new Sunshine would start on
-them. So does one a deleted desktop still controls:
+only with a home its owner's mark names, taken along. With a fresh or
+an unmarked home it gets new ones: whoever owned it may have read
+them, and the new Sunshine would start on them. An unmarked home whose
+list finds no client would otherwise open on a password its former
+owner knew. So does one a deleted desktop still controls:
 SetControllerReference matches the name, not the UID, and would hand
 it over.
 

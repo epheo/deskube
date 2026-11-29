@@ -437,7 +437,7 @@ func (r *VdiInstanceReconciler) takeHome(
 	if home, err = r.formerHome(ctx, vdi); err != nil || home == homeRefused {
 		return home, nil, err
 	}
-	key, err = r.ensureAdminSecret(ctx, vdi, home == homeNone)
+	key, err = r.ensureAdminSecret(ctx, vdi, home != homeOwn)
 	return home, key, err
 }
 
