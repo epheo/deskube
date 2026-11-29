@@ -21,20 +21,24 @@ package desks
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	toolscache "k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/flowcontrol"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -74,6 +78,7 @@ type Desks struct {
 	served     map[string]bool
 	users      *users
 	rights     *Rights
+	rules      *rulesCache
 	now        func() time.Time
 }
 
@@ -126,7 +131,7 @@ func New(cfg *rest.Config, scheme *runtime.Scheme, namespaces []string, rightsTT
 	slices.Sort(ns)
 	return &Desks{
 		cache: c, namespaces: ns, served: served, users: u,
-		rights: NewRights(rightsTTL), now: time.Now,
+		rights: NewRights(rightsTTL), rules: newRulesCache(rightsTTL), now: time.Now,
 	}, nil
 }
 
@@ -183,11 +188,26 @@ func (d *Desks) OnDesktop(fn func(key types.NamespacedName, now *vdiv1alpha1.Vdi
 
 // users builds a client per person: their token, the apiserver's
 // address and CA, nothing of the door's credentials.
+// users keeps one client per token, so its rate limiter limits: a
+// client made per call started each with a full bucket.
 type users struct {
 	base   *rest.Config
 	scheme *runtime.Scheme
 	mapper meta.RESTMapper
+
+	mu      sync.Mutex
+	clients map[string]*userClient
+	swept   time.Time
 }
+
+type userClient struct {
+	c    client.Client
+	used time.Time
+}
+
+// clientIdle is how long a client outlives its last call: a session's
+// token renews into a new one, and the old must go.
+const clientIdle = 10 * time.Minute
 
 func newUsers(cfg *rest.Config, scheme *runtime.Scheme) *users {
 	// Static: a discovery per person would cost the apiserver more than
@@ -197,14 +217,40 @@ func newUsers(cfg *rest.Config, scheme *runtime.Scheme) *users {
 		mapper.Add(vdiv1alpha1.GroupVersion.WithKind(kind), meta.RESTScopeNamespace)
 	}
 	mapper.Add(authorizationv1.SchemeGroupVersion.WithKind("SelfSubjectAccessReview"), meta.RESTScopeRoot)
-	return &users{base: rest.AnonymousClientConfig(cfg), scheme: scheme, mapper: mapper}
+	mapper.Add(authorizationv1.SchemeGroupVersion.WithKind("SelfSubjectRulesReview"), meta.RESTScopeRoot)
+	return &users{
+		base: rest.AnonymousClientConfig(cfg), scheme: scheme, mapper: mapper, clients: map[string]*userClient{},
+	}
 }
 
 func (u *users) client(token string) (client.Client, error) {
+	sum := sha256.Sum256([]byte(token))
+	key := hex.EncodeToString(sum[:])
+	now := time.Now()
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if now.Sub(u.swept) > time.Minute {
+		for k, uc := range u.clients {
+			if now.Sub(uc.used) > clientIdle {
+				delete(u.clients, k)
+			}
+		}
+		u.swept = now
+	}
+	if uc, ok := u.clients[key]; ok {
+		uc.used = now
+		return uc.c, nil
+	}
 	cfg := rest.CopyConfig(u.base)
 	cfg.BearerToken = token
-	cfg.QPS, cfg.Burst = 20, 40
-	return client.New(cfg, client.Options{Scheme: u.scheme, Mapper: u.mapper})
+	// One bucket for every resource the client reaches.
+	cfg.RateLimiter = flowcontrol.NewTokenBucketRateLimiter(20, 40)
+	c, err := client.New(cfg, client.Options{Scheme: u.scheme, Mapper: u.mapper})
+	if err != nil {
+		return nil, err
+	}
+	u.clients[key] = &userClient{c: c, used: now}
+	return c, nil
 }
 
 // as is the caller's token and client.

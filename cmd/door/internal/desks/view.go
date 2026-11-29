@@ -189,7 +189,7 @@ func (d *Desks) Read(ctx context.Context, c Caller) (*View, error) {
 	}
 	var claims []vdiv1alpha1.VdiClaim
 	for i := range all {
-		ok, err := d.may(ctx, token, cl, "get", "vdiclaims", all[i].Namespace, all[i].Name)
+		ok, err := d.shown(ctx, token, cl, "get", "vdiclaims", all[i].Namespace, all[i].Name)
 		if err != nil {
 			return nil, err
 		}
@@ -250,7 +250,7 @@ func (d *Desks) desktopRow(
 	if pool != "" && acting == nil {
 		return nil, nil
 	}
-	ok, err := d.may(ctx, token, cl, "get", "vdiinstances", v.Namespace, v.Name)
+	ok, err := d.shown(ctx, token, cl, "get", "vdiinstances", v.Namespace, v.Name)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +386,7 @@ func (d *Desks) offers(
 			if held[types.NamespacedName{Namespace: ns, Name: p.Name}] || !p.DeletionTimestamp.IsZero() {
 				continue
 			}
-			use, err := d.may(ctx, token, cl, "use", "vdipools", ns, p.Name)
+			use, err := d.shown(ctx, token, cl, "use", "vdipools", ns, p.Name)
 			if err != nil {
 				return nil, err
 			}
@@ -394,7 +394,7 @@ func (d *Desks) offers(
 				continue
 			}
 			if mayClaim == nil {
-				ok, err := d.may(ctx, token, cl, "create", "vdiclaims", ns, "")
+				ok, err := d.shown(ctx, token, cl, "create", "vdiclaims", ns, "")
 				if err != nil {
 					return nil, err
 				}

@@ -1076,12 +1076,18 @@ door serves.
 - Per door: three watches per namespace served. One SelfSubjectReview
   per sign-in, as the person.
 - Per person on the desktops page, which refreshes every 5 seconds:
-  one SelfSubjectAccessReview per claim and desktop shown, one per pool,
-  one per namespace with a pool, for create on claims. Each answer is
-  kept 15 seconds per token: at most one of each per 15 seconds.
-- Per open desktop: one or two reviews every 30 seconds, the desktop
-  and the claim that holds it.
-- Each act: one write, after the reviews above.
+  one SelfSubjectRulesReview per namespace served, kept 15 seconds per
+  token. The page shows what those rules allow, by name where a rule
+  names its objects. 50 pools and 500 open pages cost about 33
+  reviews a second on one namespace, where a review per pool and
+  person cost 1.7 thousand.
+- Rules a non-RBAC authorizer leaves incomplete fall back, for that
+  namespace, to a SelfSubjectAccessReview by name per object, never to
+  hiding it.
+- Before each act, and before each request to a bridge: a
+  SelfSubjectAccessReview by name, kept 15 seconds. Per open desktop
+  one or two every 30 seconds, the desktop and the claim that holds it.
+- Each person's calls share one client, and its limit of 20 a second.
 
 ## Limits per desktop
 
