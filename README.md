@@ -946,7 +946,9 @@ cluster refuses answers 401. The door reads no name out of a token.
 Every call made for the person presents it.
 
 - The session is a cookie: `__Host-`, httpOnly, Secure,
-  SameSite=Strict, its token sealed.
+  SameSite=Strict. It seals the session's id and a nonce of the
+  sign-in, never the token: an ID token heavy with groups would pass a
+  cookie's 4096 bytes, and a cookie taken would be a live bearer.
 - It lasts `--session-max-age`, 12h, or as long as its token when the
   door can tell and nothing renews it.
 - 15 minutes before it ends, the pages ask to sign in again. The player

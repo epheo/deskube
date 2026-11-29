@@ -106,9 +106,10 @@ type Session struct {
 	renewing sync.Mutex
 	method   Method
 	grant    Grant
-	// cookieSum is the hash of the token the cookie seals: a cookie from
-	// another sign-in opens no session.
+	// cookieSum is the hash of the nonce the cookie seals, new at each
+	// sign-in: a cookie from another sign-in opens no session.
 	cookieSum [32]byte
+	nonce     string
 	expiry    time.Time
 	renewAt   time.Time
 	timer     *time.Timer
@@ -316,9 +317,10 @@ func (st *Store) Start(user string, method Method, g Grant) *Session {
 	now := st.now()
 	s := &Session{
 		ID: randomString(32), User: user, Issued: now,
-		store: st, method: method, grant: g, cookieSum: sha256.Sum256([]byte(g.Token)),
-		done: make(chan struct{}),
+		store: st, method: method, grant: g, done: make(chan struct{}),
 	}
+	s.nonce = randomString(32)
+	s.cookieSum = sha256.Sum256([]byte(s.nonce))
 	s.expiry = st.expiryOf(now, g)
 	s.renewAt = renewAt(now, g.Expiry)
 	st.mu.Lock()
@@ -338,7 +340,8 @@ func (st *Store) Extend(s *Session, method Method, g Grant) bool {
 		return false
 	}
 	s.method, s.grant = method, g
-	s.cookieSum = sha256.Sum256([]byte(g.Token))
+	s.nonce = randomString(32)
+	s.cookieSum = sha256.Sum256([]byte(s.nonce))
 	s.expiry = st.expiryOf(now, g)
 	s.renewAt = renewAt(now, g.Expiry)
 	s.timer.Reset(s.expiry.Sub(now))
@@ -383,14 +386,19 @@ const cookieName = "__Host-deskube-door"
 
 const sessionPurpose = "session"
 
-// SetCookie hands the browser s, sealed with token: the cookie holds
-// the token in no readable form, and no script reads the cookie.
-func (st *Store) SetCookie(w http.ResponseWriter, s *Session, token string) {
-	plain := make([]byte, 0, 64+len(token))
+// SetCookie hands the browser s: its id and the nonce of its last
+// sign-in, sealed. Not the token: an ID token heavy with groups passes
+// a cookie's 4096 bytes, and a cookie taken would be a live bearer.
+// The token stays in the door's memory, as the session does.
+func (st *Store) SetCookie(w http.ResponseWriter, s *Session) {
+	s.mu.Lock()
+	nonce := s.nonce
+	s.mu.Unlock()
+	plain := make([]byte, 0, 96)
 	plain = append(plain, s.ID...)
 	plain = append(plain, 0)
 	plain = binary.BigEndian.AppendUint64(plain, uint64(s.Issued.UnixNano()))
-	plain = append(plain, token...)
+	plain = append(plain, nonce...)
 	http.SetCookie(w, &http.Cookie{
 		Name: cookieName, Value: st.keys.seal(sessionPurpose, plain), Path: "/",
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode,
@@ -420,7 +428,7 @@ func (st *Store) FromRequest(r *http.Request) (*Session, Reason) {
 	if !ok || len(rest) < 8 {
 		return nil, ""
 	}
-	token := rest[8:]
+	nonce := rest[8:]
 	st.mu.Lock()
 	s := st.live[string(id)]
 	t, wasEnded := st.ended[string(id)]
@@ -431,7 +439,7 @@ func (st *Store) FromRequest(r *http.Request) (*Session, Reason) {
 		}
 		return nil, Unknown
 	}
-	sum := sha256.Sum256(token)
+	sum := sha256.Sum256(nonce)
 	s.mu.Lock()
 	match := hmac.Equal(sum[:], s.cookieSum[:])
 	s.mu.Unlock()

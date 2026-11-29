@@ -100,7 +100,7 @@ func TestFlowCarriesIntoTheSession(t *testing.T) {
 
 	sess := store.Start("alice", auth.MethodToken, auth.Grant{Token: "t-alice", Expiry: time.Now().Add(time.Minute)})
 	rec := httptest.NewRecorder()
-	store.SetCookie(rec, sess, "t-alice")
+	store.SetCookie(rec, sess)
 	session := rec.Result().Cookies()[0]
 
 	res, _ := r.do(t, http.MethodGet, "/auth/oidc/start?popup=1", "", nil, session)

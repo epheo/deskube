@@ -58,7 +58,7 @@ func TestSessionCookie(t *testing.T) {
 	st, _ := testStore(t, time.Hour)
 	s := st.Start("alice", MethodToken, Grant{Token: "t-alice"})
 	rec := httptest.NewRecorder()
-	st.SetCookie(rec, s, "t-alice")
+	st.SetCookie(rec, s)
 	c := rec.Result().Cookies()[0]
 	if c.Name != "__Host-deskube-door" || !c.HttpOnly || !c.Secure || c.SameSite != http.SameSiteStrictMode ||
 		c.Path != "/" || c.Domain != "" {
@@ -77,7 +77,7 @@ func TestTamperedCookieOpensNothing(t *testing.T) {
 	st, _ := testStore(t, time.Hour)
 	s := st.Start("alice", MethodToken, Grant{Token: "t-alice"})
 	rec := httptest.NewRecorder()
-	st.SetCookie(rec, s, "t-alice")
+	st.SetCookie(rec, s)
 	c := rec.Result().Cookies()[0]
 	raw := []byte(c.Value)
 	raw[len(raw)-3] ^= 1
@@ -89,14 +89,17 @@ func TestTamperedCookieOpensNothing(t *testing.T) {
 }
 
 // A cookie sealed for one token opens no session another sign-in of
-// the same person carried on with another token.
-func TestCookieOfAnotherToken(t *testing.T) {
+// the same person carried on: each sign-in seals a nonce of its own.
+func TestCookieOfAnotherSignIn(t *testing.T) {
 	st, _ := testStore(t, time.Hour)
 	s := st.Start("alice", MethodToken, Grant{Token: "t-alice"})
 	rec := httptest.NewRecorder()
-	st.SetCookie(rec, s, "t-other")
+	st.SetCookie(rec, s)
+	if !st.Extend(s, MethodToken, Grant{Token: "t-alice-2"}) {
+		t.Fatal("Extend refused a live session")
+	}
 	if got, _ := st.FromRequest(withCookie(rec)); got != nil {
-		t.Fatal("a cookie of another token opened the session")
+		t.Fatal("the cookie of an earlier sign-in opened the session")
 	}
 }
 
@@ -106,7 +109,7 @@ func TestSignOutEndsTheSession(t *testing.T) {
 	st.OnEnd(func(_ *Session, why Reason) { ended = append(ended, why) })
 	s := st.Start("alice", MethodToken, Grant{Token: "t-alice"})
 	rec := httptest.NewRecorder()
-	st.SetCookie(rec, s, "t-alice")
+	st.SetCookie(rec, s)
 	st.End(s, SignedOut)
 	st.End(s, Expired)
 	select {
@@ -131,7 +134,7 @@ func TestRestartEndsEverySession(t *testing.T) {
 	st, keys := testStore(t, time.Hour)
 	s := st.Start("alice", MethodToken, Grant{Token: "t-alice"})
 	rec := httptest.NewRecorder()
-	st.SetCookie(rec, s, "t-alice")
+	st.SetCookie(rec, s)
 	again := NewStore(keys, names{}, time.Hour)
 	if got, why := again.FromRequest(withCookie(rec)); got != nil || why != Unknown {
 		t.Fatalf("after a restart FromRequest = %v, %q; want none, restarted", got, why)
@@ -174,7 +177,7 @@ func TestExtendKeepsTheSession(t *testing.T) {
 		t.Fatalf("the new sign-in did not move the expiry: %s", s.Expiry())
 	}
 	rec := httptest.NewRecorder()
-	st.SetCookie(rec, s, "t-alice-2")
+	st.SetCookie(rec, s)
 	if got, _ := st.FromRequest(withCookie(rec)); got != s {
 		t.Fatal("the new cookie opens another session")
 	}

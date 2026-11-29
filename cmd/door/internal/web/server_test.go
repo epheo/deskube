@@ -114,7 +114,7 @@ func (r *rig) signedIn(t *testing.T) (*auth.Session, *http.Cookie) {
 	t.Helper()
 	s := r.store.Start("alice", auth.MethodToken, auth.Grant{Token: "t-alice"})
 	rec := httptest.NewRecorder()
-	r.store.SetCookie(rec, s, "t-alice")
+	r.store.SetCookie(rec, s)
 	return s, rec.Result().Cookies()[0]
 }
 
@@ -396,7 +396,7 @@ func TestOpenShowsThePlayer(t *testing.T) {
 	}
 	bob := store.Start("bob", auth.MethodToken, auth.Grant{Token: "t-bob"})
 	rec := httptest.NewRecorder()
-	store.SetCookie(rec, bob, "t-bob")
+	store.SetCookie(rec, bob)
 	res, _ = r.do(t, http.MethodGet, player, "", nil, rec.Result().Cookies()[0])
 	if res.StatusCode != http.StatusNotFound {
 		t.Errorf("bob opened alice's player: %s", res.Status)
