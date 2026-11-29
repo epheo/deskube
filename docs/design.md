@@ -1617,8 +1617,8 @@ The door reads as its own account and shows as the person.
   Role: the desktop would show alone, with nothing they can do on it.
 - SelfSubjectAccessReview, not SubjectAccessReview as the door: the
   review carries what the token carries, scopes included, and the door
-  needs no right to ask. TokenReview's groups are never used.
-- Matched against TokenReview's username, never a token's claim: OIDC
+  needs no right to ask. The groups a review answers are never used.
+- Matched against the SelfSubjectReview's username, never a token's claim: OIDC
   prefixes differ per apiserver configuration.
 - Answers are kept 15 seconds per token, and concurrent misses share
   one review. A page refresh costs the apiserver nothing within it.
@@ -1648,13 +1648,19 @@ none. RBAC and the policies of `config/policy` decide, as for `oc`.
 - A refusal shows the apiserver's message: the request was the
   person's, so is its answer. A token refused, 401, signs them out.
 - The envtest suite runs the operator and the shipped policies, and
-  signs people in with tokens through TokenReview as the door's
+  signs people in with tokens through SelfSubjectReview, beside the door's
   account, holding the door's roles alone.
 
 ### Sessions
 
 - Token, OAuth code flow or OIDC code flow: only how the token is had
-  differs. Each ends in a TokenReview, as the door, and a session.
+  differs. Each ends in a SelfSubjectReview, as the token, and a
+  session.
+- SelfSubjectReview, not TokenReview: the token asks who it is, so the
+  door's account needs nothing cluster wide, and its manager no
+  ClusterRoleBinding to make. A refused token answers 401. GA since
+  Kubernetes 1.28; every authenticated user may create one, on
+  OpenShift too.
 - The session lives in memory; the cookie seals its id and the token
   it was made with. A cookie of another token opens nothing.
 - Memory only: a restart ends every session. Kept on disk or in the
@@ -1751,9 +1757,9 @@ deskube-images' `hack/bridge-e2e.sh` drives it.
 ### The door controller
 
 Each VdiDoor gets, in `spec.namespace`, a Deployment, a Service, a
-ServiceAccount and a session Secret, all named after it, and bindings
-of the account: `deskube-door-<door>`, the reader role in each
-namespace served, the auth role cluster wide.
+ServiceAccount and a session Secret, all named after it, and a binding
+of the account to the reader role in each namespace served,
+`deskube-door-<door>`. Nothing cluster wide.
 
 - The pod carries `vdi.desku.be/door: <door>`: the desktops' policies
   admit exactly that, in exactly that namespace.
@@ -1766,10 +1772,10 @@ namespace served, the auth role cluster wide.
   every stream goes through it.
 - Exposure is the admin's: TLS, a name and a router are theirs to
   choose. `status.service` names what to expose.
-- The manager binds the auth role, whose tokenreviews it does not hold:
-  bind on both door roles by name. clusterrolebindings take create on
-  all: RBAC knows no name before it exists. `TestDoorRoleNames` holds the
-  names to config/default's prefix and the manager's bind.
+- The manager holds every rule of the reader role, so RBAC lets it bind
+  the role with no bind on it, and it holds nothing on
+  clusterrolebindings. `TestDoorRoleNames` holds the name to
+  config/default's prefix, and both.
 - An object of the door's name it does not control is refused,
   `NameTaken`: otherwise a VdiDoor would take over an admin's
   Deployment. Read past the cache, which holds only what DeskuBe made.
@@ -1784,8 +1790,7 @@ namespace served, the auth role cluster wide.
   generations: no loop.
 - The specs run the controller in a manager with config/rbac's
   rights, its cache included, and ask the API server what the door's
-  account may do: the served namespaces' list and watch, TokenReview,
-  nothing else.
+  account may do: the served namespaces' list and watch, nothing else.
 
 ## Order of work
 

@@ -167,7 +167,6 @@ func setup(ctx context.Context, cfg *rest.Config) error {
 	for file, name := range map[string]string{
 		"vdiclaim_user_role.yaml": controller.DefaultClaimUserRole,
 		"door_reader_role.yaml":   "deskube-door-reader-role",
-		"door_auth_role.yaml":     "deskube-door-auth-role",
 	} {
 		role := &rbacv1.ClusterRole{}
 		if err := readManifest(filepath.Join(root, "config", "rbac", file), role); err != nil {
@@ -179,12 +178,6 @@ func setup(ctx context.Context, cfg *rest.Config) error {
 		}
 	}
 	door := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: doorUser}}
-	if err := admin.Create(ctx, &rbacv1.ClusterRoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "door-auth"}, Subjects: door,
-		RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "deskube-door-auth-role"},
-	}); err != nil {
-		return err
-	}
 	for _, ns := range []string{pools, declared} {
 		if err := admin.Create(ctx, &rbacv1.RoleBinding{
 			ObjectMeta: metav1.ObjectMeta{Name: "door-reader", Namespace: ns}, Subjects: door,

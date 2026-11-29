@@ -36,8 +36,6 @@ resources:
 - vdidoor_viewer_role.yaml
 # Not a helper: pools bind their subjects to this one.
 - vdiclaim_user_role.yaml
-# The door's ServiceAccount: read in the namespaces it serves, and
-# TokenReview.
+# The door's ServiceAccount: read in the namespaces it serves.
 - door_reader_role.yaml
-- door_auth_role.yaml
 

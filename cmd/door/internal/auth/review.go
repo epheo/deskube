@@ -26,8 +26,10 @@ import (
 	"time"
 
 	authnv1 "k8s.io/api/authentication/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
+	authnv1client "k8s.io/client-go/kubernetes/typed/authentication/v1"
+	"k8s.io/client-go/rest"
 
 	"golang.org/x/time/rate"
 )
@@ -38,37 +40,49 @@ var ErrRejected = errors.New("the cluster does not accept this token")
 // ErrThrottled is a review refused by the door's own budget.
 var ErrThrottled = errors.New("too many sign-ins at once: try again in a moment")
 
-// TokenReviews asks the cluster who a token is, as the door's own
-// ServiceAccount: create on tokenreviews is the one right it needs.
-type TokenReviews struct {
-	Client kubernetes.Interface
+// SelfSubjectReviews asks the cluster who a token is, with the token
+// itself: every signed-in user may create a SelfSubjectReview, so the
+// door's own account needs no right for it, and a token the cluster
+// refuses answers 401.
+type SelfSubjectReviews struct {
+	// base is the apiserver's address and CA, none of the door's
+	// credentials.
+	base *rest.Config
 	// limit bounds the reviews sign-in attempts cost the apiserver: the
 	// sign-in routes answer before anyone is known.
 	limit *rate.Limiter
 }
 
-// NewTokenReviews reviews at most 20 tokens a second, 40 at once.
-func NewTokenReviews(c kubernetes.Interface) *TokenReviews {
-	return &TokenReviews{Client: c, limit: rate.NewLimiter(20, 40)}
+// NewSelfSubjectReviews reviews at most 20 tokens a second, 40 at once,
+// at the apiserver cfg names.
+func NewSelfSubjectReviews(cfg *rest.Config) *SelfSubjectReviews {
+	return &SelfSubjectReviews{base: rest.AnonymousClientConfig(cfg), limit: rate.NewLimiter(20, 40)}
 }
 
 // Review returns the username the cluster gives token.
-func (t *TokenReviews) Review(ctx context.Context, token string) (string, error) {
+func (s *SelfSubjectReviews) Review(ctx context.Context, token string) (string, error) {
 	if token == "" {
 		return "", ErrRejected
 	}
-	if !t.limit.Allow() {
+	if !s.limit.Allow() {
 		return "", ErrThrottled
 	}
-	res, err := t.Client.AuthenticationV1().TokenReviews().Create(ctx,
-		&authnv1.TokenReview{Spec: authnv1.TokenReviewSpec{Token: token}}, metav1.CreateOptions{})
+	cfg := rest.CopyConfig(s.base)
+	cfg.BearerToken = token
+	c, err := authnv1client.NewForConfig(cfg)
 	if err != nil {
-		return "", fmt.Errorf("token review: %w", err)
+		return "", err
 	}
-	if !res.Status.Authenticated || res.Status.User.Username == "" {
+	res, err := c.SelfSubjectReviews().Create(ctx, &authnv1.SelfSubjectReview{}, metav1.CreateOptions{})
+	switch {
+	case apierrors.IsUnauthorized(err):
+		return "", ErrRejected
+	case err != nil:
+		return "", fmt.Errorf("self subject review: %w", err)
+	case res.Status.UserInfo.Username == "":
 		return "", ErrRejected
 	}
-	return res.Status.User.Username, nil
+	return res.Status.UserInfo.Username, nil
 }
 
 // jwtClaims reads a JWT's payload without checking it. The apiserver

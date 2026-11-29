@@ -35,7 +35,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -82,14 +81,14 @@ func newDoor(t *testing.T) *door {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &door{desks: d, store: auth.NewStore(keys, auth.NewTokenReviews(kubernetes.NewForConfigOrDie(doorCfg)), time.Hour)}
+	return &door{desks: d, store: auth.NewStore(keys, auth.NewSelfSubjectReviews(doorCfg), time.Hour)}
 }
 
-// signIn reviews token as the door does, as the door.
+// signIn reviews token as the door does: the token asks who it is.
 func (d *door) signIn(t *testing.T, token string) *auth.Session {
 	t.Helper()
 	g := auth.PastedGrant(token)
-	user, err := auth.NewTokenReviews(kubernetes.NewForConfigOrDie(doorCfg)).Review(context.Background(), token)
+	user, err := auth.NewSelfSubjectReviews(doorCfg).Review(context.Background(), token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -553,16 +552,27 @@ func ownerChangeCuts(t *testing.T, d *door, alice *auth.Session, v *vdiv1alpha1.
 	})
 }
 
-// The door's ServiceAccount reads, and asks who a token is. Nothing
-// else: its writes are each person's.
+// A token says who it is with no right of the door's: the review goes
+// with the token alone, and one the cluster refuses answers 401.
+func TestSelfSubjectReview(t *testing.T) {
+	r := auth.NewSelfSubjectReviews(apiCfg)
+	if user, err := r.Review(context.Background(), "t-alice"); err != nil || user != "alice" {
+		t.Fatalf("Review(alice's token) = %q, %v", user, err)
+	}
+	for _, token := range []string{"t-nobody", ""} {
+		if user, err := r.Review(context.Background(), token); !errors.Is(err, auth.ErrRejected) {
+			t.Errorf("Review(%q) = %q, %v; want rejected", token, user, err)
+		}
+	}
+}
+
+// The door's ServiceAccount reads. Nothing else: who a token is the
+// token asks, and every write is its person's.
 func TestDoorRoles(t *testing.T) {
 	want := map[string][]rbacv1.PolicyRule{
 		"door_reader_role.yaml": {{
 			APIGroups: []string{"vdi.desku.be"}, Resources: []string{"vdiclaims", "vdiinstances", "vdipools"},
 			Verbs: []string{"list", "watch"},
-		}},
-		"door_auth_role.yaml": {{
-			APIGroups: []string{"authentication.k8s.io"}, Resources: []string{"tokenreviews"}, Verbs: []string{"create"},
 		}},
 	}
 	for file, rules := range want {
