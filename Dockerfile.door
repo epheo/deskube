@@ -1,0 +1,26 @@
+# Build the door binary
+ARG FEDORA=latest
+FROM registry.fedoraproject.org/fedora:${FEDORA} AS builder
+ARG TARGETOS
+ARG TARGETARCH
+RUN dnf -y install golang && dnf clean all
+
+WORKDIR /workspace
+COPY go.mod go.mod
+COPY go.sum go.sum
+# Dependencies in their own layer: source changes do not download them again.
+RUN go mod download
+
+COPY api/ api/
+COPY cmd/door/ cmd/door/
+
+# GOARCH is left to the platform the build runs for.
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o door ./cmd/door
+
+# The door reaches sign-in issuers over HTTPS: it needs the system's CAs.
+FROM scratch
+COPY --from=builder /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=builder /workspace/door /door
+USER 65532:65532
+
+ENTRYPOINT ["/door"]

@@ -1,0 +1,37 @@
+{{template "head-start" .}}<title>{{.Status.Desktop}} - {{.Title}}</title>
+{{template "head-end" .}}
+<body data-page="player" data-grant="{{.ID}}" class="playing">
+<header class="bar slim">
+  <a class="brand" href="/"><span class="mark" aria-hidden="true"></span>{{.Title}}</a>
+  <span class="dim">/</span>
+  <a href="/">Your desktops</a>
+  <span class="dim">/</span>
+  <strong>{{.Status.Desktop}}</strong>
+  <span class="pill info" id="state">{{if eq .Status.State "pairing"}}Pairing{{else if eq .Status.State "ready"}}Ready{{else}}Ended{{end}}</span>
+  <span class="grow"></span>
+  <button class="quiet small" type="button" id="fullscreen">Full screen</button>
+  <button class="quiet small" type="button" id="leave">Leave</button>
+  {{if .Card}}{{if .Card.Stop}}<form method="post" action="/desktops/stop">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">{{template "fields" .Card.Fields}}
+    <button class="quiet small" type="submit">Stop</button>
+  </form>{{end}}
+  {{if .Card.ConfirmGiveBack}}<a class="button danger small" href="{{.Card.ConfirmGiveBack}}">Give back</a>{{end}}{{end}}
+</header>
+<div class="banner warn" id="again" role="status" hidden>Your sign-in ends <span id="ends"></span>. <a href="/signin?popup=1" data-popup>Sign in again</a> to keep this desktop open.</div>
+<main class="stage">
+  <div class="note" id="note">
+    <p id="note-text">{{if eq .Status.State "pairing"}}Pairing this browser with {{.Status.Desktop}}. No PIN to type.{{else if eq .Status.State "ended"}}{{.Status.Reason}}{{else}}Opening {{.Status.Desktop}}.{{end}}</p>
+    <div class="acts" id="note-acts"{{if ne .Status.State "ended"}} hidden{{end}}>
+      <a class="button quiet" href="/" id="note-home">Your desktops</a>
+      <form method="post" action="/desktops/open">
+        <input type="hidden" name="csrf" value="{{.CSRF}}">
+        <input type="hidden" name="ns" value="{{.Status.Namespace}}">
+        <input type="hidden" name="name" value="{{.Status.Desktop}}">
+        <button class="primary" type="submit">Open again</button>
+      </form>
+    </div>
+  </div>
+  <iframe id="screen" title="{{.Status.Desktop}}" sandbox="allow-scripts" allow="fullscreen; autoplay; gamepad" referrerpolicy="no-referrer" hidden></iframe>
+</main>
+</body>
+</html>

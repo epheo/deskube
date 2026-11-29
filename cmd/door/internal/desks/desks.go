@@ -1,0 +1,396 @@
+/*
+Copyright 2025 Thibaut Lapierre.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+// Package desks is what the door reads and writes for a person: one
+// cache of the served namespaces, read as the door, filtered per person,
+// and every write sent with the person's own token.
+package desks
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"time"
+
+	authorizationv1 "k8s.io/api/authorization/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	toolscache "k8s.io/client-go/tools/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
+)
+
+// Caller is a signed-in person: who the cluster says they are, and the
+// token every call for them presents.
+type Caller interface {
+	Username() string
+	Token(ctx context.Context) (string, error)
+}
+
+// ErrUnauthorized is a token the apiserver no longer accepts.
+var ErrUnauthorized = errors.New("the cluster no longer accepts your sign-in")
+
+// ErrNotYours answers for an object the caller may not see, whether it
+// exists or not.
+var ErrNotYours = errors.New("you have no such desktop here")
+
+const (
+	userField  = "spec.user"
+	ownerField = "spec.owner"
+
+	labelPool         = "vdi.desku.be/pool"
+	labelClaimUID     = "vdi.desku.be/claim-uid"
+	annotationRestart = "vdi.desku.be/restart"
+)
+
+// Desks reads pools, claims and desktops of the served namespaces from
+// one cache, three watches a namespace, as the door's ServiceAccount.
+// Nothing in it reaches a person before their own token says they may
+// get it.
+type Desks struct {
+	cache      cache.Cache
+	namespaces []string
+	served     map[string]bool
+	users      *users
+	rights     *Rights
+	now        func() time.Time
+}
+
+// New builds the cache for namespaces. cfg is the door's own; the
+// person's calls take only its address and CA.
+func New(cfg *rest.Config, scheme *runtime.Scheme, namespaces []string, rightsTTL time.Duration) (*Desks, error) {
+	if len(namespaces) == 0 {
+		return nil, errors.New("the door serves no namespace")
+	}
+	defaults := map[string]cache.Config{}
+	served := map[string]bool{}
+	for _, ns := range namespaces {
+		defaults[ns] = cache.Config{}
+		served[ns] = true
+	}
+	c, err := cache.New(cfg, cache.Options{
+		Scheme:            scheme,
+		DefaultNamespaces: defaults,
+		DefaultTransform:  cache.TransformStripManagedFields(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	if err := c.IndexField(ctx, &vdiv1alpha1.VdiClaim{}, userField, func(o client.Object) []string {
+		return []string{o.(*vdiv1alpha1.VdiClaim).Spec.User}
+	}); err != nil {
+		return nil, err
+	}
+	if err := c.IndexField(ctx, &vdiv1alpha1.VdiInstance{}, ownerField, func(o client.Object) []string {
+		return []string{o.(*vdiv1alpha1.VdiInstance).Spec.Owner}
+	}); err != nil {
+		return nil, err
+	}
+	for _, obj := range []client.Object{&vdiv1alpha1.VdiPool{}, &vdiv1alpha1.VdiClaim{}, &vdiv1alpha1.VdiInstance{}} {
+		if _, err := c.GetInformer(ctx, obj); err != nil {
+			return nil, err
+		}
+	}
+	u := newUsers(cfg, scheme)
+	ns := slices.Clone(namespaces)
+	slices.Sort(ns)
+	return &Desks{
+		cache: c, namespaces: ns, served: served, users: u,
+		rights: NewRights(rightsTTL), now: time.Now,
+	}, nil
+}
+
+// Start runs the cache until ctx ends.
+func (d *Desks) Start(ctx context.Context) error { return d.cache.Start(ctx) }
+
+// WaitForSync waits for the first list of every watch.
+func (d *Desks) WaitForSync(ctx context.Context) bool { return d.cache.WaitForCacheSync(ctx) }
+
+// Namespaces are the namespaces served, sorted.
+func (d *Desks) Namespaces() []string { return d.namespaces }
+
+// OnDesktop calls fn with every desktop the cache sees change, and nil
+// for one deleted.
+func (d *Desks) OnDesktop(fn func(key types.NamespacedName, now *vdiv1alpha1.VdiInstance)) error {
+	inf, err := d.cache.GetInformer(context.Background(), &vdiv1alpha1.VdiInstance{})
+	if err != nil {
+		return err
+	}
+	_, err = inf.AddEventHandler(toolscache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) {
+			if v, ok := obj.(*vdiv1alpha1.VdiInstance); ok {
+				fn(types.NamespacedName{Namespace: v.Namespace, Name: v.Name}, v)
+			}
+		},
+		UpdateFunc: func(_, obj any) {
+			if v, ok := obj.(*vdiv1alpha1.VdiInstance); ok {
+				fn(types.NamespacedName{Namespace: v.Namespace, Name: v.Name}, v)
+			}
+		},
+		DeleteFunc: func(obj any) {
+			if t, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
+				obj = t.Obj
+			}
+			if v, ok := obj.(*vdiv1alpha1.VdiInstance); ok {
+				fn(types.NamespacedName{Namespace: v.Namespace, Name: v.Name}, nil)
+			}
+		},
+	})
+	return err
+}
+
+// users builds a client per person: their token, the apiserver's
+// address and CA, nothing of the door's credentials.
+type users struct {
+	base   *rest.Config
+	scheme *runtime.Scheme
+	mapper meta.RESTMapper
+}
+
+func newUsers(cfg *rest.Config, scheme *runtime.Scheme) *users {
+	// Static: a discovery per person would cost the apiserver more than
+	// their calls.
+	mapper := meta.NewDefaultRESTMapper(nil)
+	for _, kind := range []string{"VdiPool", "VdiClaim", "VdiInstance", "VdiPairing"} {
+		mapper.Add(vdiv1alpha1.GroupVersion.WithKind(kind), meta.RESTScopeNamespace)
+	}
+	mapper.Add(authorizationv1.SchemeGroupVersion.WithKind("SelfSubjectAccessReview"), meta.RESTScopeRoot)
+	return &users{base: rest.AnonymousClientConfig(cfg), scheme: scheme, mapper: mapper}
+}
+
+func (u *users) client(token string) (client.Client, error) {
+	cfg := rest.CopyConfig(u.base)
+	cfg.BearerToken = token
+	cfg.QPS, cfg.Burst = 20, 40
+	return client.New(cfg, client.Options{Scheme: u.scheme, Mapper: u.mapper})
+}
+
+// as is the caller's token and client.
+func (d *Desks) as(ctx context.Context, c Caller) (string, client.Client, error) {
+	token, err := c.Token(ctx)
+	if err != nil {
+		return "", nil, ErrUnauthorized
+	}
+	cl, err := d.users.client(token)
+	if err != nil {
+		return "", nil, err
+	}
+	return token, cl, nil
+}
+
+// mapErr tells a token the apiserver refused from any other failure.
+func mapErr(err error) error {
+	if apierrors.IsUnauthorized(err) {
+		return ErrUnauthorized
+	}
+	return err
+}
+
+// may asks the apiserver, as the caller, whether they may verb the
+// resource, by name when one is given.
+func (d *Desks) may(
+	ctx context.Context, token string, cl client.Client, verb, resource, ns, name string,
+) (bool, error) {
+	attrs := authorizationv1.ResourceAttributes{
+		Group: vdiv1alpha1.GroupVersion.Group, Resource: resource, Verb: verb, Namespace: ns, Name: name,
+	}
+	ok, err := d.rights.Allowed(ctx, token, attrs, func(ctx context.Context) (bool, error) {
+		review := &authorizationv1.SelfSubjectAccessReview{
+			Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &attrs},
+		}
+		if err := cl.Create(ctx, review); err != nil {
+			return false, mapErr(err)
+		}
+		return review.Status.Allowed, nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("asking whether you may %s %s: %w", verb, resource, err)
+	}
+	return ok, nil
+}
+
+// pooledBy is the pool a desktop belongs to, as the operator reads it:
+// its controller reference, else its pool label.
+func pooledBy(v *vdiv1alpha1.VdiInstance) string {
+	for _, ref := range v.OwnerReferences {
+		if ref.Kind == "VdiPool" && ref.Controller != nil && *ref.Controller {
+			return ref.Name
+		}
+	}
+	return v.Labels[labelPool]
+}
+
+// holds is whether claim holds a pool's desktop: the claim's status,
+// which only the manager writes, names it, and the desktop's label
+// names the claim's UID.
+func holds(claim *vdiv1alpha1.VdiClaim, v *vdiv1alpha1.VdiInstance) bool {
+	return claim.Spec.PoolName != "" && claim.Spec.PoolName == pooledBy(v) &&
+		claim.Status.DesktopName == v.Name && v.Labels[labelClaimUID] == string(claim.UID)
+}
+
+func (d *Desks) claimsOf(ctx context.Context, user string) ([]vdiv1alpha1.VdiClaim, error) {
+	list := &vdiv1alpha1.VdiClaimList{}
+	if err := d.cache.List(ctx, list, client.MatchingFields{userField: user}); err != nil {
+		return nil, err
+	}
+	out := list.Items[:0]
+	for _, c := range list.Items {
+		if d.served[c.Namespace] && c.Spec.User == user && c.DeletionTimestamp.IsZero() {
+			out = append(out, c)
+		}
+	}
+	slices.SortFunc(out, func(a, b vdiv1alpha1.VdiClaim) int {
+		if a.Namespace != b.Namespace {
+			return compare(a.Namespace, b.Namespace)
+		}
+		if t := a.CreationTimestamp.Compare(b.CreationTimestamp.Time); t != 0 {
+			return t
+		}
+		return compare(a.Name, b.Name)
+	})
+	return out, nil
+}
+
+func (d *Desks) desktopsOf(ctx context.Context, user string) ([]vdiv1alpha1.VdiInstance, error) {
+	list := &vdiv1alpha1.VdiInstanceList{}
+	if err := d.cache.List(ctx, list, client.MatchingFields{ownerField: user}); err != nil {
+		return nil, err
+	}
+	out := list.Items[:0]
+	for _, v := range list.Items {
+		if d.served[v.Namespace] && v.Spec.Owner == user {
+			out = append(out, v)
+		}
+	}
+	slices.SortFunc(out, func(a, b vdiv1alpha1.VdiInstance) int {
+		if a.Namespace != b.Namespace {
+			return compare(a.Namespace, b.Namespace)
+		}
+		return compare(a.Name, b.Name)
+	})
+	return out, nil
+}
+
+func compare(a, b string) int {
+	switch {
+	case a < b:
+		return -1
+	case a > b:
+		return 1
+	}
+	return 0
+}
+
+func (d *Desks) cached(ctx context.Context, ns, name string, obj client.Object) (bool, error) {
+	if !d.served[ns] {
+		return false, nil
+	}
+	err := d.cache.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, obj)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Desktop is the caller's desktop ns/name, checked as everything the
+// door shows or acts on is: the cache says it is theirs, and the
+// apiserver, asked as them, that they may get it. A pool's desktop also
+// needs the claim that holds it to pass the same.
+func (d *Desks) Desktop(ctx context.Context, c Caller, ns, name string) (*vdiv1alpha1.VdiInstance, error) {
+	token, cl, err := d.as(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	return d.desktop(ctx, c, token, cl, ns, name)
+}
+
+func (d *Desks) desktop(
+	ctx context.Context, c Caller, token string, cl client.Client, ns, name string,
+) (*vdiv1alpha1.VdiInstance, error) {
+	v := &vdiv1alpha1.VdiInstance{}
+	found, err := d.cached(ctx, ns, name, v)
+	if err != nil {
+		return nil, err
+	}
+	if !found || v.Spec.Owner != c.Username() || !v.DeletionTimestamp.IsZero() {
+		return nil, ErrNotYours
+	}
+	if pool := pooledBy(v); pool != "" {
+		if _, err := d.holder(ctx, c, token, cl, v); err != nil {
+			return nil, err
+		}
+	}
+	ok, err := d.may(ctx, token, cl, "get", "vdiinstances", ns, name)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrNotYours
+	}
+	return v, nil
+}
+
+// holder is the caller's claim that holds a pool's desktop.
+func (d *Desks) holder(
+	ctx context.Context, c Caller, token string, cl client.Client, v *vdiv1alpha1.VdiInstance,
+) (*vdiv1alpha1.VdiClaim, error) {
+	claims, err := d.claimsOf(ctx, c.Username())
+	if err != nil {
+		return nil, err
+	}
+	for i := range claims {
+		if claims[i].Namespace != v.Namespace || !holds(&claims[i], v) {
+			continue
+		}
+		ok, err := d.may(ctx, token, cl, "get", "vdiclaims", v.Namespace, claims[i].Name)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			return &claims[i], nil
+		}
+	}
+	return nil, ErrNotYours
+}
+
+// claim is the caller's claim ns/name, of that UID, after R5.
+func (d *Desks) claim(
+	ctx context.Context, c Caller, token string, cl client.Client, ns, name string, uid types.UID,
+) (*vdiv1alpha1.VdiClaim, error) {
+	claim := &vdiv1alpha1.VdiClaim{}
+	found, err := d.cached(ctx, ns, name, claim)
+	if err != nil {
+		return nil, err
+	}
+	if !found || claim.Spec.User != c.Username() || claim.UID != uid || !claim.DeletionTimestamp.IsZero() {
+		return nil, ErrNotYours
+	}
+	ok, err := d.may(ctx, token, cl, "get", "vdiclaims", ns, name)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, ErrNotYours
+	}
+	return claim, nil
+}

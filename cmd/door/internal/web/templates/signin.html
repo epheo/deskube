@@ -1,0 +1,29 @@
+{{template "head-start" .}}<title>Sign in - {{.Title}}</title>
+{{template "head-end" .}}
+<body data-page="signin">
+{{template "bar" .}}
+<main class="center">
+  <section class="panel" aria-labelledby="signin">
+    <div>
+      <h1 id="signin">{{.Title}}</h1>
+      <p class="lead">Sign in to get your desktop. It plays in this browser.</p>
+    </div>
+    {{if .Why}}<p class="said warn" role="status">{{.Why}}</p>{{end}}
+    {{if .Popup}}<p class="dim">Sign in again to keep your desktop open. This window closes once you are in.</p>{{end}}
+    {{range .Flows}}<a class="button primary block" href="{{.Href}}">{{.Label}}</a>
+    {{end}}
+    {{if .Paste}}<form class="paste" method="post" action="/auth/token">
+      <input type="hidden" name="csrf" value="{{.PreCSRF}}">
+      <input type="hidden" name="return" value="{{.Return}}">
+      <input type="hidden" name="popup" value="{{.Popup}}">
+      <label for="token">{{if .Flows}}Or paste a token{{else}}Paste a token{{end}}</label>
+      <input id="token" name="token" type="password" autocomplete="off" spellcheck="false" required>
+      <p class="dim">oc whoami -t prints yours.</p>
+      <button class="quiet block" type="submit">Sign in with this token</button>
+    </form>{{end}}
+    {{if and (not .Flows) (not .Paste)}}<p>No way to sign in is set up yet. An admin sets one.</p>{{end}}
+    <p class="foot">Nothing to install.</p>
+  </section>
+</main>
+</body>
+</html>
