@@ -27,6 +27,7 @@ import (
 	"io/fs"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -188,13 +189,28 @@ func (s *Server) readForm(w http.ResponseWriter, r *http.Request) bool {
 // origin is the door's origin as r's browser sees it.
 func (s *Server) origin(r *http.Request) string {
 	if s.cfg.PublicURL != nil {
-		return s.cfg.PublicURL.Scheme + "://" + s.cfg.PublicURL.Host
+		return Origin(s.cfg.PublicURL.Scheme, s.cfg.PublicURL.Host)
 	}
 	scheme := "http"
 	if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
 		scheme = "https"
 	}
-	return scheme + "://" + r.Host
+	return Origin(scheme, r.Host)
+}
+
+// Origin is scheme and host as a browser serialises them in Origin:
+// lower case, with no default port. https://Desks.example.org:443 is
+// https://desks.example.org there, and would never match as written.
+func Origin(scheme, host string) string {
+	scheme, host = strings.ToLower(scheme), strings.ToLower(host)
+	if h, port, err := net.SplitHostPort(host); err == nil &&
+		(scheme == "https" && port == "443" || scheme == "http" && port == "80") {
+		host = h
+		if strings.Contains(h, ":") {
+			host = "[" + h + "]"
+		}
+	}
+	return scheme + "://" + host
 }
 
 // sameOrigin refuses an Origin of null or of another site, on every
