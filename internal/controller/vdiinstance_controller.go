@@ -284,7 +284,7 @@ func (r *VdiInstanceReconciler) endPass(
 	served *vdiv1alpha1.VdiPairing, result ctrl.Result,
 ) (ctrl.Result, error) {
 	var err error
-	if unpairing(vdi) {
+	if unpairing(vdi) || firstOwner(vdi) {
 		if result, err = r.unpairFormerClients(ctx, vdi, settings, result); err != nil {
 			return result, err
 		}

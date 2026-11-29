@@ -261,7 +261,8 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		set("warm", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-erin" })
 		fake.calls = nil
 		pass("warm")
-		Expect(fake.calls).To(BeEmpty())
+		// Listed open, none found: no stream ends, nothing closes.
+		Expect(fake.calls).To(Equal([]string{"list:open"}))
 		d := desktop("warm")
 		Expect(d.Status.ClientsOf).To(Equal("ua-erin"))
 		Expect(d.Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
@@ -424,5 +425,63 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		Expect(secret.Data).NotTo(HaveKey(adminPendingKey))
 		Expect(fake.password).To(Equal("sunshine-has-it"))
 		refused(old)
+	})
+
+	It("unpairs the clients someone paired by hand before a warm desktop's first holder", func() {
+		watched = "handed"
+		ready("handed", "")
+		// An admin paired a tablet through the web UI.
+		fake.paired = []sunshine.PairedClient{{Name: "admin-tablet", UUID: "t1"}}
+		set("handed", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-sam" })
+		fake.calls = nil
+		pass("handed")
+		Expect(fake.calls).To(Equal([]string{"list:open", "close:closed", "unpair:closed", "list:closed", "password:closed"}))
+		Expect(fake.paired).To(BeEmpty())
+		Expect(desktop("handed").Status.ClientsOf).To(Equal("ua-sam"))
+		Expect(opened("handed")).To(BeTrue())
+	})
+
+	It("keeps a stopped desktop given its first owner closed until it runs and its clients are listed", func() {
+		watched = "first-parked"
+		ready("first-parked", "")
+		set("first-parked", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Running = ptr.To(false) })
+		pass("first-parked")
+		stopPod("first-parked")
+		pass("first-parked")
+		Expect(desktop("first-parked").Status.Phase).To(Equal(vdiv1alpha1.PhaseStopped))
+
+		set("first-parked", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-tess" })
+		fake.calls = nil
+		for range 2 {
+			pass("first-parked")
+			Expect(closed("first-parked")).To(BeTrue())
+			Expect(desktop("first-parked").Status.ClientsOf).To(BeEmpty())
+		}
+		Expect(fake.calls).To(BeEmpty())
+
+		set("first-parked", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Running = ptr.To(true) })
+		pass("first-parked")
+		Expect(closed("first-parked")).To(BeTrue())
+		startPod("first-parked")
+		pass("first-parked")
+		// None there: no app to close, no password to change.
+		Expect(fake.calls).To(Equal([]string{"list:closed"}))
+		Expect(desktop("first-parked").Status.ClientsOf).To(Equal("ua-tess"))
+		Expect(opened("first-parked")).To(BeTrue())
+	})
+
+	It("closes at once a first owner's desktop Sunshine does not answer, on a pass that ends early", func() {
+		watched = "first-classless"
+		ready("first-classless", "")
+		stopPod("first-classless")
+		pass("first-classless")
+		set("first-classless", func(d *vdiv1alpha1.VdiInstance) {
+			d.Spec.Owner, d.Spec.ClassName = "ua-uma", "unpair-missing"
+		})
+		pass("first-classless")
+		Expect(meta.FindStatusCondition(desktop("first-classless").Status.Conditions, ConditionReady).Reason).
+			To(Equal("ClassNotFound"))
+		Expect(closed("first-classless")).To(BeTrue())
+		Expect(desktop("first-classless").Status.ClientsOf).To(BeEmpty())
 	})
 })
