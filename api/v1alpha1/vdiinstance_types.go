@@ -246,7 +246,8 @@ type VdiInstanceStatus struct {
 	IdleStopped *metav1.Time `json:"idleStopped,omitempty"`
 	// ClientsOf marks the owner whose Moonlight clients Sunshine holds
 	// paired, in the home: a hash of the name, keyed in the admin
-	// Secret, never the name, as the owner and Argo CD viewers read it.
+	// Secret, never the name, as the owner, the namespace's viewers and
+	// Argo CD viewers read it.
 	// spec.owner is set once, so it is set and not spec.owner's mark in
 	// two cases alone: before-owner, for clients paired before a first
 	// owner, and the mark on a home a desktop of this name, deleted with
