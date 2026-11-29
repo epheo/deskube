@@ -293,10 +293,13 @@ runtimeClassName is how a GPU runtime gets picked.
 Cost: the manager gets, lists and watches every VdiClass. A class holds
 no secret, only the names of pull secrets.
 `config/rbac` has viewer and editor ClusterRoles. Owners get nothing.
-Only the pool and claim viewer roles are aggregated, into `view`. The
-desktop viewer is not: it stayed out for the PIN a desktop no longer
-carries, until joining is decided. Nor the pairing viewer: it would
-hand every viewer each pending PIN. Aggregated into
+The pool, claim and desktop viewer roles are aggregated, into `view`.
+A desktop holds no PIN and no client address: `status.pairing` names
+the request, the client's name and the outcome.
+Its address may name a node's external IP, which `view` does not read
+on Node objects: what every client dials, not a secret.
+Not the pairing viewer: it would hand every viewer each pending PIN.
+Aggregated into
 `admin`, the editor roles would let every namespace admin name any
 class, and have the manager bind a desktop to the nested-container
 SCC. `TestOnlyReadIsAggregated` holds that.
