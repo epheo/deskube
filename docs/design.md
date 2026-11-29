@@ -941,6 +941,16 @@ and differs from `spec.owner`, an emptied owner included:
   which ends every stream, `POST /api/clients/unpair-all`, then
   `GET /api/clients/list`, and goes on only on an empty list. The
   three are in the pinned Sunshine, v2026.1107.185223, at f787dcf;
+- still closed, the operator changes Sunshine's admin password with
+  `POST /api/password`, which stores and reloads it, no restart: the
+  former owner may have read it with the web UI on. The new one goes
+  to the admin Secret under `pending` first, then to Sunshine, then
+  becomes `password` in one write that drops the old one. A crash
+  before Sunshine has it leaves `pending`, which the next pass reuses.
+  One after leaves Sunshine refusing `password`: on any pass while
+  `pending` is there, a refused login tries it, and the Secret takes
+  it; with no unpair under way, a `pending` Sunshine never got goes.
+  The pod mounts `password` alone;
 - then clientsOf takes `spec.owner` in a version checked write, and
   only after it the NetworkPolicy reopens: reopened first, a lost
   write would close the app again, the new owner's session in it;
@@ -949,9 +959,18 @@ and differs from `spec.owner`, an emptied owner included:
   pod IP, and goes to the log;
 - the served VdiPairing waits.
 
-clientsOf moves only there, or from empty. Empty, it takes the owner
-as is, stored at once: a warm desktop's first holder must not wait,
-and desktops from before it take their owner at upgrade. A pool never
+clientsOf moves only there, or from empty.
+Empty, with an owner, it is a first owner, and an admin may have
+paired clients by hand. Sunshine's list comes first: none, clientsOf
+takes the owner at once, the desktop never closed, so a warm
+desktop's bind stays instant; any, the desktop closes, stored as such
+before any stream ends, and the unpair path runs. While Sunshine does
+not answer, the first step closes it, a pass a missing class ends
+included, until it runs and is listed. The UnpairPending condition,
+True, keeps it closed across passes.
+A desktop no pass of this operator wrote UnpairPending on takes its
+owner as is, stored at once: a new one, whose Sunshine never ran, and
+one from before clientsOf, whose clients are taken for its owner's. A pool never
 gives a held desktop to another person: release deletes it, home
 included.
 A PIN Sunshine accepts after the owner changed, during the pass's
