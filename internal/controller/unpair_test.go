@@ -39,6 +39,7 @@ import (
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 	"github.com/epheo/deskube/internal/sunshine"
@@ -817,6 +818,77 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		now := adminSecret("orph").Data
 		Expect(now[adminPasswordKey]).NotTo(Equal(former[adminPasswordKey]))
 		Expect(now[clientsKeyKey]).NotTo(Equal(former[clientsKeyKey]))
+	})
+
+	It("stops the former desktop when a refusal cannot close its policy, and says when it can do neither", func() {
+		watched = "halt"
+		ready("halt", "ua-hal")
+		adopt("halt", "ua-ian")
+		// The API server refuses the policy, and then the Deployment too.
+		refuse := map[string]bool{"policy": true}
+		failing := func(obj client.Object) error {
+			if obj.GetName() != "halt" {
+				return nil
+			}
+			switch obj.(type) {
+			case *networkingv1.NetworkPolicy:
+				if refuse["policy"] {
+					return errors.New("policy write refused")
+				}
+			case *appsv1.Deployment:
+				if refuse["deployment"] {
+					return errors.New("deployment write refused")
+				}
+			}
+			return nil
+		}
+		plain := r.Client
+		watching, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme.Scheme})
+		Expect(err).NotTo(HaveOccurred())
+		r.Client = interceptor.NewClient(watching, interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				if err := failing(obj); err != nil {
+					return err
+				}
+				return c.Create(ctx, obj, opts...)
+			},
+			Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+				if err := failing(obj); err != nil {
+					return err
+				}
+				return c.Update(ctx, obj, opts...)
+			},
+			Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+				if err := failing(obj); err != nil {
+					return err
+				}
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		DeferCleanup(func() { r.Client = plain })
+		reason := func() *metav1.Condition {
+			return meta.FindStatusCondition(desktop("halt").Status.Conditions, ConditionPodReady)
+		}
+
+		pass("halt")
+		Expect(reason().Reason).To(Equal(reasonHomeRefused))
+		Expect(reason().Message).To(HaveSuffix("the former desktop is stopped: its policy could not be closed"))
+		left := deployment("halt")
+		Expect(left.Spec.Replicas).To(Equal(ptr.To(int32(0))))
+		Expect(metav1.GetControllerOf(left)).To(BeNil())
+
+		left.Spec.Replicas = ptr.To(int32(1))
+		Expect(k8sClient.Update(ctx, left)).To(Succeed())
+		refuse["deployment"] = true
+		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: key("halt")})
+		Expect(err).To(HaveOccurred())
+		Expect(reason().Message).To(ContainSubstring("may still take clients"))
+
+		refuse["policy"], refuse["deployment"] = false, false
+		pass("halt")
+		refusedHome("halt")
+		Expect(reason().Message).NotTo(ContainSubstring("former desktop is stopped"))
+		Expect(deployment("halt").Spec.Replicas).To(Equal(ptr.To(int32(1))))
 	})
 
 	It("takes back a home its own owner left, with no unpair and no restart", func() {
