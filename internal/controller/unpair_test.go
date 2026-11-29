@@ -484,4 +484,51 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		Expect(closed("first-classless")).To(BeTrue())
 		Expect(desktop("first-classless").Status.ClientsOf).To(BeEmpty())
 	})
+
+	It("lets the new owner read the admin Secret only once the unpair is done", func() {
+		watched = "granted"
+		ready("granted", "ua-vic", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Expose.WebUI = ptr.To(true) })
+		fake.password = string(adminSecret("granted").Data[adminPasswordKey])
+		fake.unpairErr = errors.New("unpair refused")
+		set("granted", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-wes" })
+		pass("granted")
+		pass("granted")
+		wes := userClient("ua-wes")
+		// The desktop is theirs to read, its password not yet.
+		Eventually(func() error {
+			return wes.Get(ctx, key("granted"), &vdiv1alpha1.VdiInstance{})
+		}, "20s", "200ms").Should(Succeed())
+		Expect(wes.Get(ctx, key("granted-sunshine-admin"), &corev1.Secret{})).
+			To(WithTransform(apierrors.IsForbidden, BeTrue()))
+
+		fake.unpairErr = nil
+		pass("granted")
+		Expect(desktop("granted").Status.ClientsOf).To(Equal("ua-wes"))
+		pass("granted")
+		read := &corev1.Secret{}
+		Eventually(func() error {
+			return wes.Get(ctx, key("granted-sunshine-admin"), read)
+		}, "20s", "200ms").Should(Succeed())
+		Expect(string(read.Data[adminPasswordKey])).To(Equal(fake.password))
+	})
+
+	It("still unpairs and rotates when the owner goes back to the former one while closed", func() {
+		watched = "reverted"
+		ready("reverted", "ua-xan", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Expose.WebUI = ptr.To(true) })
+		old := string(adminSecret("reverted").Data[adminPasswordKey])
+		fake.password = old
+		fake.unpairErr = errors.New("unpair refused")
+		set("reverted", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-yul" })
+		pass("reverted")
+		set("reverted", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-xan" })
+		fake.unpairErr = nil
+		fake.calls = nil
+		pass("reverted")
+		// Closed it stays, and the full path runs, password included.
+		Expect(fake.calls).To(ContainElements("close:closed", "unpair:closed", "password:closed"))
+		Expect(string(adminSecret("reverted").Data[adminPasswordKey])).NotTo(Equal(old))
+		refused(old)
+		Expect(desktop("reverted").Status.ClientsOf).To(Equal("ua-xan"))
+		Expect(closed("reverted")).To(BeFalse())
+	})
 })
