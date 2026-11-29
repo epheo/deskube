@@ -72,7 +72,7 @@ const (
 	// The image's user and home; an arbitrary UID gets the same home.
 	homePath = "/home/desk"
 	// Not under /etc/deskube, which the image fills.
-	adminPasswordDir = "/run/deskube/admin"
+	adminPasswordFile = "/run/deskube/admin/password"
 	// What a sandbox desktop runs as inside its own user namespace.
 	desktopUID = int64(1000)
 	// OpenShift's ClusterRole that grants use of the nested-container SCC.
@@ -636,7 +636,7 @@ func fillPodSpec(
 		// and the fsGroup, a sandbox desktop's UID 1000 in fsGroup 1000.
 		{Name: "admin", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName:  adminSecretName(vdi),
-			Items:       []corev1.KeyToPath{{Key: "password", Path: "password"}},
+			Items:       []corev1.KeyToPath{{Key: adminPasswordKey, Path: adminPasswordKey}},
 			DefaultMode: ptr.To(int32(0o440)),
 		}}},
 	}
@@ -654,7 +654,7 @@ func fillPodSpec(
 		{Name: "DESKUBE_NAME", Value: vdi.Name},
 		{Name: "DESKUBE_PORT", Value: strconv.Itoa(int(base))},
 		// In the environment it sat in PID 1's environ and the runtime's container config.
-		{Name: "DESKUBE_ADMIN_PASSWORD_FILE", Value: adminPasswordDir + "/password"},
+		{Name: "DESKUBE_ADMIN_PASSWORD_FILE", Value: adminPasswordFile},
 		// The web UI only accepts writes from origins it was told about.
 		// The node address is what a NodePort client browses to.
 		{Name: "DESKUBE_HOST_IP", ValueFrom: &corev1.EnvVarSource{
@@ -681,7 +681,10 @@ func fillPodSpec(
 	c.VolumeMounts = []corev1.VolumeMount{
 		{Name: "home", MountPath: homePath},
 		{Name: "shm", MountPath: "/dev/shm"},
-		{Name: "admin", MountPath: adminPasswordDir, ReadOnly: true},
+		// One file, by subPath: the kubelet never refreshes it, so a
+		// rotated password reaches no process of the pod. The pod after
+		// the unpair's restart mounts it fresh.
+		{Name: "admin", MountPath: adminPasswordFile, SubPath: adminPasswordKey, ReadOnly: true},
 	}
 	c.SecurityContext = &corev1.SecurityContext{
 		AllowPrivilegeEscalation: ptr.To(false),
