@@ -104,6 +104,10 @@ func main() {
 		"Image of the web bridge, run beside each desktop unless expose.browser is false. Pin it by digest. "+
 			"Its config must keep ice_servers empty and first_login_create_admin off. "+
 			"A change restarts every such desktop, each once its session ends.")
+	var doorImage string
+	flag.StringVar(&doorImage, "door-image", "",
+		"Image of the door, ghcr.io/epheo/deskube-door, pinned by digest, that the manager runs for each VdiDoor. "+
+			"Empty, no door runs and each says so.")
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
@@ -183,6 +187,13 @@ func main() {
 		BridgeImage:           bridgeImage,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "VdiInstance")
+		os.Exit(1)
+	}
+
+	if err = (&controller.DoorReconciler{
+		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(), Image: doorImage,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "unable to create controller", "controller", "VdiDoor")
 		os.Exit(1)
 	}
 

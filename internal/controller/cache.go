@@ -52,6 +52,7 @@ func CacheByObject() map[client.Object]cache.ByObject {
 		&networkingv1.NetworkPolicy{}:   made,
 		&rbacv1.Role{}:                  made,
 		&rbacv1.RoleBinding{}:           made,
+		&rbacv1.ClusterRoleBinding{}:    made,
 		// The endpointslice controller copies a Service's labels: the
 		// slices it kept for a selector an older manager set are here too.
 		&discoveryv1.EndpointSlice{}: made,

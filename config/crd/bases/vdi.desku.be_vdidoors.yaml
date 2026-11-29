@@ -21,6 +21,13 @@ spec:
     - jsonPath: .spec.namespaces
       name: Serves
       type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.service
+      name: Service
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -50,8 +57,9 @@ spec:
           metadata:
             type: object
           spec:
-            description: VdiDoorSpec says where a door runs and whose desktops it
-              serves.
+            description: |-
+              VdiDoorSpec says where a door runs, whose desktops it serves, and
+              how people sign in to it.
             properties:
               namespace:
                 description: |-
@@ -70,6 +78,177 @@ spec:
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
+              oauth:
+                description: |-
+                  OAuth signs people in at the OAuth server the apiserver names, as
+                  OpenShift's: its access token is the bearer.
+                properties:
+                  ca:
+                    description: |-
+                      CA trusts the service's endpoints when their signer is not in the
+                      system pool, as for OpenShift's oauth route.
+                    properties:
+                      key:
+                        description: |-
+                          The key to select from the ConfigMap's Data field.
+                          Keys in the BinaryData field are not currently propagated to container env vars.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the ConfigMap or its key must
+                          be defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  clientID:
+                    minLength: 1
+                    type: string
+                  clientSecret:
+                    description: |-
+                      ClientSecret is empty for a public client, which PKCE alone
+                      protects.
+                    properties:
+                      key:
+                        description: The key of the secret to select from.  Must be
+                          a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the Secret or its key must be
+                          defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  label:
+                    description: Label is the sign-in button.
+                    maxLength: 64
+                    type: string
+                  scopes:
+                    description: Scopes the token asks for.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - clientID
+                type: object
+              oidc:
+                description: |-
+                  OIDC signs people in at an issuer the apiserver trusts, with the
+                  door's client as audience: its ID token is the bearer.
+                properties:
+                  ca:
+                    description: |-
+                      CA trusts the service's endpoints when their signer is not in the
+                      system pool, as for OpenShift's oauth route.
+                    properties:
+                      key:
+                        description: |-
+                          The key to select from the ConfigMap's Data field.
+                          Keys in the BinaryData field are not currently propagated to container env vars.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the ConfigMap or its key must
+                          be defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  clientID:
+                    minLength: 1
+                    type: string
+                  clientSecret:
+                    description: |-
+                      ClientSecret is empty for a public client, which PKCE alone
+                      protects.
+                    properties:
+                      key:
+                        description: The key of the secret to select from.  Must be
+                          a valid secret key.
+                        type: string
+                      name:
+                        default: ""
+                        description: |-
+                          Name of the referent.
+                          This field is effectively required, but due to backwards compatibility is
+                          allowed to be empty. Instances of this type with an empty value here are
+                          almost certainly wrong.
+                          More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                        type: string
+                      optional:
+                        description: Specify whether the Secret or its key must be
+                          defined
+                        type: boolean
+                    required:
+                    - key
+                    type: object
+                    x-kubernetes-map-type: atomic
+                  issuer:
+                    description: Issuer exactly as its tokens and the apiserver name
+                      it.
+                    pattern: ^https://
+                    type: string
+                  label:
+                    description: Label is the sign-in button.
+                    maxLength: 64
+                    type: string
+                  scopes:
+                    description: Scopes the token asks for.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: atomic
+                required:
+                - clientID
+                - issuer
+                type: object
+              pasteToken:
+                description: |-
+                  PasteToken offers signing in with a pasted token, for admins and
+                  tests. On when unset.
+                type: boolean
+              publicURL:
+                description: |-
+                  PublicURL is the door's address as browsers use it. Sign-in flows
+                  come back to it, at /auth/callback, and its origin is the only one
+                  the door's routes take. The admin exposes the door's Service
+                  there, with a Route, an HTTPRoute or an Ingress.
+                pattern: ^https://[^/?#]+/?$
+                type: string
+              title:
+                description: Title names the door's pages, DeskuBe when empty.
+                maxLength: 64
+                type: string
             required:
             - namespace
             - namespaces
@@ -78,6 +257,79 @@ spec:
             - message: 'a door serves no namespace it runs in: whoever creates pods
                 there could label one as the door'
               rule: '!(self.namespace in self.namespaces)'
+            - message: 'a sign-in flow comes back to publicURL: set it'
+              rule: (!has(self.oauth) && !has(self.oidc)) || has(self.publicURL)
+          status:
+            description: VdiDoorStatus says how the door's pods stand.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              observedGeneration:
+                format: int64
+                type: integer
+              service:
+                description: |-
+                  Service is the door's Service in spec.namespace, port 8080, to
+                  expose at publicURL.
+                type: string
+            type: object
         required:
         - spec
         type: object
@@ -87,4 +339,5 @@ spec:
           rule: self.metadata.name.size() <= 63 && self.metadata.name.matches('^[a-z]([-a-z0-9]*[a-z0-9])?$')
     served: true
     storage: true
-    subresources: {}
+    subresources:
+      status: {}
