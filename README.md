@@ -515,9 +515,15 @@ They read their desktop by name, and find their desktops through
 their claims, which they may list.
 On a desktop no pool controls the operator also binds them to the
 claim verbs, to claim it.
-Given another owner, a desktop's first pass takes both bindings from
-the former one, even a pass a missing class ends. It drops
-`status.pairing` too: the former owner's last pairing is theirs.
+
+`spec.owner` is set once: from unset or empty to a user, then never
+changed nor removed. The API refuses it to everyone, cluster admins
+and the operator included. The home keeps what its owner left there:
+another person gets a new desktop, under another name in git, with a
+fresh home.
+A desktop made again under the name of one deleted with orphans takes
+both bindings from the former owner on its first pass, even a pass a
+missing class ends.
 
 An owner reads no other desktop, and no pending PIN, their own
 included.
@@ -527,42 +533,45 @@ pair a client of their own with it before the owner's Moonlight does.
 A desktop carries no PIN: whoever reads it, in Argo CD's UI too, reads
 none.
 
-### A new owner gets no former owner's clients
+### An owner gets no clients they did not pair
 
-Sunshine keeps the clients it paired in the home, and the home stays
-with the desktop. Unremoved, the former owner's laptop streams and
-controls the new owner's sessions.
+Sunshine keeps the clients it paired in the home. Unremoved, they
+stream and control the owner's sessions.
+An owner is set once, so a home holds clients its owner did not pair
+in two cases alone:
+
+- a first owner, on a desktop no owner had, a warm one say, where an
+  admin paired clients by hand, through the web UI;
+- a desktop made again under the name of one deleted with orphans,
+  which adopts its home, and the former owner's clients in it.
+
 `status.clientsOf` marks whose clients Sunshine holds: a hash keyed in
-the admin Secret, not the name, as the new owner and Argo CD viewers
-read it. The key changes with the password, so a new owner who noted
-the former mark cannot test names against it. No condition or message
-names the former owner either. While it marks another than
-`spec.owner`, or `spec.owner` is removed:
+the admin Secret, not the name, as the owner and Argo CD viewers read
+it. `before-owner` marks clients paired before a first owner. The key
+changes with the password, so an owner who noted a former mark cannot
+test names against it. No condition or message names the former owner
+either. While it marks another than `spec.owner`:
 
-- from the pass that sees the change, even one a missing class ends,
-  the NetworkPolicy admits the manager alone: no client reaches
-  Sunshine;
+- from the pass that sees it, even one a missing class ends, the
+  NetworkPolicy admits the manager alone: no client reaches Sunshine;
 - once Sunshine answers, the operator closes the app, which ends every
   stream, unpairs every client, and lists them to check none is left;
-- still closed, it changes Sunshine's admin password, which the former
+- still closed, it changes Sunshine's admin password, which a former
   owner may have read with the web UI on, and their Role is gone by
   then;
-- then it restarts the pod, session or not, once per unpair: the
-  former owner's programs run on as the desktop user until it goes.
-  The new pod copies the app list again, writes Sunshine's config, and
-  mounts the new password;
+- then it restarts the pod, session or not, once per unpair: programs
+  started through those clients run on as the desktop user until it
+  goes. The new pod copies the app list again, writes Sunshine's
+  config, and mounts the new password;
 - once that pod is Ready, its Sunshine takes the new password, and it
   lists no client, `status.clientsOf` takes the owner's mark, and the
   desktop reopens;
 - meanwhile Ready is False, and the condition UnpairPending says why;
-- the new owner's VdiPairing waits, saying the former owner's clients
-  are being removed;
-- the new owner reads the admin Secret, web UI on, only once it
-  reopens;
+- the owner's VdiPairing waits, saying the former owner's clients are
+  being removed;
+- the owner reads the admin Secret, web UI on, only once it reopens;
 - a failure retries, the desktop closed;
-- a stopped desktop stays closed until it runs and the unpair is done;
-- closed, it stays closed until the unpair is done, an owner set back
-  to the former one included: whoever owned it in between was owner.
+- a stopped desktop stays closed until it runs and the unpair is done.
 
 The new password goes to the admin Secret first, under `pending`,
 then to Sunshine, then becomes `password`, the old one dropped in the
@@ -570,13 +579,12 @@ same write. A crash in between leaves both in the Secret; a pass that
 finds Sunshine refusing `password` tries `pending`, and the Secret
 takes it.
 
-A first owner, on a desktop no owner had, a warm one say, gets
-Sunshine's client list first: an admin may have paired clients by
-hand, through the web UI.
+A first owner gets Sunshine's client list first.
 
 - None: `status.clientsOf` takes the owner's mark at once, and the desktop
   never closes. A warm desktop's bind stays instant.
-- Any: the desktop closes, and they go as a former owner's would.
+- Any: `status.clientsOf` takes `before-owner`, the desktop closes, and
+  they go as above, password and restart included.
 - Sunshine away: closed until it runs and the list is read.
 
 A new desktop, whose Sunshine never ran, takes its owner as is.
@@ -596,8 +604,8 @@ never refreshes it, so a changed password reaches no running program.
 
 ### Who may name an owner
 
-Whoever sets or changes `spec.owner` has the operator make those
-RoleBindings for them.
+Whoever sets `spec.owner` has the operator make those RoleBindings
+for them.
 A policy from `config/policy` asks of them what RBAC asks of whoever
 makes such a binding: that they may create a RoleBinding in the
 namespace, and that they hold what the bindings grant.
@@ -609,8 +617,7 @@ namespace, and that they hold what the bindings grant.
 - on a desktop no pool controls, every verb of the claim user role on
   the namespace's claims.
 
-Emptying `spec.owner` grants nothing and is free. So is every other
-field of a desktop whose owner stays.
+Every other field of a desktop whose owner stays is free.
 That goes for the account a GitOps tool applies desktops with. An
 admin who declares desktops with owners needs, in the namespace:
 
@@ -764,7 +771,7 @@ container without capabilities by `hack/seccomp/flatten.py`.
 `status.phase` is Provisioning, Starting, Ready, Stopping, Stopped, or Failed.
 Conditions: PodReady, NetworkReady, StreamingReady, Ready. PodReady
 carries the kubelet's reason when a desktop does not start.
-UnpairPending is True while a former owner's clients are removed.
+UnpairPending is True while clients its owner did not pair are removed.
 `status.sessionState` is `free` or `busy`, read from Sunshine.
 `status.webUI` is the URL of Sunshine's web UI while it is published,
 empty otherwise.
@@ -776,7 +783,7 @@ client, Pending, Paired or Failed, why, and when it was requested.
 Never its PIN, nor the client's address.
 `status.restart` is the last restart request rolled out.
 `status.clientsOf` marks the owner whose clients Sunshine holds
-paired, by a keyed hash, never the name.
+paired, by a keyed hash, never the name, or is `before-owner`.
 
 ## Exposure
 
@@ -849,11 +856,16 @@ running app too, ending its session:
         "https://127.0.0.1:$((DESKUBE_PORT + 1))/api/clients/unpair-all"'
 
 It answers `{"status":true}`. Its owner then pairs again.
-Changing its owner again, to another person, unpairs it the operator's
-way and changes the password too.
 
 The admin password's mount changes to one file: each desktop's pod
 template changes once, and its pod restarts when its session ends.
+
+## Upgrading to an owner set once
+
+Desktops keep the owner they have.
+The API refuses to change or remove a set `spec.owner`, to anyone. A
+GitOps tool that applies another owner to a desktop gets that refusal:
+give the new owner a desktop under another name instead.
 
 ## Upgrading to claims on declared desktops
 
@@ -949,14 +961,9 @@ cluster: the deskube-images README.
   an admin deletes the claim.
   Asking the API server whether each claim's user still holds `use`
   would catch a removed User, not a Group: its members are not known.
-- A declared desktop given another owner leaves the former one's claim
-  `Refused`. With the desktop they lose the claim verbs, unless
-  another desktop of theirs grants them, and an admin deletes the
-  claim. Made their own again, the desktop takes that claim again,
-  `running: false` included.
-- The new owner inherits the former one's stop: if that claim held
-  the desktop stopped, `status.idleStopped` stays, and the desktop
-  stays off until the new owner's claim starts it.
+- A desktop handed to another person leaves the former owner's claim
+  on its name: `Waiting` while no desktop has the name, `Refused` once
+  one is made again under it for another. An admin deletes it.
 - `oc get vdiclaims --field-selector spec.desktopName=<name>` needs
   Kubernetes 1.31; the operator does not.
 - `hack/e2e-operator.sh` stops and starts its desktop through a claim,
