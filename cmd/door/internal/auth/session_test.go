@@ -224,8 +224,27 @@ func TestRenewalNamesTheSamePerson(t *testing.T) {
 
 func TestSafeReturn(t *testing.T) {
 	for in, want := range map[string]string{
-		"/player/x": "/player/x", "": "/", "https://evil.example": "/", "//evil.example": "/",
-		"/\\evil.example": "/", "/a\r\nSet-Cookie: x": "/",
+		"/player/x":            "/player/x",
+		"/player/x?a=1#b":      "/player/x?a=1#b",
+		"":                     "/",
+		"player":               "/",
+		"https://evil.example": "/",
+		"//evil.example":       "/",
+		"/\\evil.example":      "/",
+		// A browser drops tab, CR and LF: each is //evil.example to it.
+		"/\t/evil.example":   "/",
+		"/\r/evil.example":   "/",
+		"/\n/evil.example":   "/",
+		"\t//evil.example":   "/",
+		"/\t\\evil.example":  "/",
+		"/a\r\nb":            "/ab",
+		"/a\x00b":            "/",
+		"/a\x1fb":            "/",
+		"/a\x7fb":            "/",
+		"/a\\b":              "/",
+		"/%09/evil.example":  "/%09/evil.example",
+		"/:@evil.example":    "/:@evil.example",
+		"/x/http://evil.com": "/x/http://evil.com",
 	} {
 		if got := SafeReturn(in); got != want {
 			t.Errorf("SafeReturn(%q) = %q; want %q", in, got, want)
