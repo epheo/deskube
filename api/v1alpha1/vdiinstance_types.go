@@ -241,11 +241,12 @@ type VdiInstanceStatus struct {
 	// a pass sees spec.running false. No other change to the spec ends it.
 	// +optional
 	IdleStopped *metav1.Time `json:"idleStopped,omitempty"`
-	// ClientsOf is the owner whose Moonlight clients Sunshine holds
-	// paired, in the home. While it names another than spec.owner, or
-	// spec.owner is gone, the desktop takes no client: the operator
-	// closes the app, unpairs every client, and only then sets it to
-	// spec.owner. Empty, it takes spec.owner as is.
+	// ClientsOf marks the owner whose Moonlight clients Sunshine holds
+	// paired, in the home: a hash of the name, keyed in the admin
+	// Secret, never the name, as the new owner and Argo CD viewers read
+	// it. While it is not spec.owner's mark, or spec.owner is gone, the
+	// desktop takes no client: the operator closes the app, unpairs
+	// every client, and only then sets it to spec.owner's mark.
 	// +optional
 	ClientsOf string `json:"clientsOf,omitempty"`
 	// Pairing reports the owner's last VdiPairing.

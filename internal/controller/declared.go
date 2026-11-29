@@ -146,12 +146,12 @@ func (r *VdiInstanceReconciler) desktopGone(ctx context.Context, desktop client.
 // owner's clients, and settles which claim, if any, starts and stops
 // the desktop.
 func (r *VdiInstanceReconciler) beginPass(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, mark string,
 ) (*vdiv1alpha1.VdiClaim, error) {
 	if err := r.revokeFormerOwner(ctx, vdi); err != nil {
 		return nil, err
 	}
-	if err := r.closeToFormerClients(ctx, vdi); err != nil {
+	if err := r.closeToFormerClients(ctx, vdi, mark); err != nil {
 		return nil, err
 	}
 	claim, err := r.desktopClaim(ctx, vdi)

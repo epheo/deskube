@@ -929,7 +929,15 @@ The home stays with a declared desktop given another owner: unremoved,
 the former owner's laptop streamed and controlled the new owner's
 sessions.
 
-`status.clientsOf` is whose clients Sunshine holds. While it is set
+`status.clientsOf` is whose clients Sunshine holds, as a mark: the
+first 128 bits of an HMAC-SHA256 of the owner's name, keyed by
+`clients-key` in the admin Secret. Never the name: the new owner reads
+the desktop during the unpair, and Argo CD shows a declared one past
+RBAC. The admin Secret is made first in a pass, as every comparison
+needs the key. The key changes in the rotation's last write, so the
+new owner, who gets the Secret once the desktop opens, cannot test
+names against the mark they saw. Every comparison is between marks;
+no condition or message names a former owner. While it is set
 and differs from `spec.owner`, an emptied owner included:
 
 - the pass's first step, beside the revoke of the former owner's
@@ -984,12 +992,12 @@ restarted pod mounts it fresh.
 
 A desktop deleted with orphans leaves its home, Sunshine's state with
 it, to a desktop of the same name, which adopts it in ensureHome. The
-manager writes on the home `vdi.desku.be/clients-of`, an HMAC of
-clientsOf keyed by `clients-key` in the admin Secret, while the
-desktop is open: the name would show to whoever may read volumes,
-view included. On a desktop's first pass, a home it does not control:
+manager writes on the home `vdi.desku.be/clients-of` the same mark as
+clientsOf, while the desktop is open: a name would show to whoever may
+read volumes, view included. On a desktop's first pass, a home it does
+not control:
 
-- marked with the owner's mark: clientsOf takes the owner;
+- marked with the owner's mark: clientsOf takes it;
 - marked otherwise, or the key gone: clientsOf takes the mark itself,
   opaque, which differs from the owner, and the full path runs;
 - unmarked, with an owner: listed first, as a first owner's.

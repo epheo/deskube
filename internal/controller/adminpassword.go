@@ -138,6 +138,13 @@ func (r *VdiInstanceReconciler) rotateAdminPassword(
 	if err := api.ChangePassword(ctx, string(pending)); err != nil {
 		return err
 	}
+	// The clients' key changes with it: the new owner gets this Secret,
+	// and must not test names against the former owner's mark.
+	clientsKey, err := newAdminPassword()
+	if err != nil {
+		return err
+	}
+	secret.Data[clientsKeyKey] = clientsKey
 	return r.adoptPendingPassword(ctx, secret)
 }
 

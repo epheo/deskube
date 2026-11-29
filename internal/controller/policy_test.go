@@ -275,7 +275,7 @@ var _ = Describe("Owner policy", Ordered, func() {
 			}
 			Expect(k8sClient.Create(ctx, vdi)).To(Succeed())
 			settings := resolve(vdi, nil)
-			Expect(r.ensureOwnerRBAC(ctx, vdi, &settings)).To(Succeed())
+			Expect(r.ensureOwnerRBAC(ctx, vdi, &settings, true)).To(Succeed())
 		}
 		owner, admin = userClient("alice"), userClient("dana")
 
@@ -349,7 +349,7 @@ var _ = Describe("Owner policy", Ordered, func() {
 		Expect(k8sClient.Create(ctx, pooled)).To(Succeed())
 		settings := resolve(pooled, nil)
 		r := &VdiInstanceReconciler{Client: k8sClient, Scheme: scheme.Scheme}
-		Expect(r.ensureOwnerRBAC(ctx, pooled, &settings)).To(Succeed())
+		Expect(r.ensureOwnerRBAC(ctx, pooled, &settings, true)).To(Succeed())
 
 		// The pool would put running back, after the pod and its session went.
 		Eventually(func() error {

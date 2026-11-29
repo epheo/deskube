@@ -42,10 +42,10 @@ const (
 // and to every client while a former owner's are unpaired.
 // Egress stays open: a desktop browses the internet.
 func (r *VdiInstanceReconciler) ensureNetworkPolicy(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, mark string,
 ) error {
 	base := vdi.Status.BasePort
-	if unpairing(vdi) {
+	if unpairing(vdi, mark) {
 		return r.writeNetworkPolicy(ctx, vdi, closedPolicy(vdi.Name, base, r.ProbeExternal, r.ManagerNamespace))
 	}
 	return r.writeNetworkPolicy(ctx, vdi, desktopPolicy(vdi.Name, base, r.webOpen(settings), r.ManagerNamespace))

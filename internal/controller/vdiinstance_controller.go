@@ -173,8 +173,15 @@ func (r *VdiInstanceReconciler) reconcile(
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
+	// First: its key marks whose clients Sunshine holds, compared from
+	// the first step on.
+	clientsKey, err := r.ensureAdminSecret(ctx, vdi)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	mark := clientsMark(clientsKey, vdi.Spec.Owner)
 	// Before the class: a desktop whose class went away still stops.
-	claim, err := r.beginPass(ctx, vdi)
+	claim, err := r.beginPass(ctx, vdi, mark)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -215,15 +222,10 @@ func (r *VdiInstanceReconciler) reconcile(
 		return r.fail(ctx, vdi, ConditionNetworkReady, "ServiceApply", err)
 	}
 	// Before the Deployment, so a new desktop never runs open.
-	if err := r.ensureNetworkPolicy(ctx, vdi, &settings); err != nil {
+	if err := r.ensureNetworkPolicy(ctx, vdi, &settings, mark); err != nil {
 		return r.fail(ctx, vdi, ConditionNetworkReady, "NetworkPolicyApply", err)
 	}
-
-	clientsKey, err := r.ensureAdminSecret(ctx, vdi)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.ensureHome(ctx, vdi, &settings, clientsKey); err != nil {
+	if err := r.ensureHome(ctx, vdi, &settings, mark); err != nil {
 		return r.fail(ctx, vdi, ConditionPodReady, "HomeApply", err)
 	}
 	pullSecrets, err := r.ensureSandboxIdentity(ctx, vdi, &settings)
@@ -261,10 +263,10 @@ func (r *VdiInstanceReconciler) reconcile(
 		setCondition(vdi, ConditionUpdatePending, true, held.reason,
 			"waiting for the session to end: "+strings.Join(held.changes, ", "))
 	}
-	if err := r.ensureOwnerRBAC(ctx, vdi, &settings); err != nil {
+	if err := r.ensureOwnerRBAC(ctx, vdi, &settings, settled(vdi, mark)); err != nil {
 		return ctrl.Result{}, err
 	}
-	result, err := r.updateStatus(ctx, vdi, &settings, claim, running, dep, svc, live)
+	result, err := r.updateStatus(ctx, vdi, &settings, claim, running, dep, svc, live, mark)
 	if err != nil {
 		return result, err
 	}
@@ -275,24 +277,24 @@ func (r *VdiInstanceReconciler) reconcile(
 		// This pass saw the session end; the next one changes the pod.
 		result.RequeueAfter = time.Second
 	}
-	return r.endPass(ctx, vdi, &settings, served, result)
+	return r.endPass(ctx, vdi, &settings, served, result, mark)
 }
 
 // endPass talks to Sunshine's admin API, once the status says whether
 // it answers: the former owner's clients, the admin password, pairing.
 func (r *VdiInstanceReconciler) endPass(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
-	served *vdiv1alpha1.VdiPairing, result ctrl.Result,
+	served *vdiv1alpha1.VdiPairing, result ctrl.Result, mark string,
 ) (ctrl.Result, error) {
 	var err error
-	if unpairing(vdi) || firstOwner(vdi) {
-		if result, err = r.unpairFormerClients(ctx, vdi, settings, result); err != nil {
+	if unpairing(vdi, mark) || firstOwner(vdi) {
+		if result, err = r.unpairFormerClients(ctx, vdi, settings, result, mark); err != nil {
 			return result, err
 		}
 	} else if err := r.settleAdminPassword(ctx, vdi); err != nil {
 		return ctrl.Result{}, err
 	}
-	return r.reconcilePairing(ctx, vdi, served, result)
+	return r.reconcilePairing(ctx, vdi, served, result, mark)
 }
 
 // chooseBasePort honours a pinned port, else takes the lowest free window.
@@ -435,7 +437,7 @@ func (r *VdiInstanceReconciler) ensureAdminSecret(ctx context.Context, vdi *vdiv
 // ensureHome creates the home volume once. It outlives every restart
 // of the desktop and goes away with the instance.
 func (r *VdiInstanceReconciler) ensureHome(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, clientsKey []byte,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, mark string,
 ) error {
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: homeClaimName(vdi), Namespace: vdi.Namespace}}
 	_, err := r.createOrUpdate(ctx, pvc, func() error {
@@ -446,7 +448,7 @@ func (r *VdiInstanceReconciler) ensureHome(
 			return fmt.Errorf("home %s still belongs to a deleted desktop of this name", pvc.Name)
 		}
 		labelManaged(pvc, vdi.Name)
-		recordClients(vdi, pvc, clientsKey)
+		recordClients(vdi, pvc, mark)
 		// A bound claim accepts next to no change.
 		if pvc.UID != "" {
 			return nil
@@ -776,7 +778,7 @@ func servicePorts(base int32, pinNodePorts, web bool) []corev1.ServicePort {
 // claim it. A pool's desktop is claimed from the pool, with the verbs
 // that come with the pool.
 func (r *VdiInstanceReconciler) ensureOwnerRBAC(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, settled bool,
 ) error {
 	named := func(name string) metav1.ObjectMeta { return metav1.ObjectMeta{Name: name, Namespace: vdi.Namespace} }
 	role := &rbacv1.Role{ObjectMeta: named(ownerName(vdi))}
@@ -787,7 +789,9 @@ func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 	}
 	if _, err := r.createOrUpdate(ctx, role, func() error {
 		labelManaged(role, vdi.Name)
-		role.Rules = ownerRules(vdi, ptr.Deref(settings.Expose.WebUI, false))
+		// The admin Secret only once Sunshine holds this owner's clients
+		// alone: before, its password is one the unpair still changes.
+		role.Rules = ownerRules(vdi, ptr.Deref(settings.Expose.WebUI, false) && settled)
 		return controllerutil.SetControllerReference(vdi, role, r.Scheme)
 	}); err != nil {
 		return err
@@ -882,9 +886,7 @@ func ownerRules(vdi *vdiv1alpha1.VdiInstance, webUI bool) []rbacv1.PolicyRule {
 		},
 		{APIGroups: group, Resources: []string{"vdipairings"}, Verbs: []string{"create"}},
 	}
-	// Only once Sunshine holds this owner's clients alone: before, the
-	// password is one the unpair still has to change.
-	if webUI && !unpairing(vdi) && vdi.Status.ClientsOf == vdi.Spec.Owner {
+	if webUI {
 		rules = append(rules, rbacv1.PolicyRule{
 			APIGroups: []string{""}, Resources: []string{"secrets"},
 			ResourceNames: []string{adminSecretName(vdi)}, Verbs: []string{"get"},
@@ -899,6 +901,7 @@ func ownerRules(vdi *vdiv1alpha1.VdiInstance, webUI bool) []rbacv1.PolicyRule {
 func (r *VdiInstanceReconciler) updateStatus(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
 	claim *vdiv1alpha1.VdiClaim, running bool, dep *appsv1.Deployment, svc *corev1.Service, live *sessionRead,
+	mark string,
 ) (ctrl.Result, error) {
 	vdi.Status.AdminSecret = adminSecretName(vdi)
 	vdi.Status.ObservedGeneration = vdi.Generation
@@ -940,7 +943,7 @@ func (r *VdiInstanceReconciler) updateStatus(
 
 	ready := podReady && streaming && host != ""
 	reason = "Aggregate"
-	if ready && unpairing(vdi) {
+	if ready && unpairing(vdi, mark) {
 		ready, reason = false, ConditionUnpairPending
 	}
 	setCondition(vdi, ConditionReady, ready, reason, "")

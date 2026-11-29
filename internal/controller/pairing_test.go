@@ -364,7 +364,7 @@ var _ = Describe("Pairing", Ordered, func() {
 		}
 		Expect(k8sClient.Create(ctx, theirs)).To(Succeed())
 		settings := resolve(theirs, nil)
-		Expect(r.ensureOwnerRBAC(ctx, theirs, &settings)).To(Succeed())
+		Expect(r.ensureOwnerRBAC(ctx, theirs, &settings, true)).To(Succeed())
 
 		alice, bob = userClient(owner), userClient(other)
 		// RBAC and the policy take effect a moment after they are created.
