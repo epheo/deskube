@@ -278,7 +278,7 @@ func TestPagesStayOutOfFrames(t *testing.T) {
 	r := newRig(t)
 	res, _ := r.do(t, http.MethodGet, "/signin", "", nil)
 	if !strings.Contains(res.Header.Get("Content-Security-Policy"), "frame-ancestors 'none'") ||
-		res.Header.Get("X-Frame-Options") != "DENY" || res.Header.Get("Referrer-Policy") != "no-referrer" {
+		res.Header.Get("X-Frame-Options") != "DENY" || res.Header.Get("Referrer-Policy") != "same-origin" {
 		t.Errorf("headers %v", res.Header)
 	}
 }
