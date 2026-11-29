@@ -1122,5 +1122,40 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 			Expect(cond.Reason).To(Equal("PortConflict"))
 			Expect(cond.Message).To(HaveSuffix("held by Service elsewhere/squatter"))
 		})
+
+		It("gives a desktop made again under its name the window its former one left", func() {
+			// An owner's: only its own owner takes a former home back.
+			owned := func() *vdiv1alpha1.VdiInstance {
+				vdi := &vdiv1alpha1.VdiInstance{
+					ObjectMeta: metav1.ObjectMeta{Name: "ivan", Namespace: testNS},
+					Spec:       vdiv1alpha1.VdiInstanceSpec{Image: testImage, Owner: "ivan"},
+				}
+				Expect(k8sClient.Create(ctx, vdi)).To(Succeed())
+				return vdi
+			}
+			ivan := owned()
+			reconcile("ivan")
+			get("ivan", ivan)
+			window := ivan.Status.BasePort
+			Expect(window).NotTo(BeZero())
+
+			// A lower window comes free: erin's, below ivan's.
+			erin := &vdiv1alpha1.VdiInstance{}
+			get("erin", erin)
+			Expect(erin.Status.BasePort).To(BeNumerically("<", window))
+			Expect(k8sClient.Delete(ctx, erin)).To(Succeed())
+			Expect(k8sClient.Delete(ctx, &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "erin", Namespace: testNS}})).To(Succeed())
+
+			// Its pod runs on, taken back with its Deployment: it listens there.
+			deleteWithOrphans(testNS, "ivan")
+			again := owned()
+			reconcile("ivan")
+			get("ivan", again)
+			Expect(again.Status.BasePort).To(Equal(window))
+			svc := &corev1.Service{}
+			get("ivan", svc)
+			Expect(metav1.IsControlledBy(svc, again)).To(BeTrue())
+			Expect(svc.Spec.Ports[0].Port).To(Equal(window + sunshine.Ports[0].Offset))
+		})
 	})
 })

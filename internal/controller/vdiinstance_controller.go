@@ -319,6 +319,9 @@ func (r *VdiInstanceReconciler) chooseBasePort(
 		return 0, err
 	}
 	if pinned == 0 {
+		if base, ok, err := r.formerWindow(ctx, vdi, held); err != nil || ok {
+			return base, err
+		}
 		return allocateNodePortBase(held)
 	}
 	if port, holder, taken := held.conflict(pinned); taken {
@@ -367,7 +370,7 @@ func (r *VdiInstanceReconciler) heldNodePorts(
 	}
 	for i := range services.Items {
 		svc := &services.Items[i]
-		if metav1.IsControlledBy(svc, vdi) {
+		if metav1.IsControlledBy(svc, vdi) || formerService(svc, vdi) {
 			continue
 		}
 		for _, p := range svc.Spec.Ports {
@@ -377,6 +380,42 @@ func (r *VdiInstanceReconciler) heldNodePorts(
 		}
 	}
 	return held, nil
+}
+
+// formerWindow is the window of the Service a former desktop of this
+// name left, deleted with orphans, while no one else holds it: the pod
+// it left, taken with its Deployment, listens there. Another window
+// would name, in the status and the policy, ports nothing answers on,
+// and the change that moves the pod would wait on a session it cannot
+// read.
+func (r *VdiInstanceReconciler) formerWindow(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, held heldPorts,
+) (int32, bool, error) {
+	svc := &corev1.Service{}
+	err := r.reader().Get(ctx, client.ObjectKey{Name: vdi.Name, Namespace: vdi.Namespace}, svc)
+	if apierrors.IsNotFound(err) || (err == nil && !formerService(svc, vdi)) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	for _, p := range svc.Spec.Ports {
+		if p.Name != "http" {
+			continue
+		}
+		base := p.Port - sunshine.OffsetHTTP
+		if _, _, taken := held.conflict(base); !nodePortBaseValid(base) || taken {
+			return 0, false, nil
+		}
+		return base, true, nil
+	}
+	return 0, false, nil
+}
+
+// formerService is the Service a former desktop of vdi's name left.
+func formerService(svc *corev1.Service, vdi *vdiv1alpha1.VdiInstance) bool {
+	return svc.Namespace == vdi.Namespace && svc.Name == vdi.Name &&
+		metav1.GetControllerOf(svc) == nil && svc.Labels[labelManagedBy] == managedBy
 }
 
 // releaseWindow drops a window the API server refused node ports for, so
