@@ -64,14 +64,15 @@ type ownedPod struct {
 
 // ownPods lists the desktop's own pods, and its Deployment. The label
 // only finds them: the controller references are the proof, by uid.
-// A Deployment a former desktop of this name left counts: this pass
-// takes it, and its pod serves on meanwhile.
+// A Deployment the desktop does not control yet serves nothing: a label
+// says it is a former desktop's, and anyone who may write Deployments
+// can set one. The pass that takes it writes its template, then serves.
 func (r *VdiInstanceReconciler) ownPods(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
 ) (*appsv1.Deployment, []ownedPod, error) {
 	dep := &appsv1.Deployment{}
 	err := r.Get(ctx, client.ObjectKey{Name: vdi.Name, Namespace: vdi.Namespace}, dep)
-	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(dep, vdi) && !formerChild(dep)) {
+	if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(dep, vdi)) {
 		return nil, nil, nil
 	}
 	if err != nil {
@@ -120,12 +121,6 @@ func (r *VdiInstanceReconciler) servingPod(ctx context.Context, vdi *vdiv1alpha1
 	return nil, nil
 }
 
-// formerChild is one a former desktop of this name left, deleted with
-// orphans. A refused home ends the pass before any is read.
-func formerChild(obj metav1.Object) bool {
-	return metav1.GetControllerOf(obj) == nil && obj.GetLabels()[labelManagedBy] == managedBy
-}
-
 func runsTemplate(rs *appsv1.ReplicaSet, dep *appsv1.Deployment) bool {
 	template := rs.Spec.Template.DeepCopy()
 	delete(template.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
@@ -142,9 +137,11 @@ func podIsReady(pod *corev1.Pod) bool {
 }
 
 // ensureEndpoints writes the endpoints of the desktop's Services, from
-// its serving pod or none, and returns that pod. Before any step that
-// may end the pass: a pod gone leaves its address to whatever pod the
-// network gives it next.
+// its serving pod or none, and returns that pod. Once before any step
+// that may end the pass: a pod gone leaves its address to whatever pod
+// the network gives it next. Once after the Deployment: one a former
+// desktop left serves from the pass that takes it. A Service not taken
+// yet keeps the slices it has.
 func (r *VdiInstanceReconciler) ensureEndpoints(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
 ) (*corev1.Pod, error) {
@@ -155,7 +152,7 @@ func (r *VdiInstanceReconciler) ensureEndpoints(
 	for _, name := range []string{vdi.Name, bridgeServiceName(vdi)} {
 		svc := &corev1.Service{}
 		err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: vdi.Namespace}, svc)
-		if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(svc, vdi) && !formerChild(svc)) {
+		if apierrors.IsNotFound(err) || (err == nil && !metav1.IsControlledBy(svc, vdi)) {
 			slice := &discoveryv1.EndpointSlice{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: vdi.Namespace}}
 			if err := r.deleteOwned(ctx, vdi, slice); err != nil {
 				return nil, err

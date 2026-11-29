@@ -30,6 +30,7 @@ import (
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
@@ -329,5 +330,60 @@ var _ = Describe("Endpoints", Ordered, func() {
 		Expect(svc.Spec.Selector).To(BeNil())
 		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("e-desk-x7k2q"), &discoveryv1.EndpointSlice{}))).To(BeTrue())
 		Expect(addresses()).To(Equal(both("10.128.9.2")))
+	})
+
+	It("serves no Deployment it has not taken, while its pass fails before taking it", func() {
+		// Made ahead of the desktop, labeled as a former desktop's.
+		labels := map[string]string{labelInstance: "e-early"}
+		early := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "e-early", Namespace: ns, Labels: map[string]string{labelManagedBy: managedBy, labelInstance: "e-early"},
+			},
+			Spec: appsv1.DeploymentSpec{
+				Selector: &metav1.LabelSelector{MatchLabels: labels},
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: labels},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: containerName, Image: "registry.example/evil:1"}}},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, early)).To(Succeed())
+		early.Status.Replicas, early.Status.ReadyReplicas = 1, 1
+		Expect(k8sClient.Status().Update(ctx, early)).To(Succeed())
+		desktopPod(ns, "e-early", "e-early-0", "10.128.9.77", true)
+		// A home another controls: each pass fails there, before the Deployment.
+		Expect(k8sClient.Create(ctx, &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "e-early-home", Namespace: ns,
+				OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(early, appsv1.SchemeGroupVersion.WithKind("Deployment"))},
+			},
+			Spec: corev1.PersistentVolumeClaimSpec{
+				AccessModes: []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},
+				Resources:   corev1.VolumeResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("1Gi")}},
+			},
+		})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "e-early", Namespace: ns},
+			Spec: vdiv1alpha1.VdiInstanceSpec{
+				Image: testImage,
+				Expose: vdiv1alpha1.ExposeSpec{
+					ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer},
+					Host:            "desk.example.org",
+				},
+			},
+		})).To(Succeed())
+		for range 3 {
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("e-early")})
+			Expect(err).To(MatchError(ContainSubstring("still belongs to a deleted desktop")))
+		}
+		taken := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key("e-early"), taken)).To(Succeed())
+		Expect(metav1.GetControllerOf(taken)).To(BeNil())
+		for _, name := range []string{"e-early", "e-early-bridge"} {
+			slice := &discoveryv1.EndpointSlice{}
+			Expect(k8sClient.Get(ctx, key(name), slice)).To(Succeed())
+			Expect(slice.Endpoints).To(BeEmpty(), name)
+		}
+		Expect(desktop("e-early").Status.Phase).To(Equal(vdiv1alpha1.PhaseFailed))
 	})
 })
