@@ -37,11 +37,15 @@ import (
 // unpairing says whether the desktop is closed to clients: Sunshine may
 // hold another's than the owner's. A first owner's are listed before
 // they are theirs: closed once a list found some, or could not be read.
+// Once closed it stays closed until the unpair is done, an owner set
+// back to clientsOf included: whoever owned it in between was owner.
 func unpairing(vdi *vdiv1alpha1.VdiInstance) bool {
-	if vdi.Status.ClientsOf != "" {
-		return vdi.Status.ClientsOf != vdi.Spec.Owner
+	st := vdi.Status
+	if st.ClientsOf != "" && st.ClientsOf != vdi.Spec.Owner {
+		return true
 	}
-	return vdi.Spec.Owner != "" && meta.IsStatusConditionTrue(vdi.Status.Conditions, ConditionUnpairPending)
+	return (vdi.Spec.Owner != "" || st.ClientsOf != "") &&
+		meta.IsStatusConditionTrue(st.Conditions, ConditionUnpairPending)
 }
 
 // firstOwner is an owner on a desktop no owner had: an admin may have

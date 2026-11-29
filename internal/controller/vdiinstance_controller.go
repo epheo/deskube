@@ -866,7 +866,9 @@ func ownerRules(vdi *vdiv1alpha1.VdiInstance, webUI bool) []rbacv1.PolicyRule {
 		},
 		{APIGroups: group, Resources: []string{"vdipairings"}, Verbs: []string{"create"}},
 	}
-	if webUI {
+	// Only once Sunshine holds this owner's clients alone: before, the
+	// password is one the unpair still has to change.
+	if webUI && !unpairing(vdi) && vdi.Status.ClientsOf == vdi.Spec.Owner {
 		rules = append(rules, rbacv1.PolicyRule{
 			APIGroups: []string{""}, Resources: []string{"secrets"},
 			ResourceNames: []string{adminSecretName(vdi)}, Verbs: []string{"get"},
