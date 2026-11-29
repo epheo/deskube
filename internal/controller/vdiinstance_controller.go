@@ -27,6 +27,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -65,6 +66,9 @@ const (
 	// ConditionUnpairPending is True while clients its owner did not pair
 	// are removed, and the desktop takes no client. Ready is False meanwhile.
 	ConditionUnpairPending = "UnpairPending"
+	// ConditionBridgeClient is not part of Ready: False while the web
+	// bridge's new client is not recorded, or its former one not unpaired.
+	ConditionBridgeClient = "BridgeClient"
 
 	labelInstance = "vdi.desku.be/instance"
 	adminUser     = "admin"
@@ -190,6 +194,10 @@ func (r *VdiInstanceReconciler) reconcile(
 		return ctrl.Result{}, err
 	}
 	running := wantsRunning(vdi, claim)
+	serving, err := r.ensureEndpoints(ctx, vdi)
+	if err != nil {
+		return r.fail(ctx, vdi, ConditionNetworkReady, "EndpointsApply", err)
+	}
 	class, err := r.classOf(ctx, vdi)
 	if apierrors.IsNotFound(err) {
 		return r.waitForClass(ctx, vdi, running)
@@ -260,20 +268,11 @@ func (r *VdiInstanceReconciler) reconcile(
 	if err != nil {
 		return r.fail(ctx, vdi, ConditionPodReady, "DeploymentApply", err)
 	}
-	switch {
-	case held == nil:
-		setCondition(vdi, ConditionUpdatePending, false, "UpToDate", "")
-	case held.reason == reasonSessionUnknown:
-		setCondition(vdi, ConditionUpdatePending, true, held.reason,
-			"waiting for Sunshine to say whether a session runs: "+strings.Join(held.changes, ", "))
-	default:
-		setCondition(vdi, ConditionUpdatePending, true, held.reason,
-			"waiting for the session to end: "+strings.Join(held.changes, ", "))
-	}
+	reportHeld(vdi, held)
 	if err := r.ensureOwnerRBAC(ctx, vdi, &settings, settled(vdi, mark)); err != nil {
 		return ctrl.Result{}, err
 	}
-	result, err := r.updateStatus(ctx, vdi, &settings, claim, running, dep, svc, live, mark)
+	result, err := r.updateStatus(ctx, vdi, &settings, claim, running, dep, svc, live, mark, serving)
 	if err != nil {
 		return result, err
 	}
@@ -285,6 +284,20 @@ func (r *VdiInstanceReconciler) reconcile(
 		result.RequeueAfter = time.Second
 	}
 	return r.endPass(ctx, vdi, &settings, served, result, mark)
+}
+
+// reportHeld says on UpdatePending what pod change waits, and on what.
+func reportHeld(vdi *vdiv1alpha1.VdiInstance, held *heldUpdate) {
+	switch {
+	case held == nil:
+		setCondition(vdi, ConditionUpdatePending, false, "UpToDate", "")
+	case held.reason == reasonSessionUnknown:
+		setCondition(vdi, ConditionUpdatePending, true, held.reason,
+			"waiting for Sunshine to say whether a session runs: "+strings.Join(held.changes, ", "))
+	default:
+		setCondition(vdi, ConditionUpdatePending, true, held.reason,
+			"waiting for the session to end: "+strings.Join(held.changes, ", "))
+	}
 }
 
 // endPass talks to Sunshine's admin API, once the status says whether
@@ -299,6 +312,9 @@ func (r *VdiInstanceReconciler) endPass(
 			return result, err
 		}
 	} else if err := r.settleAdminPassword(ctx, vdi); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.retryBridgeClient(ctx, vdi, mark); err != nil {
 		return ctrl.Result{}, err
 	}
 	return r.reconcilePairing(ctx, vdi, served, result, mark)
@@ -797,7 +813,8 @@ func (r *VdiInstanceReconciler) ensureService(
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: vdi.Name, Namespace: vdi.Namespace}}
 	_, err := r.createOrUpdate(ctx, svc, func() error {
 		labelManaged(svc, vdi.Name)
-		svc.Spec.Selector = map[string]string{labelInstance: vdi.Name}
+		// The manager writes its endpoints: see ensureEndpoints.
+		svc.Spec.Selector = nil
 		svc.Spec.Type = corev1.ServiceTypeNodePort
 		svc.Spec.AllocateLoadBalancerNodePorts = nil
 		if settings.Expose.Type == vdiv1alpha1.ExposeLoadBalancer {
@@ -988,11 +1005,11 @@ func ownerRules(vdi *vdiv1alpha1.VdiInstance, webUI bool) []rbacv1.PolicyRule {
 
 // updateStatus reuses live, Sunshine's answer to the pod change check
 // this pass, when there was one: the status then shows what the change
-// was decided on.
+// was decided on. serving is the pod the Services' endpoints name.
 func (r *VdiInstanceReconciler) updateStatus(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
 	claim *vdiv1alpha1.VdiClaim, running bool, dep *appsv1.Deployment, svc *corev1.Service, live *sessionRead,
-	mark string,
+	mark string, serving *corev1.Pod,
 ) (ctrl.Result, error) {
 	vdi.Status.AdminSecret = adminSecretName(vdi)
 	vdi.Status.ObservedGeneration = vdi.Generation
@@ -1034,7 +1051,12 @@ func (r *VdiInstanceReconciler) updateStatus(
 
 	ready := podReady && streaming && host != ""
 	reason = "Aggregate"
-	if ready && unpairing(vdi, mark) {
+	switch {
+	case ready && (serving == nil || pod == nil || serving.UID != pod.UID):
+		// The Services select no pod: until the manager names this one,
+		// no client reaches it.
+		ready, reason = false, "EndpointsPending"
+	case ready && unpairing(vdi, mark):
 		ready, reason = false, ConditionUnpairPending
 	}
 	setCondition(vdi, ConditionReady, ready, reason, "")
@@ -1095,22 +1117,37 @@ func (r *VdiInstanceReconciler) sunshineHost(vdi *vdiv1alpha1.VdiInstance, pod *
 	return pod.Status.PodIP, nil
 }
 
-// findPod returns the instance's pod, nil when there is none.
+// findPod returns the instance's own pod, nil when there is none: one a
+// ReplicaSet of its Deployment controls. The label alone is no proof:
+// whoever may create pods in the namespace may set it, and the manager
+// hands the pod the admin password.
 func (r *VdiInstanceReconciler) findPod(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) (*corev1.Pod, error) {
-	pods := &corev1.PodList{}
-	err := r.List(ctx, pods, client.InNamespace(vdi.Namespace), client.MatchingLabels{labelInstance: vdi.Name})
+	dep, owned, err := r.ownPods(ctx, vdi)
 	if err != nil {
 		return nil, err
 	}
-	var found *corev1.Pod
-	for i := range pods.Items {
-		pod := &pods.Items[i]
-		// Recreate leaves the old pod terminating next to the new one.
-		if found == nil || (found.DeletionTimestamp != nil && pod.DeletionTimestamp == nil) {
-			found = pod
+	// Recreate leaves the old pod terminating next to the new one. A
+	// ReplicaSet the Deployment adopted runs another template.
+	rank := func(o ownedPod) int {
+		n := 0
+		if o.pod.DeletionTimestamp.IsZero() {
+			n += 2
+		}
+		if runsTemplate(o.rs, dep) {
+			n++
+		}
+		return n
+	}
+	var found *ownedPod
+	for i := range owned {
+		if found == nil || rank(owned[i]) > rank(*found) {
+			found = &owned[i]
 		}
 	}
-	return found, nil
+	if found == nil {
+		return nil, nil
+	}
+	return found.pod, nil
 }
 
 // podState says why the desktop is not up yet, in the kubelet's words.
@@ -1397,6 +1434,10 @@ func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.RoleBinding{}).
 		Watches(&vdiv1alpha1.VdiClass{}, handler.EnqueueRequestsFromMapFunc(r.desktopsOfClass)).
 		Watches(&vdiv1alpha1.VdiClaim{}, handler.EnqueueRequestsFromMapFunc(desktopOfClaim)).
+		// The Services select no pod: the manager follows its own, and
+		// deletes the slices another writes.
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(desktopOfLabeled), builder.WithPredicates(podMoves)).
+		Watches(&discoveryv1.EndpointSlice{}, handler.EnqueueRequestsFromMapFunc(desktopOfLabeled)).
 		// Its spec alone says whose pods reach the bridges: nothing else of it wakes a desktop.
 		Watches(&vdiv1alpha1.VdiDoor{}, handler.EnqueueRequestsFromMapFunc(r.desktopsOfDoor),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).

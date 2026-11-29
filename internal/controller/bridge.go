@@ -28,6 +28,8 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -101,6 +103,8 @@ func fillBridge(c *corev1.Container, image string) {
 		AllowPrivilegeEscalation: ptr.To(false),
 		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 		ReadOnlyRootFilesystem:   ptr.To(true),
+		// Not the pod's: a sandbox desktop's lets nested namespaces in.
+		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 	}
 }
 
@@ -127,7 +131,8 @@ func (r *VdiInstanceReconciler) ensureBridgeService(
 	_, err := r.createOrUpdate(ctx, svc, func() error {
 		labelManaged(svc, vdi.Name)
 		svc.Spec.Type = corev1.ServiceTypeClusterIP
-		svc.Spec.Selector = map[string]string{labelInstance: vdi.Name}
+		// The manager writes its endpoints: see ensureEndpoints.
+		svc.Spec.Selector = nil
 		svc.Spec.Ports = []corev1.ServicePort{{
 			Name: bridgeName, Protocol: corev1.ProtocolTCP,
 			Port: vdiv1alpha1.BridgePort, TargetPort: intstr.FromInt32(vdiv1alpha1.BridgePort),
@@ -208,35 +213,72 @@ func fromBridge(p sunshine.PendingPairing) bool {
 	return err == nil && addr.IsLoopback()
 }
 
-// replaceBridgeClient records the client an approval of the bridge
-// added, and unpairs the one it recorded before: that bridge's key was
-// in its pod alone, and each new pod pairs again. Sunshine accepted the
-// pairing already, so nothing here fails it: what goes wrong is logged.
-func replaceBridgeClient(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, api PairingClient, before []sunshine.PairedClient, name string,
-) {
+// bridgeClientName is the name the bridge of the pod pairs as in
+// Sunshine, whatever the request's clientName: no other client is
+// approved under it.
+func bridgeClientName(pod *corev1.Pod) string {
+	return "deskube-bridge-" + string(pod.UID)[:8]
+}
+
+// recordBridgeClient records the client the bridge of the pod paired
+// as, and unpairs the one recorded before: that bridge's key was in its
+// pod alone, and each new pod pairs again. Sunshine accepted the
+// pairing already, so nothing here fails it. Until both are done the
+// former stays recorded, the condition says so, and later passes try
+// again: an empty record would let certificates pile up.
+func recordBridgeClient(ctx context.Context, vdi *vdiv1alpha1.VdiInstance, api PairingClient, pod *corev1.Pod) {
 	log := logf.FromContext(ctx).WithValues("desktop", client.ObjectKeyFromObject(vdi))
-	after, err := api.PairedClients(ctx)
-	if err != nil {
-		log.Info("cannot list the bridge's new client", "cause", err.Error())
-	}
-	var added []string
-	for _, c := range after {
-		known := slices.ContainsFunc(before, func(b sunshine.PairedClient) bool { return b.UUID == c.UUID })
-		if c.Name == name && !known {
-			added = append(added, c.UUID)
+	clients, err := api.PairedClients(ctx)
+	var found []string
+	for _, c := range clients {
+		if pod != nil && c.Name == bridgeClientName(pod) {
+			found = append(found, c.UUID)
 		}
+	}
+	if len(found) != 1 {
+		log.Info("cannot tell the bridge's new client", "found", len(found), "cause", errString(err))
+		setCondition(vdi, ConditionBridgeClient, false, "Unidentified", bridgeUnidentified)
+		return
 	}
 	// After the approval: Sunshine closes the app once it holds no client.
-	if former := vdi.Status.BridgeClient; former != "" {
+	if former := vdi.Status.BridgeClient; former != "" && former != found[0] {
 		if _, err := api.UnpairClient(ctx, former); err != nil {
 			log.Info("cannot unpair the bridge's former client", "cause", err.Error())
+			setCondition(vdi, ConditionBridgeClient, false, "FormerPaired", bridgeFormerPaired)
+			return
 		}
 	}
-	vdi.Status.BridgeClient = ""
-	if len(added) == 1 {
-		vdi.Status.BridgeClient = added[0]
-	} else {
-		log.Info("cannot tell the bridge's new client", "added", len(added))
+	vdi.Status.BridgeClient = found[0]
+	setCondition(vdi, ConditionBridgeClient, true, "Recorded", "")
+}
+
+const (
+	bridgeUnidentified = "the web bridge's new client is not known yet, retrying: its former one stays paired until then"
+	bridgeFormerPaired = "the web bridge's former client could not be unpaired, retrying"
+)
+
+// retryBridgeClient finishes on a later pass what an approval of the
+// bridge left undone, while the desktop is Ready and open.
+func (r *VdiInstanceReconciler) retryBridgeClient(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, mark string,
+) error {
+	if !meta.IsStatusConditionFalse(vdi.Status.Conditions, ConditionBridgeClient) ||
+		vdi.Status.Phase != vdiv1alpha1.PhaseReady || unpairing(vdi, mark) {
+		return nil
 	}
+	api, _, detail := r.adminAPI(ctx, vdi)
+	if api == nil {
+		logf.FromContext(ctx).Info("cannot tell the bridge's new client", "cause", detail)
+		return nil
+	}
+	pod, err := r.findPod(ctx, vdi)
+	if err != nil {
+		return err
+	}
+	before := vdi.DeepCopy()
+	recordBridgeClient(ctx, vdi, api, pod)
+	if equality.Semantic.DeepEqual(before.Status, vdi.Status) {
+		return nil
+	}
+	return r.Status().Patch(ctx, vdi, client.MergeFrom(before))
 }

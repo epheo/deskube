@@ -21,6 +21,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -51,8 +52,12 @@ func CacheByObject() map[client.Object]cache.ByObject {
 		&networkingv1.NetworkPolicy{}:   made,
 		&rbacv1.Role{}:                  made,
 		&rbacv1.RoleBinding{}:           made,
+		// The endpointslice controller copies a Service's labels: the
+		// slices it kept for a selector an older manager set are here too.
+		&discoveryv1.EndpointSlice{}: made,
 		// The Deployment makes them, from a template with this label only.
-		&corev1.Pod{}: {Label: labels.NewSelector().Add(*desktop)},
+		&appsv1.ReplicaSet{}: {Label: labels.NewSelector().Add(*desktop)},
+		&corev1.Pod{}:        {Label: labels.NewSelector().Add(*desktop)},
 	}
 }
 

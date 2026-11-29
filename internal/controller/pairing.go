@@ -22,6 +22,7 @@ import (
 	"slices"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -298,24 +299,28 @@ func (r *VdiInstanceReconciler) approve(
 	if name == "" {
 		name = "moonlight"
 	}
-	// Sunshine names the client it adds by a random uuid: the bridge's is
-	// the one an approval adds.
-	var before []sunshine.PairedClient
+	// The bridge's client is named after its pod: Sunshine gives it a
+	// random uuid, and that name tells it in the list, now or later.
+	var bridgePod *corev1.Pod
 	if slices.ContainsFunc(pending, fromBridge) {
-		if before, err = api.PairedClients(ctx); err != nil {
-			return vdiv1alpha1.PairingPending, adminAPIFailed, "admin API: " + err.Error()
+		if bridgePod, err = r.findPod(ctx, vdi); err != nil {
+			return vdiv1alpha1.PairingPending, "desktop is not ready", err.Error()
 		}
 	}
 	for _, p := range pending {
-		ok, err := api.ApprovePairing(ctx, p.ID, req.Spec.PIN, name)
+		as := name
+		if fromBridge(p) && bridgePod != nil {
+			as = bridgeClientName(bridgePod)
+		}
+		ok, err := api.ApprovePairing(ctx, p.ID, req.Spec.PIN, as)
 		if err != nil {
 			return vdiv1alpha1.PairingPending, adminAPIFailed, "admin API: " + err.Error()
 		}
 		if ok {
 			logf.FromContext(ctx).Info("paired a Moonlight client", "desktop", client.ObjectKeyFromObject(vdi),
-				"request", req.Name, "client", p.Name, "address", p.Address)
+				"request", req.Name, "client", p.Name, "address", p.Address, "as", as)
 			if fromBridge(p) {
-				replaceBridgeClient(ctx, vdi, api, before, name)
+				recordBridgeClient(ctx, vdi, api, bridgePod)
 			}
 			return vdiv1alpha1.PairingPaired, "paired as " + name, ""
 		}

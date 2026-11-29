@@ -27,6 +27,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -57,6 +58,7 @@ func deleteWithOrphans(namespace, name string) {
 	for _, list := range []client.ObjectList{
 		&appsv1.DeploymentList{}, &corev1.PersistentVolumeClaimList{}, &corev1.ServiceList{},
 		&corev1.SecretList{}, &networkingv1.NetworkPolicyList{}, &rbacv1.RoleList{}, &rbacv1.RoleBindingList{},
+		&discoveryv1.EndpointSliceList{},
 	} {
 		Expect(k8sClient.List(ctx, list, client.InNamespace(namespace), client.MatchingLabels{labelInstance: name})).
 			To(Succeed())
@@ -166,16 +168,15 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		Expect(k8sClient.Get(ctx, key(name), dep)).To(Succeed())
 		dep.Status.Replicas, dep.Status.ReadyReplicas = ready, ready
 		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		pods := &corev1.PodList{}
+		Expect(k8sClient.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels{labelInstance: name})).To(Succeed())
+		for i := range pods.Items {
+			podUp(&pods.Items[i], pods.Items[i].Status.PodIP, ready > 0)
+		}
 	}
 	startPod := func(name string) {
 		GinkgoHelper()
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: ns, Labels: map[string]string{labelInstance: name}},
-			Spec:       corev1.PodSpec{NodeName: "node-u", Containers: []corev1.Container{{Name: containerName, Image: testImage}}},
-		}
-		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
-		pod.Status.PodIP = "10.128.6.9"
-		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		desktopPod(ns, name, name+"-0", "10.128.6.9", true, func(p *corev1.Pod) { p.Spec.NodeName = "node-u" })
 		scale(name, 1)
 	}
 	stopPod := func(name string) {
@@ -272,16 +273,10 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		}
 		scale(name, 0)
 		rolls[name]++
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: fmt.Sprintf("%s-r%d", name, rolls[name]), Namespace: ns,
-				Labels: map[string]string{labelInstance: name}, Annotations: deployment(name).Spec.Template.Annotations,
-			},
-			Spec: corev1.PodSpec{NodeName: "node-u", Containers: []corev1.Container{{Name: containerName, Image: testImage}}},
-		}
-		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
-		pod.Status.PodIP = "10.128.6.10"
-		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		desktopPod(ns, name, fmt.Sprintf("%s-r%d", name, rolls[name]), "10.128.6.10", false, func(p *corev1.Pod) {
+			p.Annotations = deployment(name).Spec.Template.Annotations
+			p.Spec.NodeName = "node-u"
+		})
 	}
 	// rollPod brings the new pod up: it mounts the Secret afresh, so its
 	// Sunshine takes the current password.

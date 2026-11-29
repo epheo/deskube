@@ -58,6 +58,7 @@ type fakeSunshine struct {
 	paired    []sunshine.PairedClient
 	keep      bool
 	unpairErr error
+	listErr   error
 	// calls is every unpair step, in order, as onCall saw it.
 	calls  []string
 	onCall func(step string) string
@@ -175,6 +176,9 @@ func (f *fakeSunshine) UnpairClient(_ context.Context, uuid string) (bool, error
 
 func (f *fakeSunshine) PairedClients(context.Context) ([]sunshine.PairedClient, error) {
 	f.record("list")
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	return f.paired, nil
 }
 
@@ -420,13 +424,7 @@ var _ = Describe("Pairing", Ordered, func() {
 
 	It("approves the waiting client with the admin credentials once Ready, then deletes the request", func() {
 		// envtest runs no kubelet and no deployment controller: the test plays both.
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "desk-0", Namespace: ns, Labels: map[string]string{labelInstance: key.Name}},
-			Spec:       corev1.PodSpec{NodeName: "node-p", Containers: []corev1.Container{{Name: containerName, Image: testImage}}},
-		}
-		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
-		pod.Status.PodIP = "10.128.4.7"
-		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		desktopPod(ns, key.Name, "desk-0", "10.128.4.7", true, func(p *corev1.Pod) { p.Spec.NodeName = "node-p" })
 		dep := &appsv1.Deployment{}
 		Expect(k8sClient.Get(ctx, key, dep)).To(Succeed())
 		dep.Status.Replicas, dep.Status.ReadyReplicas = 1, 1

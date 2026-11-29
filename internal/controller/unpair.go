@@ -153,6 +153,7 @@ func (r *VdiInstanceReconciler) unpairFormerClients(
 	if closed {
 		// Unpaired with the rest.
 		vdi.Status.BridgeClient = ""
+		meta.RemoveStatusCondition(&vdi.Status.Conditions, ConditionBridgeClient)
 	}
 	setCondition(vdi, ConditionUnpairPending, false, "Unpaired", "")
 	if err := r.Status().Update(ctx, vdi); err != nil {

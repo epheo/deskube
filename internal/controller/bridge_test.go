@@ -29,9 +29,11 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -254,6 +256,8 @@ var _ = Describe("Browser play", Ordered, func() {
 		refused(door("twice", doorNS, ns, ns))
 		refused(door("a.door", doorNS, ns))
 		refused(door(strings.Repeat("d", 64), doorNS, ns))
+		// Whoever creates pods where it runs could label one as the door.
+		refused(door("inside", doorNS, ns, doorNS))
 		Expect(k8sClient.Create(ctx, door("fine", doorNS, ns, "design"), client.DryRunAll)).To(Succeed())
 		sample := &vdiv1alpha1.VdiDoor{}
 		Expect(readManifest(filepath.Join("..", "..", "config", "samples", "vdi_v1alpha1_vdidoor.yaml"), sample)).To(Succeed())
@@ -277,6 +281,7 @@ var _ = Describe("Browser play", Ordered, func() {
 		Expect(*sc.AllowPrivilegeEscalation).To(BeFalse())
 		Expect(sc.Capabilities.Drop).To(ConsistOf(corev1.Capability("ALL")))
 		Expect(*sc.ReadOnlyRootFilesystem).To(BeTrue())
+		Expect(sc.SeccompProfile).To(Equal(&corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}))
 		Expect(bridge.Resources.Requests.Cpu().String()).To(Equal("25m"))
 		Expect(bridge.Resources.Requests.Memory().String()).To(Equal("32Mi"))
 		Expect(bridge.Resources.Limits.Memory().String()).To(Equal("128Mi"))
@@ -294,7 +299,8 @@ var _ = Describe("Browser play", Ordered, func() {
 		Expect(svc).NotTo(BeNil())
 		Expect(metav1.IsControlledBy(svc, desktop("b-on"))).To(BeTrue())
 		Expect(svc.Spec.Type).To(Equal(corev1.ServiceTypeClusterIP))
-		Expect(svc.Spec.Selector).To(Equal(map[string]string{labelInstance: "b-on"}))
+		// The manager writes its endpoints, see the Endpoints specs.
+		Expect(svc.Spec.Selector).To(BeNil())
 		Expect(svc.Spec.Ports).To(HaveLen(1))
 		Expect(svc.Spec.Ports[0].Port).To(Equal(vdiv1alpha1.BridgePort))
 		Expect(svc.Spec.Ports[0].NodePort).To(BeZero())
@@ -315,7 +321,7 @@ var _ = Describe("Browser play", Ordered, func() {
 		Expect(dep.ResourceVersion).To(Equal(version))
 	})
 
-	It("runs none where the class turns it off, unless the desktop turns it on", func() {
+	It("runs none where the class turns it off, whatever the desktop says", func() {
 		newDesktop("b-off", func(v *vdiv1alpha1.VdiInstance) {
 			v.Spec.Image, v.Spec.ClassName, v.Spec.Expose = "", "no-browser", vdiv1alpha1.ExposeSpec{Host: "desk.example.org"}
 		})
@@ -324,12 +330,25 @@ var _ = Describe("Browser play", Ordered, func() {
 		Expect(bridgeService("b-off")).To(BeNil())
 		Expect(desktop("b-off").Status.Bridge).To(BeEmpty())
 
+		// A platform admin's false is a ceiling.
 		newDesktop("b-back", func(v *vdiv1alpha1.VdiInstance) {
 			v.Spec.Image, v.Spec.ClassName = "", "no-browser"
 			v.Spec.Expose.Browser = ptr.To(true)
 		})
-		Expect(bridgeOf("b-back")).NotTo(BeNil())
-		Expect(bridgeService("b-back")).NotTo(BeNil())
+		Expect(bridgeOf("b-back")).To(BeNil())
+		Expect(bridgeService("b-back")).To(BeNil())
+		Expect(desktop("b-back").Status.Bridge).To(BeEmpty())
+	})
+
+	It("keeps the bridge to the runtime's seccomp filter on a sandbox desktop", func() {
+		r.SandboxSeccompProfile = "deskube/sandbox.json"
+		DeferCleanup(func() { r.SandboxSeccompProfile = "" })
+		newDesktop("b-sandbox", func(v *vdiv1alpha1.VdiInstance) { v.Spec.NestedSandboxes = ptr.To(true) })
+		Expect(pod("b-sandbox").SecurityContext.SeccompProfile).To(Equal(&corev1.SeccompProfile{
+			Type: corev1.SeccompProfileTypeLocalhost, LocalhostProfile: ptr.To("deskube/sandbox.json"),
+		}))
+		Expect(bridgeOf("b-sandbox").SecurityContext.SeccompProfile).To(Equal(
+			&corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}))
 	})
 
 	It("admits a door's pods to the bridge port alone, and no other door's", func() {
@@ -386,19 +405,16 @@ var _ = Describe("Browser play", Ordered, func() {
 	It("replaces the bridge's former client with its new one, and takes no other client for it", func() {
 		newDesktop("b-pair")
 		// envtest runs no kubelet and no deployment controller: the test plays both.
-		p := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "b-pair-0", Namespace: ns, Labels: map[string]string{labelInstance: "b-pair"}},
-			Spec:       corev1.PodSpec{NodeName: "node-b", Containers: []corev1.Container{{Name: containerName, Image: testImage}}},
-		}
-		Expect(k8sClient.Create(ctx, p)).To(Succeed())
-		p.Status.PodIP = "10.128.6.7"
-		Expect(k8sClient.Status().Update(ctx, p)).To(Succeed())
 		dep := &appsv1.Deployment{}
 		Expect(k8sClient.Get(ctx, key("b-pair"), dep)).To(Succeed())
 		dep.Status.Replicas, dep.Status.ReadyReplicas = 1, 1
 		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		first := desktopPod(ns, "b-pair", "b-pair-0", "10.128.6.7", true)
 		pass("b-pair")
 		Expect(desktop("b-pair").Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
+		bridgeClient := func() *metav1.Condition {
+			return meta.FindStatusCondition(desktop("b-pair").Status.Conditions, ConditionBridgeClient)
+		}
 
 		uuids := func() []string {
 			held := make([]string, 0, len(fake.paired))
@@ -433,15 +449,34 @@ var _ = Describe("Browser play", Ordered, func() {
 		vdi := pair("first-bridge", "browser", sunshine.PendingPairing{ID: "p1", Name: "moonlight-web", Address: "127.0.0.1"})
 		Expect(vdi.Status.BridgeClient).To(Equal("uuid-p1"))
 		Expect(unpaired()).To(BeEmpty())
+		Expect(fake.approved).To(ContainElement("p1:" + bridgeClientName(first)))
+		Expect(vdi.Status.Pairing.Message).To(Equal("paired as browser"))
+		Expect(bridgeClient().Status).To(Equal(metav1.ConditionTrue))
 
-		// A new bridge pod, its key gone with the last one.
+		// A new bridge pod, its key gone with the last one. Sunshine's
+		// list fails once: the former stays recorded and paired.
+		Expect(k8sClient.Delete(ctx, first, client.GracePeriodSeconds(0))).To(Succeed())
+		second := desktopPod(ns, "b-pair", "b-pair-1", "10.128.6.8", true)
+		pass("b-pair")
+		fake.listErr = errors.New("list refused")
 		vdi = pair("second-bridge", "browser", sunshine.PendingPairing{ID: "p2", Name: "moonlight-web", Address: "::ffff:127.0.0.1"})
-		Expect(vdi.Status.BridgeClient).To(Equal("uuid-p2"))
+		Expect(vdi.Status.BridgeClient).To(Equal("uuid-p1"))
+		Expect(unpaired()).To(BeEmpty())
+		Expect(bridgeClient().Status).To(Equal(metav1.ConditionFalse))
+		Expect(bridgeClient().Reason).To(Equal("Unidentified"))
+		// A later pass finds it by the name it paired as.
+		fake.listErr = nil
+		pass("b-pair")
+		Expect(fake.approved).To(ContainElement("p2:" + bridgeClientName(second)))
+		Expect(desktop("b-pair").Status.BridgeClient).To(Equal("uuid-p2"))
 		Expect(unpaired()).To(ConsistOf("unpair uuid-p1"))
 		Expect(uuids()).To(ConsistOf("native-1", "uuid-p2"))
+		Expect(bridgeClient().Status).To(Equal(metav1.ConditionTrue))
 
 		// A Moonlight named like the bridge is still a Moonlight.
 		vdi = pair("tablet", "browser", sunshine.PendingPairing{ID: "p3", Name: "moonlight-web", Address: "100.64.0.9"})
+		Expect(fake.approved).To(ContainElement("p3:browser"))
+		Expect(bridgeClient().Status).To(Equal(metav1.ConditionTrue))
 		Expect(vdi.Status.BridgeClient).To(Equal("uuid-p2"))
 		Expect(unpaired()).To(ConsistOf("unpair uuid-p1"))
 		Expect(uuids()).To(ConsistOf("native-1", "uuid-p2", "uuid-p3"))
@@ -458,12 +493,21 @@ var _ = Describe("Browser play", Ordered, func() {
 	})
 })
 
-var _ = Describe("Doors and policies", Ordered, func() {
+var _ = Describe("The desktop's watches", Ordered, func() {
 	const ns = "vdi-bridge-watch"
 	key := client.ObjectKey{Name: "watched", Namespace: ns}
-	// Within a not ready desktop's requeue: the door watch, not the beat,
+	// Within a not ready desktop's requeue: the watch, not the beat,
 	// brings the change.
 	const soon = "5s"
+	addresses := func(g Gomega) []string {
+		slice := &discoveryv1.EndpointSlice{}
+		g.Expect(k8sClient.Get(ctx, key, slice)).To(Succeed())
+		ips := []string{}
+		for _, e := range slice.Endpoints {
+			ips = append(ips, e.Addresses...)
+		}
+		return ips
+	}
 	doorPods := func(g Gomega) []string {
 		p := &networkingv1.NetworkPolicy{}
 		g.Expect(k8sClient.Get(ctx, key, p)).To(Succeed())
@@ -545,5 +589,18 @@ var _ = Describe("Doors and policies", Ordered, func() {
 
 		Expect(k8sClient.Delete(ctx, door)).To(Succeed())
 		Eventually(doorPods, soon).Should(BeEmpty())
+	})
+
+	It("moves the endpoints with its own pod's readiness and restart", func() {
+		Eventually(addresses, soon).Should(BeEmpty())
+		pod := desktopPod(ns, key.Name, "watched-0", "10.128.7.1", false)
+		Consistently(addresses, "1s").Should(BeEmpty())
+		podUp(pod, "10.128.7.1", true)
+		Eventually(addresses, soon).Should(ConsistOf("10.128.7.1"))
+
+		Expect(k8sClient.Delete(ctx, pod, client.GracePeriodSeconds(0))).To(Succeed())
+		Eventually(addresses, soon).Should(BeEmpty())
+		desktopPod(ns, key.Name, "watched-1", "10.128.7.2", true)
+		Eventually(addresses, soon).Should(ConsistOf("10.128.7.2"))
 	})
 })
