@@ -43,17 +43,23 @@ import (
 // laptop streams and controls the new owner's sessions.
 
 // unpairing says whether the desktop is closed to clients: Sunshine may
-// hold another's than the owner's. A first owner's are listed before
-// they are theirs: closed once a list found some, or could not be read.
+// hold another's than the owner's. mark is the owner's, clientsMark.
+// A first owner's are listed before they are theirs: closed once a list
+// found some, or could not be read.
 // Once closed it stays closed until the unpair is done, an owner set
 // back to clientsOf included: whoever owned it in between was owner.
-func unpairing(vdi *vdiv1alpha1.VdiInstance) bool {
+func unpairing(vdi *vdiv1alpha1.VdiInstance, mark string) bool {
 	st := vdi.Status
-	if st.ClientsOf != "" && st.ClientsOf != vdi.Spec.Owner {
+	if st.ClientsOf != "" && st.ClientsOf != mark {
 		return true
 	}
 	return (vdi.Spec.Owner != "" || st.ClientsOf != "") &&
 		meta.IsStatusConditionTrue(st.Conditions, ConditionUnpairPending)
+}
+
+// settled says Sunshine holds the owner's clients alone, the desktop open.
+func settled(vdi *vdiv1alpha1.VdiInstance, mark string) bool {
+	return !unpairing(vdi, mark) && vdi.Status.ClientsOf == mark
 }
 
 // firstOwner is an owner on a desktop no owner had: an admin may have
@@ -65,7 +71,9 @@ func firstOwner(vdi *vdiv1alpha1.VdiInstance) bool {
 // closeToFormerClients runs before any step that may end the pass
 // early: a missing class would leave the former owner's clients
 // streaming.
-func (r *VdiInstanceReconciler) closeToFormerClients(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
+func (r *VdiInstanceReconciler) closeToFormerClients(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, mark string,
+) error {
 	st := &vdi.Status
 	if st.ClientsOf == "" && meta.FindStatusCondition(st.Conditions, ConditionUnpairPending) == nil {
 		clientsOf, adopting, known, err := r.adoptedClients(ctx, vdi)
@@ -88,15 +96,16 @@ func (r *VdiInstanceReconciler) closeToFormerClients(ctx context.Context, vdi *v
 		// Sunshine never ran, or one from before clientsOf, whose clients
 		// are its owner's. Stored at once, so no pass takes a later owner.
 		before := vdi.DeepCopy()
-		st.ClientsOf = vdi.Spec.Owner
+		st.ClientsOf = mark
 		return r.Status().Patch(ctx, vdi, client.MergeFrom(before))
 	}
 	// Sunshine answered last pass: the list comes at the pass's end, and
 	// a warm desktop's first holder neither waits nor sees it close.
-	if firstOwner(vdi) && !unpairing(vdi) && !meta.IsStatusConditionTrue(st.Conditions, ConditionStreamingReady) {
+	if firstOwner(vdi) && !unpairing(vdi, mark) &&
+		!meta.IsStatusConditionTrue(st.Conditions, ConditionStreamingReady) {
 		setCondition(vdi, ConditionUnpairPending, true, "ClientsUnlisted", closedToClients)
 	}
-	if !unpairing(vdi) {
+	if !unpairing(vdi, mark) {
 		setCondition(vdi, ConditionUnpairPending, false, "NoFormerClients", "")
 		return nil
 	}
@@ -120,10 +129,11 @@ const (
 // Only then does clientsOf take spec.owner, and the desktop open.
 func (r *VdiInstanceReconciler) unpairFormerClients(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, result ctrl.Result,
+	mark string,
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithValues("desktop", client.ObjectKeyFromObject(vdi))
 	before := vdi.DeepCopy()
-	reason, message, again, err := r.unpair(ctx, vdi, settings, log)
+	reason, message, again, err := r.unpair(ctx, vdi, settings, log, mark)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -135,7 +145,7 @@ func (r *VdiInstanceReconciler) unpairFormerClients(
 			}
 		}
 		// A first owner's desktop closes here when its list fails.
-		if err := r.ensureNetworkPolicy(ctx, vdi, settings); err != nil {
+		if err := r.ensureNetworkPolicy(ctx, vdi, settings, mark); err != nil {
 			return ctrl.Result{}, err
 		}
 		if again > 0 && (result.RequeueAfter == 0 || result.RequeueAfter > again) {
@@ -144,8 +154,8 @@ func (r *VdiInstanceReconciler) unpairFormerClients(
 		return result, nil
 	}
 	// Read before clientsOf moves: a first owner's list that found clients closed the desktop.
-	closed := unpairing(vdi)
-	vdi.Status.ClientsOf = vdi.Spec.Owner
+	closed := unpairing(vdi, mark)
+	vdi.Status.ClientsOf = mark
 	setCondition(vdi, ConditionUnpairPending, false, "Unpaired", "")
 	if err := r.Status().Update(ctx, vdi); err != nil {
 		return ctrl.Result{}, err
@@ -155,7 +165,7 @@ func (r *VdiInstanceReconciler) unpairFormerClients(
 	}
 	// Opened only once clientsOf is stored: a pass that lost it would
 	// close the app again, the new owner's session in it.
-	if err := r.ensureNetworkPolicy(ctx, vdi, settings); err != nil {
+	if err := r.ensureNetworkPolicy(ctx, vdi, settings, mark); err != nil {
 		return ctrl.Result{}, err
 	}
 	// Ready, and the new owner's pairing request, take a pass.
@@ -174,6 +184,7 @@ func (r *VdiInstanceReconciler) unpairFormerClients(
 // desktop opens on the new one alone.
 func (r *VdiInstanceReconciler) unpair(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, log logr.Logger,
+	mark string,
 ) (reason, message string, again time.Duration, err error) {
 	if stamp := unpairStamp(vdi); stamp != "" {
 		return r.restarted(ctx, vdi, stamp, log)
@@ -198,12 +209,12 @@ func (r *VdiInstanceReconciler) unpair(
 		}
 		log.Info("clients were paired before the first owner, unpairing them", "clients", len(clients))
 		// Closed, and stored as such, before their stream ends.
-		if !unpairing(vdi) {
+		if !unpairing(vdi, mark) {
 			setCondition(vdi, ConditionUnpairPending, true, "ClientsPairedBefore", closedToClients)
 			if err := r.Status().Update(ctx, vdi); err != nil {
 				return "", "", 0, err
 			}
-			if err := r.ensureNetworkPolicy(ctx, vdi, settings); err != nil {
+			if err := r.ensureNetworkPolicy(ctx, vdi, settings, mark); err != nil {
 				return "", "", 0, err
 			}
 		}
@@ -314,16 +325,24 @@ func stampUnpair(vdi *vdiv1alpha1.VdiInstance, template *corev1.PodTemplateSpec)
 	return true
 }
 
-// The home records whose clients Sunshine holds in it: the home, and
-// Sunshine's state with it, outlives a desktop deleted with orphans, and
-// a desktop of the same name adopts it. A keyed hash, not the name:
-// whoever may read the namespace's volumes reads the record.
+// Whose clients Sunshine holds is never a name: the new owner, Argo CD
+// viewers of a declared desktop, and whoever may read the namespace's
+// volumes would read it. A keyed hash of the owner, the key in the
+// admin Secret, which a rotation changes too: a new owner who noted
+// the former mark cannot test names against it with the key they get.
+// The home records the same mark: it, and Sunshine's state with it,
+// outlives a desktop deleted with orphans, and one of the same name
+// adopts it.
 const (
 	annotationClientsOf = "vdi.desku.be/clients-of"
 	clientsKeyKey       = "clients-key"
 )
 
+// clientsMark is owner's mark, empty for no owner.
 func clientsMark(key []byte, owner string) string {
+	if owner == "" {
+		return ""
+	}
 	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(owner))
 	return hex.EncodeToString(mac.Sum(nil))[:32]
@@ -331,8 +350,8 @@ func clientsMark(key []byte, owner string) string {
 
 // recordClients writes on the home whose clients it holds, once the
 // desktop is open: during an unpair it keeps the former owner's.
-func recordClients(vdi *vdiv1alpha1.VdiInstance, pvc *corev1.PersistentVolumeClaim, key []byte) {
-	if unpairing(vdi) || vdi.Status.ClientsOf != vdi.Spec.Owner || len(key) == 0 {
+func recordClients(vdi *vdiv1alpha1.VdiInstance, pvc *corev1.PersistentVolumeClaim, mark string) {
+	if !settled(vdi, mark) {
 		return
 	}
 	if vdi.Status.ClientsOf == "" {
@@ -342,13 +361,13 @@ func recordClients(vdi *vdiv1alpha1.VdiInstance, pvc *corev1.PersistentVolumeCla
 	if pvc.Annotations == nil {
 		pvc.Annotations = map[string]string{}
 	}
-	pvc.Annotations[annotationClientsOf] = clientsMark(key, vdi.Status.ClientsOf)
+	pvc.Annotations[annotationClientsOf] = vdi.Status.ClientsOf
 }
 
 // adoptedClients reads, on the first pass, a home a former desktop of
-// this name left: whose clients it holds, and whether that is known.
-// A record of the same owner is theirs; another, or one the key is gone
-// for, stays opaque in clientsOf, which then differs from the owner.
+// this name left: the mark it records, and whether there is one. The
+// owner's own mark makes the clients theirs; another, or one made with
+// a key since lost, differs from the owner's and runs the full path.
 func (r *VdiInstanceReconciler) adoptedClients(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
 ) (clientsOf string, adopting, known bool, err error) {
@@ -361,17 +380,5 @@ func (r *VdiInstanceReconciler) adoptedClients(
 		return "", false, false, err
 	}
 	record := pvc.Annotations[annotationClientsOf]
-	if record == "" {
-		return "", true, false, nil
-	}
-	secret := &corev1.Secret{}
-	err = r.Get(ctx, client.ObjectKey{Name: adminSecretName(vdi), Namespace: vdi.Namespace}, secret)
-	if client.IgnoreNotFound(err) != nil {
-		return "", false, false, err
-	}
-	if key := secret.Data[clientsKeyKey]; vdi.Spec.Owner != "" && len(key) > 0 &&
-		hmac.Equal([]byte(clientsMark(key, vdi.Spec.Owner)), []byte(record)) {
-		return vdi.Spec.Owner, true, true, nil
-	}
-	return record, true, true, nil
+	return record, true, record != "", nil
 }

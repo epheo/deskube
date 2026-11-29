@@ -225,7 +225,7 @@ var _ = Describe("Claim policy", Ordered, func() {
 		Expect(k8sClient.Create(ctx, desk)).To(Succeed())
 		settings := resolve(desk, nil)
 		r := &VdiInstanceReconciler{Client: k8sClient, Scheme: scheme.Scheme}
-		Expect(r.ensureOwnerRBAC(ctx, desk, &settings)).To(Succeed())
+		Expect(r.ensureOwnerRBAC(ctx, desk, &settings, true)).To(Succeed())
 		onDesk := func(name, user string) *vdiv1alpha1.VdiClaim {
 			return &vdiv1alpha1.VdiClaim{
 				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},

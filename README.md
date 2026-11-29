@@ -532,8 +532,12 @@ none.
 Sunshine keeps the clients it paired in the home, and the home stays
 with the desktop. Unremoved, the former owner's laptop streams and
 controls the new owner's sessions.
-`status.clientsOf` names whose clients Sunshine holds. While it names
-another than `spec.owner`, or `spec.owner` is removed:
+`status.clientsOf` marks whose clients Sunshine holds: a hash keyed in
+the admin Secret, not the name, as the new owner and Argo CD viewers
+read it. The key changes with the password, so a new owner who noted
+the former mark cannot test names against it. No condition or message
+names the former owner either. While it marks another than
+`spec.owner`, or `spec.owner` is removed:
 
 - from the pass that sees the change, even one a missing class ends,
   the NetworkPolicy admits the manager alone: no client reaches
@@ -548,7 +552,7 @@ another than `spec.owner`, or `spec.owner` is removed:
   The new pod copies the app list again, writes Sunshine's config, and
   mounts the new password;
 - once that pod is Ready, its Sunshine takes the new password, and it
-  lists no client, `status.clientsOf` takes `spec.owner`, and the
+  lists no client, `status.clientsOf` takes the owner's mark, and the
   desktop reopens;
 - meanwhile Ready is False, and the condition UnpairPending says why;
 - the new owner's VdiPairing waits, saying the former owner's clients
@@ -570,7 +574,7 @@ A first owner, on a desktop no owner had, a warm one say, gets
 Sunshine's client list first: an admin may have paired clients by
 hand, through the web UI.
 
-- None: `status.clientsOf` takes the owner at once, and the desktop
+- None: `status.clientsOf` takes the owner's mark at once, and the desktop
   never closes. A warm desktop's bind stays instant.
 - Any: the desktop closes, and they go as a former owner's would.
 - Sunshine away: closed until it runs and the list is read.
@@ -580,9 +584,8 @@ A pool never moves a desktop from one person to another: it gives the
 desktop back, home included.
 
 A desktop deleted with orphans leaves its home, and Sunshine's state
-in it, to the next desktop of its name. The home carries a mark of
-whose clients it holds, a hash keyed in the admin Secret, not the
-name: whoever may read the namespace's volumes reads it. The desktop
+in it, to the next desktop of its name. The home carries the same
+mark: whoever may read the namespace's volumes reads it. The desktop
 that adopts it keeps it for the same owner, and unpairs as above for
 another, or when the key is gone. A home with no mark is listed first.
 Until it has a window, a desktop closing to former clients admits
@@ -772,7 +775,8 @@ claim holds.
 client, Pending, Paired or Failed, why, and when it was requested.
 Never its PIN, nor the client's address.
 `status.restart` is the last restart request rolled out.
-`status.clientsOf` is the owner whose clients Sunshine holds paired.
+`status.clientsOf` marks the owner whose clients Sunshine holds
+paired, by a keyed hash, never the name.
 
 ## Exposure
 

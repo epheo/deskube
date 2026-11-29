@@ -159,12 +159,13 @@ func (r *VdiInstanceReconciler) settlePairings(
 // first.
 func (r *VdiInstanceReconciler) reconcilePairing(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, served *vdiv1alpha1.VdiPairing, result ctrl.Result,
+	mark string,
 ) (ctrl.Result, error) {
 	if served == nil {
 		return result, nil
 	}
 	before := vdi.DeepCopy()
-	again, detail := r.stepPairing(ctx, vdi, served)
+	again, detail := r.stepPairing(ctx, vdi, served, mark)
 	if !equality.Semantic.DeepEqual(before.Status.Pairing, vdi.Status.Pairing) {
 		if err := r.Status().Patch(ctx, vdi, client.MergeFrom(before)); err != nil {
 			return ctrl.Result{}, err
@@ -235,7 +236,7 @@ func tracks(st *vdiv1alpha1.PairingStatus, p *vdiv1alpha1.VdiPairing) bool {
 // look again, zero when nothing waits, and what the request alone may
 // say beyond the desktop's message.
 func (r *VdiInstanceReconciler) stepPairing(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, req *vdiv1alpha1.VdiPairing,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, req *vdiv1alpha1.VdiPairing, mark string,
 ) (time.Duration, string) {
 	st := vdi.Status.Pairing
 	if !tracks(st, req) {
@@ -252,7 +253,7 @@ func (r *VdiInstanceReconciler) stepPairing(
 		setPairing(st, vdiv1alpha1.PairingFailed, pairingExpired)
 		return 0, ""
 	}
-	if unpairing(vdi) {
+	if unpairing(vdi, mark) {
 		setPairing(st, vdiv1alpha1.PairingPending, "waiting for the former owner's clients to be removed")
 		return left, ""
 	}
