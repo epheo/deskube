@@ -27,6 +27,8 @@ import (
 	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
+	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -87,10 +89,16 @@ func New(cfg *rest.Config, scheme *runtime.Scheme, namespaces []string, rightsTT
 		defaults[ns] = cache.Config{}
 		served[ns] = true
 	}
+	managed, err := labels.Parse(discoveryv1.LabelManagedBy + "=" + sliceManager)
+	if err != nil {
+		return nil, err
+	}
 	c, err := cache.New(cfg, cache.Options{
 		Scheme:            scheme,
 		DefaultNamespaces: defaults,
 		DefaultTransform:  cache.TransformStripManagedFields(),
+		// The slices the manager writes, not every Service's.
+		ByObject: map[client.Object]cache.ByObject{&discoveryv1.EndpointSlice{}: {Label: managed}},
 	})
 	if err != nil {
 		return nil, err
@@ -106,7 +114,9 @@ func New(cfg *rest.Config, scheme *runtime.Scheme, namespaces []string, rightsTT
 	}); err != nil {
 		return nil, err
 	}
-	for _, obj := range []client.Object{&vdiv1alpha1.VdiPool{}, &vdiv1alpha1.VdiClaim{}, &vdiv1alpha1.VdiInstance{}} {
+	for _, obj := range []client.Object{
+		&vdiv1alpha1.VdiPool{}, &vdiv1alpha1.VdiClaim{}, &vdiv1alpha1.VdiInstance{}, &discoveryv1.EndpointSlice{},
+	} {
 		if _, err := c.GetInformer(ctx, obj); err != nil {
 			return nil, err
 		}
@@ -118,6 +128,18 @@ func New(cfg *rest.Config, scheme *runtime.Scheme, namespaces []string, rightsTT
 		cache: c, namespaces: ns, served: served, users: u,
 		rights: NewRights(rightsTTL), now: time.Now,
 	}, nil
+}
+
+// sliceManager marks the EndpointSlices the manager writes.
+const sliceManager = "deskube.desku.be"
+
+// Slice is the EndpointSlice ns/name the manager wrote, from the cache.
+// What it proves is the caller's to check: it says no more than that it
+// exists.
+func (d *Desks) Slice(ctx context.Context, ns, name string) (*discoveryv1.EndpointSlice, bool) {
+	s := &discoveryv1.EndpointSlice{}
+	ok, _ := d.cached(ctx, ns, name, s)
+	return s, ok
 }
 
 // Start runs the cache until ctx ends.

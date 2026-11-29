@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	discoveryv1 "k8s.io/api/discovery/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -554,6 +555,38 @@ func ownerChangeCuts(t *testing.T, d *door, alice *auth.Session, v *vdiv1alpha1.
 
 // A token says who it is with no right of the door's: the review goes
 // with the token alone, and one the cluster refuses answers 401.
+// The door reads the slices the manager writes, with its own rights,
+// and no other: a slice of another manager never reaches its cache.
+func TestDoorReadsTheManagersSlices(t *testing.T) {
+	ctx := context.Background()
+	d := newDoor(t)
+	mk := func(name, manager string) {
+		t.Helper()
+		s := &discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: declared, Labels: map[string]string{
+				discoveryv1.LabelServiceName: name, discoveryv1.LabelManagedBy: manager,
+			}},
+			AddressType: discoveryv1.AddressTypeIPv4,
+			Endpoints:   []discoveryv1.Endpoint{{Addresses: []string{"10.128.0.9"}}},
+		}
+		if err := admin.Create(ctx, s); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = admin.Delete(ctx, s) })
+	}
+	mk("ours-bridge", "deskube.desku.be")
+	mk("theirs-bridge", "endpointslice-controller.k8s.io")
+	eventually(t, "the manager's slice", func() error {
+		if _, ok := d.desks.Slice(ctx, declared, "ours-bridge"); !ok {
+			return errors.New("not in the door's cache")
+		}
+		return nil
+	})
+	if _, ok := d.desks.Slice(ctx, declared, "theirs-bridge"); ok {
+		t.Error("another manager's slice is in the door's cache")
+	}
+}
+
 func TestSelfSubjectReview(t *testing.T) {
 	r := auth.NewSelfSubjectReviews(apiCfg, 100, 100)
 	if user, err := r.Review(context.Background(), "t-alice"); err != nil || user != "alice" {
@@ -572,6 +605,9 @@ func TestDoorRoles(t *testing.T) {
 	want := map[string][]rbacv1.PolicyRule{
 		"door_reader_role.yaml": {{
 			APIGroups: []string{"vdi.desku.be"}, Resources: []string{"vdiclaims", "vdiinstances", "vdipools"},
+			Verbs: []string{"list", "watch"},
+		}, {
+			APIGroups: []string{"discovery.k8s.io"}, Resources: []string{"endpointslices"},
 			Verbs: []string{"list", "watch"},
 		}},
 	}
