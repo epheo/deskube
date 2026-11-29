@@ -75,6 +75,7 @@ func TestOnlyReadIsAggregated(t *testing.T) {
 	}
 	read := map[string]bool{"get": true, "list": true, "watch": true}
 	viewers := map[string]bool{}
+	doorRoles := map[string]bool{}
 	for _, path := range files {
 		role := &rbacv1.ClusterRole{}
 		if err := readManifest(path, role); err != nil {
@@ -90,6 +91,15 @@ func TestOnlyReadIsAggregated(t *testing.T) {
 				if label != "rbac.authorization.k8s.io/aggregate-to-view" {
 					t.Errorf("%s aggregates by %s: only view may take DeskuBe's roles", role.Name, label)
 				}
+			}
+		}
+		// A door's pods reach the bridges of the namespaces it names, and
+		// a bridge believes whoever they say is signed in: no namespace
+		// role reads or writes one.
+		if slices.ContainsFunc(role.Rules, func(r rbacv1.PolicyRule) bool { return slices.Contains(r.Resources, "vdidoors") }) {
+			doorRoles[role.Name] = true
+			if aggregated {
+				t.Errorf("%s is aggregated and grants on doors", role.Name)
 			}
 		}
 		if !aggregated {
@@ -124,6 +134,11 @@ func TestOnlyReadIsAggregated(t *testing.T) {
 	// every viewer of the namespace could take the desktop.
 	if viewers["vdipairing-viewer-role"] {
 		t.Error("vdipairing-viewer-role is aggregated into view, and with it every pending pairing PIN")
+	}
+	for _, want := range []string{"vdidoor-viewer-role", "vdidoor-editor-role"} {
+		if !doorRoles[want] {
+			t.Errorf("%s grants nothing on doors", want)
+		}
 	}
 }
 

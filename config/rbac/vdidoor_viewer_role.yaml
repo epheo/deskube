@@ -1,0 +1,19 @@
+# permissions for platform admins to view vdidoors.
+# Not aggregated: a door says which namespaces' desktops its pods reach,
+# a platform's own to read.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: deskube
+    app.kubernetes.io/managed-by: kustomize
+  name: vdidoor-viewer-role
+rules:
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdidoors
+  verbs:
+  - get
+  - list
+  - watch

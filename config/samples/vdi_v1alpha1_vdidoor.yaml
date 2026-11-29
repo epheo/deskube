@@ -1,0 +1,11 @@
+apiVersion: vdi.desku.be/v1alpha1
+kind: VdiDoor
+metadata:
+  name: door
+spec:
+  # Where the door's pods run. Keep it to platform admins: a pod there
+  # labeled vdi.desku.be/door=door reaches every bridge below.
+  namespace: deskube-door
+  # Whose desktops it serves.
+  namespaces:
+  - design

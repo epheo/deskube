@@ -55,6 +55,12 @@ spec:
                 description: 'Expose has no basePort or host: those belong to one
                   desktop.'
                 properties:
+                  browser:
+                    description: |-
+                      Browser runs the web bridge beside the desktop, for a VdiDoor to
+                      stream it to a browser. On when unset. Changing it restarts the
+                      desktop.
+                    type: boolean
                   type:
                     description: Type is NodePort when empty.
                     enum:

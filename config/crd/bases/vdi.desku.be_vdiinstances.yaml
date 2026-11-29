@@ -81,6 +81,12 @@ spec:
                     maximum: 65514
                     minimum: 1029
                     type: integer
+                  browser:
+                    description: |-
+                      Browser runs the web bridge beside the desktop, for a VdiDoor to
+                      stream it to a browser. On when unset. Changing it restarts the
+                      desktop.
+                    type: boolean
                   host:
                     description: Host overrides the address reported to clients, for
                       example a DNS name.
@@ -1248,6 +1254,18 @@ spec:
               basePort:
                 format: int32
                 type: integer
+              bridge:
+                description: |-
+                  Bridge names the Service a VdiDoor reaches the web bridge through,
+                  empty while expose.browser is off. A door offers browser play from
+                  it: neither owners nor doors read classes.
+                type: string
+              bridgeClient:
+                description: |-
+                  BridgeClient is the uuid Sunshine gave the web bridge's pairing.
+                  The bridge keeps its key in its pod alone: the next bridge pairing
+                  unpairs this one.
+                type: string
               clientsOf:
                 description: |-
                   ClientsOf marks the owner whose Moonlight clients Sunshine holds
