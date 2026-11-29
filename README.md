@@ -541,14 +541,24 @@ another than `spec.owner`, or `spec.owner` is removed:
 - once Sunshine answers, the operator closes the app, which ends every
   stream, unpairs every client, and lists them to check none is left;
 - still closed, it changes Sunshine's admin password, which the former
-  owner may have read with the web UI on: no restart, and their Role
-  is gone by then;
-- then `status.clientsOf` takes `spec.owner`, and the desktop reopens;
+  owner may have read with the web UI on, and their Role is gone by
+  then;
+- then it restarts the pod, session or not, once per unpair: the
+  former owner's programs run on as the desktop user until it goes.
+  The new pod copies the app list again, writes Sunshine's config, and
+  mounts the new password;
+- once that pod is Ready, its Sunshine takes the new password, and it
+  lists no client, `status.clientsOf` takes `spec.owner`, and the
+  desktop reopens;
 - meanwhile Ready is False, and the condition UnpairPending says why;
 - the new owner's VdiPairing waits, saying the former owner's clients
   are being removed;
+- the new owner reads the admin Secret, web UI on, only once it
+  reopens;
 - a failure retries, the desktop closed;
-- a stopped desktop stays closed until it runs and the unpair is done.
+- a stopped desktop stays closed until it runs and the unpair is done;
+- closed, it stays closed until the unpair is done, an owner set back
+  to the former one included: whoever owned it in between was owner.
 
 The new password goes to the admin Secret first, under `pending`,
 then to Sunshine, then becomes `password`, the old one dropped in the
@@ -568,6 +578,18 @@ hand, through the web UI.
 A new desktop, whose Sunshine never ran, takes its owner as is.
 A pool never moves a desktop from one person to another: it gives the
 desktop back, home included.
+
+A desktop deleted with orphans leaves its home, and Sunshine's state
+in it, to the next desktop of its name. The home carries a mark of
+whose clients it holds, a hash keyed in the admin Secret, not the
+name: whoever may read the namespace's volumes reads it. The desktop
+that adopts it keeps it for the same owner, and unpairs as above for
+another, or when the key is gone. A home with no mark is listed first.
+Until it has a window, a desktop closing to former clients admits
+nothing at all: an orphaned pod may still run.
+
+The admin password is mounted as one file, by subPath: the kubelet
+never refreshes it, so a changed password reaches no running program.
 
 ### Who may name an owner
 
@@ -826,6 +848,9 @@ It answers `{"status":true}`. Its owner then pairs again.
 Changing its owner again, to another person, unpairs it the operator's
 way and changes the password too.
 
+The admin password's mount changes to one file: each desktop's pod
+template changes once, and its pod restarts when its session ends.
+
 ## Upgrading to claims on declared desktops
 
 At start, the manager labels once the owner bindings and sandbox
@@ -905,11 +930,6 @@ cluster: the deskube-images README.
 - A private registry needs a pull secret in every namespace that runs
   desktops, linked to its default service account or named in
   `spec.imagePullSecrets` of the desktop or its class.
-- After an admin password change, desk-session's idle close still
-  logs in with the password it read at start, and fails until the pod
-  restarts: an app a client left running stays open, and the desktop
-  busy, so the idle stop waits. deskube-images is to read the password
-  file at each use: the kubelet refreshes it.
 - A PIN approves the first waiting client Sunshine accepts it for.
   Whoever can read it can race the owner's Moonlight: see Pairing.
 - Pools are proven in envtest only, on no cluster yet.
