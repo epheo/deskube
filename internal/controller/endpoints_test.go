@@ -43,7 +43,8 @@ import (
 // desktopPod plays the deployment and ReplicaSet controllers and the
 // kubelet: a pod of the ReplicaSet the desktop's Deployment makes for
 // the template it holds now, at ip, Ready or not. change edits the pod
-// before it is made.
+// before it is made. Made under the ReplicaSet controller's name, as
+// the pod label policy asks.
 func desktopPod(namespace, desktop, name, ip string, ready bool, change ...func(*corev1.Pod)) *corev1.Pod {
 	GinkgoHelper()
 	dep := &appsv1.Deployment{}
@@ -59,7 +60,7 @@ func desktopPod(namespace, desktop, name, ip string, ready bool, change ...func(
 	for _, c := range change {
 		c(pod)
 	}
-	Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+	Expect(replicaSetController().Create(ctx, pod)).To(Succeed())
 	podUp(pod, ip, ready)
 	return pod
 }

@@ -1,0 +1,78 @@
+# A desktop's Services send clients to its own pod, and the manager
+# hands that pod the admin password: the pod a ReplicaSet of its
+# Deployment controls, made from that ReplicaSet's template. Without
+# this policy any pod with the ReplicaSet's labels gets there: one made
+# by hand is adopted, and so is one another ReplicaSet made, with the
+# desktop's labels, and left orphaned by deleting it with
+# --cascade=orphan.
+# So, on a pod labeled vdi.desku.be/instance, and for everyone, cluster
+# admins included:
+# - only the ReplicaSet controller creates one, its controller reference
+#   with it;
+# - an update never adds or changes a controller reference: no
+#   ReplicaSet adopts one. Removing one stays free: the garbage
+#   collector orphans;
+# - an update never adds, changes or removes the label: removed, it
+#   would orphan a pod still on the home;
+# - an update never changes the spec: an image changed in place would
+#   run under the desktop's ReplicaSet what it never made.
+# Then a desktop's pod is always run from the template of the
+# ReplicaSet that made it, which the manager checks against the
+# Deployment's.
+# The ReplicaSet controller's name:
+# system:serviceaccount:kube-system:replicaset-controller where
+# kube-controller-manager runs with --use-service-account-credentials,
+# as OpenShift and kubeadm do; system:kube-controller-manager, the
+# controller manager's own, where it does not, upstream's default.
+# MicroShift's is still to check, on da2.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pod-instance-label
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      # The status subresource writes labels too.
+      resources: ["pods", "pods/status"]
+    # An update matches when the old pod or the new one has it. Other
+    # pods cost nothing.
+    objectSelector:
+      matchExpressions:
+      - key: vdi.desku.be/instance
+        operator: Exists
+  variables:
+  - name: controllers
+    expression: >-
+      object.metadata.?ownerReferences.orValue([])
+      .filter(r, r.?controller.orValue(false)).map(r, r.uid)
+  - name: formerControllers
+    expression: >-
+      oldObject == null ? [] : oldObject.metadata.?ownerReferences.orValue([])
+      .filter(r, r.?controller.orValue(false)).map(r, r.uid)
+  validations:
+  - expression: >-
+      request.operation != 'CREATE' ||
+      request.userInfo.username in [
+        'system:serviceaccount:kube-system:replicaset-controller',
+        'system:kube-controller-manager'
+      ]
+    message: "only the ReplicaSet controller makes a pod labeled vdi.desku.be/instance: a desktop's pods come from its Deployment"
+    reason: Forbidden
+  - expression: >-
+      request.operation != 'UPDATE' ||
+      variables.controllers.all(uid, uid in variables.formerControllers)
+    message: "a pod labeled vdi.desku.be/instance keeps the controller that made it: no ReplicaSet adopts one"
+    reason: Forbidden
+  - expression: >-
+      request.operation != 'UPDATE' ||
+      object.metadata.?labels[?'vdi.desku.be/instance'] == oldObject.metadata.?labels[?'vdi.desku.be/instance']
+    message: "vdi.desku.be/instance on a pod is set once, by the ReplicaSet controller"
+    reason: Forbidden
+  - expression: >-
+      request.operation != 'UPDATE' || object.spec == oldObject.spec
+    message: "a pod labeled vdi.desku.be/instance runs what its ReplicaSet made it from: its spec does not change"
+    reason: Forbidden
