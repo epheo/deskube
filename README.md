@@ -614,8 +614,9 @@ volumes reads it.
 - Unmarked, from a desktop with no owner or from before marks: taken,
   its clients listed first when the desktop has an owner.
 
-With a fresh home, the admin Secret a former desktop left gets a new
-password and key.
+The admin Secret a former desktop left keeps its password and key only
+with a home its owner's mark names. With a fresh or an unmarked home
+it gets new ones.
 
 ### Who may name an owner
 

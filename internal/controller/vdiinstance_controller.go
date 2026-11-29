@@ -408,19 +408,21 @@ func (r *VdiInstanceReconciler) reader() client.Reader {
 
 // ensureAdminSecret returns the key the home's record of whose clients
 // it holds is made with. A Secret a former desktop of this name left
-// keeps its password and key only with the home taken along: its owner
-// may have read them, and a fresh Sunshine would start on them. One a
-// deleted desktop still controls goes with a home garbage collection
-// takes: SetControllerReference matches the name, not the UID.
-// freshHome: the home is yet to be made.
+// keeps its password and key only with a home its own owner's mark
+// names, taken along: whoever owned it may have read them, and a fresh
+// Sunshine would start on them. An unmarked home's owner is unknown.
+// One a deleted desktop still controls goes with a home garbage
+// collection takes: SetControllerReference matches the name, not the
+// UID.
+// renew: no home of this owner's is taken along.
 func (r *VdiInstanceReconciler) ensureAdminSecret(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, freshHome bool,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, renew bool,
 ) ([]byte, error) {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: adminSecretName(vdi), Namespace: vdi.Namespace}}
 	_, err := r.createOrUpdate(ctx, secret, func() error {
 		labelManaged(secret, vdi.Name)
 		former := secret.UID != "" && !metav1.IsControlledBy(secret, vdi)
-		if secret.Data == nil || (former && (freshHome || metav1.GetControllerOf(secret) != nil)) {
+		if secret.Data == nil || (former && (renew || metav1.GetControllerOf(secret) != nil)) {
 			secret.Data = map[string][]byte{}
 		}
 		if len(secret.Data[adminPasswordKey]) == 0 {
