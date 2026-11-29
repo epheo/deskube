@@ -194,8 +194,7 @@ func (r *VdiInstanceReconciler) reconcile(
 		return ctrl.Result{}, err
 	}
 	running := wantsRunning(vdi, claim)
-	serving, err := r.ensureEndpoints(ctx, vdi)
-	if err != nil {
+	if _, err := r.ensureEndpoints(ctx, vdi); err != nil {
 		return r.fail(ctx, vdi, ConditionNetworkReady, "EndpointsApply", err)
 	}
 	class, err := r.classOf(ctx, vdi)
@@ -269,6 +268,10 @@ func (r *VdiInstanceReconciler) reconcile(
 		return r.fail(ctx, vdi, ConditionPodReady, "DeploymentApply", err)
 	}
 	reportHeld(vdi, held)
+	serving, err := r.ensureEndpoints(ctx, vdi)
+	if err != nil {
+		return r.fail(ctx, vdi, ConditionNetworkReady, "EndpointsApply", err)
+	}
 	if err := r.ensureOwnerRBAC(ctx, vdi, &settings, settled(vdi, mark)); err != nil {
 		return ctrl.Result{}, err
 	}
