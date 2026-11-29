@@ -1137,6 +1137,11 @@ node ports back on the next pass.
 
 A window is free only when none of its seven ports is held by another
 desktop, allocated or pinned, or is any Service's NodePort.
+A desktop made again under the name of one deleted with orphans takes
+the window of the Service that one left, while no one else holds it:
+the former pod, taken with its Deployment, listens there. Another
+window named, in the status and the policy, ports nothing answered on,
+and the change moving the pod waited on a session it could not read.
 The manager lists Services cluster wide past its cache, at allocation
 only: its cache holds DeskuBe's objects alone.
 A pinned base need not sit on the grid, so it is checked port by port.
