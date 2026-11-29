@@ -219,10 +219,11 @@ func (r *VdiInstanceReconciler) reconcile(
 		return r.fail(ctx, vdi, ConditionNetworkReady, "NetworkPolicyApply", err)
 	}
 
-	if err := r.ensureAdminSecret(ctx, vdi); err != nil {
+	clientsKey, err := r.ensureAdminSecret(ctx, vdi)
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.ensureHome(ctx, vdi, &settings); err != nil {
+	if err := r.ensureHome(ctx, vdi, &settings, clientsKey); err != nil {
 		return r.fail(ctx, vdi, ConditionPodReady, "HomeApply", err)
 	}
 	pullSecrets, err := r.ensureSandboxIdentity(ctx, vdi, &settings)
@@ -402,7 +403,9 @@ func (r *VdiInstanceReconciler) reader() client.Reader {
 	return r.APIReader
 }
 
-func (r *VdiInstanceReconciler) ensureAdminSecret(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
+// ensureAdminSecret returns the key the home's record of whose clients
+// it holds is made with.
+func (r *VdiInstanceReconciler) ensureAdminSecret(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) ([]byte, error) {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: adminSecretName(vdi), Namespace: vdi.Namespace}}
 	_, err := r.createOrUpdate(ctx, secret, func() error {
 		labelManaged(secret, vdi.Name)
@@ -416,16 +419,23 @@ func (r *VdiInstanceReconciler) ensureAdminSecret(ctx context.Context, vdi *vdiv
 			}
 			secret.Data[adminPasswordKey] = password
 		}
+		if len(secret.Data[clientsKeyKey]) == 0 {
+			key, err := newAdminPassword()
+			if err != nil {
+				return err
+			}
+			secret.Data[clientsKeyKey] = key
+		}
 		secret.Data["username"] = []byte(adminUser)
 		return controllerutil.SetControllerReference(vdi, secret, r.Scheme)
 	})
-	return err
+	return secret.Data[clientsKeyKey], err
 }
 
 // ensureHome creates the home volume once. It outlives every restart
 // of the desktop and goes away with the instance.
 func (r *VdiInstanceReconciler) ensureHome(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, clientsKey []byte,
 ) error {
 	pvc := &corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Name: homeClaimName(vdi), Namespace: vdi.Namespace}}
 	_, err := r.createOrUpdate(ctx, pvc, func() error {
@@ -436,6 +446,7 @@ func (r *VdiInstanceReconciler) ensureHome(
 			return fmt.Errorf("home %s still belongs to a deleted desktop of this name", pvc.Name)
 		}
 		labelManaged(pvc, vdi.Name)
+		recordClients(vdi, pvc, clientsKey)
 		// A bound claim accepts next to no change.
 		if pvc.UID != "" {
 			return nil
@@ -812,7 +823,10 @@ func (r *VdiInstanceReconciler) revokeFormerOwner(ctx context.Context, vdi *vdiv
 			return err
 		}
 		current := vdi.Spec.Owner != "" && equality.Semantic.DeepEqual(binding.Subjects, owner)
-		if current || !metav1.IsControlledBy(binding, vdi) {
+		// One a desktop of this name left, deleted with orphans, is a
+		// former owner's too.
+		orphaned := metav1.GetControllerOf(binding) == nil && binding.Labels[labelManagedBy] == managedBy
+		if current || (!metav1.IsControlledBy(binding, vdi) && !orphaned) {
 			continue
 		}
 		logf.FromContext(ctx).Info("revoking a former owner", "binding", name)

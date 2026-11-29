@@ -18,12 +18,16 @@ package controller
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"time"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -60,9 +64,25 @@ func firstOwner(vdi *vdiv1alpha1.VdiInstance) bool {
 
 // closeToFormerClients runs before any step that may end the pass
 // early: a missing class would leave the former owner's clients
-// streaming. A desktop with no pod yet has nothing to close.
+// streaming.
 func (r *VdiInstanceReconciler) closeToFormerClients(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
 	st := &vdi.Status
+	if st.ClientsOf == "" && meta.FindStatusCondition(st.Conditions, ConditionUnpairPending) == nil {
+		clientsOf, adopting, known, err := r.adoptedClients(ctx, vdi)
+		switch {
+		case err != nil:
+			return err
+		case adopting && known:
+			before := vdi.DeepCopy()
+			st.ClientsOf = clientsOf
+			if err := r.Status().Patch(ctx, vdi, client.MergeFrom(before)); err != nil {
+				return err
+			}
+		case adopting && firstOwner(vdi):
+			// A home no owner recorded: someone may have paired clients by hand.
+			setCondition(vdi, ConditionUnpairPending, true, "ClientsUnlisted", closedToClients)
+		}
+	}
 	if firstOwner(vdi) && meta.FindStatusCondition(st.Conditions, ConditionUnpairPending) == nil {
 		// No pass of this operator wrote the condition: a new desktop, whose
 		// Sunshine never ran, or one from before clientsOf, whose clients
@@ -83,9 +103,6 @@ func (r *VdiInstanceReconciler) closeToFormerClients(ctx context.Context, vdi *v
 	// A later step's reason stays: it says why the desktop is still closed.
 	if !meta.IsStatusConditionTrue(st.Conditions, ConditionUnpairPending) {
 		setCondition(vdi, ConditionUnpairPending, true, "FormerOwnerClients", closedToClients)
-	}
-	if st.BasePort == 0 {
-		return nil
 	}
 	return r.writeNetworkPolicy(ctx, vdi, closedPolicy(vdi.Name, st.BasePort, r.ProbeExternal, r.ManagerNamespace))
 }
@@ -295,4 +312,66 @@ func stampUnpair(vdi *vdiv1alpha1.VdiInstance, template *corev1.PodTemplateSpec)
 	}
 	template.Annotations[annotationUnpaired] = stamp
 	return true
+}
+
+// The home records whose clients Sunshine holds in it: the home, and
+// Sunshine's state with it, outlives a desktop deleted with orphans, and
+// a desktop of the same name adopts it. A keyed hash, not the name:
+// whoever may read the namespace's volumes reads the record.
+const (
+	annotationClientsOf = "vdi.desku.be/clients-of"
+	clientsKeyKey       = "clients-key"
+)
+
+func clientsMark(key []byte, owner string) string {
+	mac := hmac.New(sha256.New, key)
+	mac.Write([]byte(owner))
+	return hex.EncodeToString(mac.Sum(nil))[:32]
+}
+
+// recordClients writes on the home whose clients it holds, once the
+// desktop is open: during an unpair it keeps the former owner's.
+func recordClients(vdi *vdiv1alpha1.VdiInstance, pvc *corev1.PersistentVolumeClaim, key []byte) {
+	if unpairing(vdi) || vdi.Status.ClientsOf != vdi.Spec.Owner || len(key) == 0 {
+		return
+	}
+	if vdi.Status.ClientsOf == "" {
+		delete(pvc.Annotations, annotationClientsOf)
+		return
+	}
+	if pvc.Annotations == nil {
+		pvc.Annotations = map[string]string{}
+	}
+	pvc.Annotations[annotationClientsOf] = clientsMark(key, vdi.Status.ClientsOf)
+}
+
+// adoptedClients reads, on the first pass, a home a former desktop of
+// this name left: whose clients it holds, and whether that is known.
+// A record of the same owner is theirs; another, or one the key is gone
+// for, stays opaque in clientsOf, which then differs from the owner.
+func (r *VdiInstanceReconciler) adoptedClients(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
+) (clientsOf string, adopting, known bool, err error) {
+	pvc := &corev1.PersistentVolumeClaim{}
+	err = r.Get(ctx, client.ObjectKey{Name: homeClaimName(vdi), Namespace: vdi.Namespace}, pvc)
+	if apierrors.IsNotFound(err) || (err == nil && metav1.IsControlledBy(pvc, vdi)) {
+		return "", false, false, nil
+	}
+	if err != nil {
+		return "", false, false, err
+	}
+	record := pvc.Annotations[annotationClientsOf]
+	if record == "" {
+		return "", true, false, nil
+	}
+	secret := &corev1.Secret{}
+	err = r.Get(ctx, client.ObjectKey{Name: adminSecretName(vdi), Namespace: vdi.Namespace}, secret)
+	if client.IgnoreNotFound(err) != nil {
+		return "", false, false, err
+	}
+	if key := secret.Data[clientsKeyKey]; vdi.Spec.Owner != "" && len(key) > 0 &&
+		hmac.Equal([]byte(clientsMark(key, vdi.Spec.Owner)), []byte(record)) {
+		return vdi.Spec.Owner, true, true, nil
+	}
+	return record, true, true, nil
 }
