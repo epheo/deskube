@@ -213,7 +213,9 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 				DefaultMode: ptr.To(int32(0o440)),
 			},
 		}}))
-		Expect(c.VolumeMounts).To(ContainElement(corev1.VolumeMount{Name: "admin", MountPath: "/run/deskube/admin", ReadOnly: true}))
+		Expect(c.VolumeMounts).To(ContainElement(corev1.VolumeMount{
+			Name: "admin", MountPath: "/run/deskube/admin/password", SubPath: "password", ReadOnly: true,
+		}))
 		Expect(env["DESKUBE_HOST_IP"].ValueFrom.FieldRef.FieldPath).To(Equal("status.hostIP"))
 		Expect(env["DESKUBE_WEB_UI_ALLOWED"].Value).To(Equal("lan"))
 		Expect(env).NotTo(HaveKey("DESKUBE_ENCODER"))
