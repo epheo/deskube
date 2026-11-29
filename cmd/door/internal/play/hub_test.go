@@ -87,6 +87,7 @@ type fakeBridge struct {
 	target *url.URL
 	paired bool
 	begun  int
+	entry  string
 }
 
 func (b *fakeBridge) Target(context.Context, *vdiv1alpha1.VdiInstance) (*url.URL, error) {
@@ -106,6 +107,12 @@ func (b *fakeBridge) BeginPairing(context.Context, *vdiv1alpha1.VdiInstance) (st
 	defer b.mu.Unlock()
 	b.begun++
 	return "4693", nil
+}
+
+func (b *fakeBridge) Entry(context.Context, *vdiv1alpha1.VdiInstance) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.entry, nil
 }
 
 type names map[string]string
@@ -323,6 +330,7 @@ func TestHeadersOnEveryPlayResponse(t *testing.T) {
 	req, _ := http.NewRequest(http.MethodGet, r.door.URL+src+"index.html", nil)
 	req.Header.Set("Cookie", "__Host-deskube-door=session")
 	req.Header.Set("Authorization", "Bearer t-alice")
+	req.Header.Set(vdiv1alpha1.BridgeUserHeader, "mallory")
 	res, err = http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -341,6 +349,9 @@ func TestHeadersOnEveryPlayResponse(t *testing.T) {
 	r.backend.mu.Unlock()
 	if seen.Get("Cookie") != "" || seen.Get("Authorization") != "" {
 		t.Errorf("the bridge got the person's credentials: %v", seen)
+	}
+	if got := seen.Values(vdiv1alpha1.BridgeUserHeader); len(got) != 1 || got[0] != "alice" {
+		t.Errorf("the bridge was told the user is %v; want the link's, alice", got)
 	}
 
 	_, up := r.dial(t, src)

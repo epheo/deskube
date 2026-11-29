@@ -25,6 +25,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+
+	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 )
 
 // Prefix is where links live.
@@ -117,6 +119,10 @@ func proxy(target *url.URL, rest string, g *grant) *httputil.ReverseProxy {
 			for _, name := range []string{"Cookie", "Authorization", "Proxy-Authorization", "Referer"} {
 				pr.Out.Header.Del(name)
 			}
+			// The bridge believes this header from any caller: the frame's
+			// copy goes, the link's person is named.
+			pr.Out.Header.Del(vdiv1alpha1.BridgeUserHeader)
+			pr.Out.Header.Set(vdiv1alpha1.BridgeUserHeader, g.cap.User)
 		},
 		ModifyResponse: func(res *http.Response) error {
 			// A cookie the bridge set would land on the door's origin, and
