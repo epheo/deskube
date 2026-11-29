@@ -588,7 +588,8 @@ takes it.
 Deleting the admin Secret unpairs the owner's clients: the operator
 makes a new one, with a new password and key, so the mark changes.
 Sunshine refuses the new password; the operator restarts the pod once,
-on it, and the unpair runs as above. The owner then pairs again.
+on it, and the unpair runs as above, its own restart included: two in
+all. The owner then pairs again.
 
 The admin password is mounted as one file, by subPath: the kubelet
 never refreshes it, so a changed password reaches no running program.
@@ -603,20 +604,25 @@ volumes reads it.
 
 - Made again for the same owner, the desktop takes the home back: no
   unpair, no restart.
-- For anyone else, for no owner, or once the admin Secret, and the
-  mark's key with it, is gone: refused. The desktop stays closed,
+- For anyone else, for no owner, with no mark, or once the admin
+  Secret, and the mark's key with it, is gone: refused. The desktop stays closed,
   admitting nothing, a former pod still on the home included. It
   makes no Deployment, and leaves the home and the admin Secret as
   they are. PodReady, reason HomeRefused, and Phase Failed say what
   to do: delete the home, and the former desktop's Deployment if it
   still mounts it, for a fresh home; or make the desktop again for its
   owner.
-- Unmarked, from a desktop with no owner or from before marks: taken,
-  its clients listed first when the desktop has an owner.
+
+Unmarked is no one's known: a home from before marks, from a desktop
+with no owner, or one whose mark was removed. To keep its files, an
+admin copies them out, then deletes it.
 
 The admin Secret a former desktop left keeps its password and key only
-with a home its owner's mark names. With a fresh or an unmarked home
-it gets new ones.
+with a home its owner's mark names. With a fresh home it gets new ones.
+
+Whoever may read the admin Secret and patch volumes in a namespace can
+write any owner's mark on a home, and could already plant a client in
+it: give no tenant `edit` in a namespace that holds others' desktops.
 
 ### Who may name an owner
 
@@ -884,13 +890,11 @@ The API refuses to change or remove a set `spec.owner`, to anyone. A
 GitOps tool that applies another owner to a desktop gets that refusal:
 give the new owner a desktop under another name instead.
 A home a desktop deleted with orphans left before the upgrade has no
-mark: a desktop made again under its name takes it, and lists its
-clients first when it has an owner. Its files stay: if it was another
-person's, delete it first.
-A desktop with an owner that took such a home before the upgrade has
-it with no controller and no mark: at the upgrade it lists its
-clients, and unpairs them, password and restart included, when there
-are any. The files stay.
+mark: a desktop made again under its name after the upgrade is
+refused it. To keep its files, copy them out, then delete it.
+A desktop that took such a home before the upgrade, and ran on it,
+keeps it: at the upgrade it lists its clients, and unpairs them,
+password and restart included, when there are any. The files stay.
 
 ## Upgrading to claims on declared desktops
 

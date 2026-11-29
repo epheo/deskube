@@ -1014,7 +1014,8 @@ restarted pod mounts it fresh.
 
 Deleting the admin Secret changes the key, so the mark, and Sunshine
 keeps the old password: every login is refused. The restart above
-gives the pod the new one, and the unpair runs: the owner pairs again.
+gives the pod the new one, and the unpair runs, its own restart
+included: two in all, and the owner pairs again.
 
 A desktop deleted with orphans leaves its home to a desktop of the
 same name: Sunshine's state, and the former owner's files, autostart
@@ -1027,8 +1028,8 @@ past the cache until its first full pass:
 
 - marked with the owner's mark, made with the current key: taken,
   clientsOf the owner's, no unpair, no restart;
-- marked otherwise, the key gone with the admin Secret, or any mark
-  to a desktop with no owner: refused, failing closed. The pass
+- marked otherwise, the key gone with the admin Secret, any mark to a
+  desktop with no owner, or no mark: refused, failing closed. The pass
   revokes the former owner's bindings, settles the claims, writes a
   closed NetworkPolicy, which admits nothing before a window, a
   former pod still on the home included, and ends there: no
@@ -1039,19 +1040,25 @@ past the cache until its first full pass:
   for its owner. Every pass while refused ends there; an orphaned
   home's deletion wakes no desktop, so it looks again every 30
   seconds;
-- unmarked, from a desktop with no owner or from before marks: taken,
-  and listed first when the desktop has an owner, as a first owner's.
+- unmarked, but taken by a full pass of this desktop before marks,
+  when a taken home got no controller: kept, and listed first when
+  the desktop has an owner, as a first owner's. A desktop made again
+  has had no full pass, observedGeneration still 0, and a refused one
+  never gets one: whoever may patch volumes cannot open it by
+  stripping the mark.
 
-An admin who knows a home is its owner's, its key lost, removes the
-`vdi.desku.be/clients-of` annotation: unmarked, it is taken, its
-clients listed first, and unpaired when there are any.
+Unmarked is otherwise no one's known: from before marks, from a
+desktop with no owner, or stripped. An admin who wants its files
+copies them out, then deletes it.
+Whoever may read the admin Secret and patch volumes can write the
+owner's mark with its key; they could already plant a client in the
+home directly. The README says: no tenant `edit` in a namespace that
+holds others' desktops.
 A taken home gets the desktop as controller, and goes with it.
 The admin Secret a former desktop left keeps its password and key
-only with a home its owner's mark names, taken along. With a fresh or
-an unmarked home it gets new ones: whoever owned it may have read
-them, and the new Sunshine would start on them. An unmarked home whose
-list finds no client would otherwise open on a password its former
-owner knew. So does one a deleted desktop still controls:
+only with a home its owner's mark names, taken along. With a fresh
+home it gets new ones: whoever owned it may have read them, and the
+new Sunshine would start on them. So does one a deleted desktop still controls:
 SetControllerReference matches the name, not the UID, and would hand
 it over.
 
