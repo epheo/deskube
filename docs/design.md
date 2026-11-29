@@ -1622,6 +1622,16 @@ The door reads as its own account and shows as the person.
   prefixes differ per apiserver configuration.
 - Answers are kept 15 seconds per token, and concurrent misses share
   one review. A page refresh costs the apiserver nothing within it.
+- What the page shows is filtered by one SelfSubjectRulesReview per
+  namespace and token: a review per object grew as pools times people,
+  1.7 thousand a second for 50 pools and 500 pages. A rule with names
+  covers those names, one without every name, none an object not yet
+  named. Incomplete rules, a webhook authorizer's, fall back to reviews
+  by name for that namespace. An act still asks by name first: the
+  rules are 15 seconds old at most, and the apiserver decides.
+- One client per token, its rate limiter shared by every resource: a
+  client per call started each with a full bucket, and limited
+  nothing.
 - Pools offered: `use` on the pool by name, and create on claims in
   the namespace. On `use` alone the Claim button led to RBAC's 403.
 - Of a pool the door shows what a claim needs: name, assignment,
