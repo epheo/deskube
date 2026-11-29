@@ -74,6 +74,10 @@ spec:
             - namespace
             - namespaces
             type: object
+            x-kubernetes-validations:
+            - message: 'a door serves no namespace it runs in: whoever creates pods
+                there could label one as the door'
+              rule: '!(self.namespace in self.namespaces)'
         required:
         - spec
         type: object
