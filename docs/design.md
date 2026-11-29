@@ -75,6 +75,8 @@ The controller owns, per instance:
 - a Deployment with one replica, zero when stopped, strategy Recreate
   because the home and the ports belong to one pod at a time,
 - a Service with six ports, the web UI port only with `expose.webUI`,
+- EndpointSlices for its Services, which select no pod: see Endpoints
+  below,
 - a ClusterIP Service for the web bridge, unless `expose.browser` is
   false: see Browser play below,
 - a NetworkPolicy on the pod, ingress only: see Network below,
@@ -262,7 +264,8 @@ basePort, host, owner and running exist on the instance only.
 - A placement field comes whole too: two nodeSelectors merged by key
   are a choice nobody made.
 - webUI, browser and nestedSandboxes are pointers, so false on an
-  instance overrides a class's true, and true a class's false.
+  instance overrides a class's true. A class's browser false holds:
+  see Browser play.
 - expose.type and home.size have no CRD default: a default reads as
   set on the instance and would beat the class. The operator applies
   NodePort and 20Gi.
@@ -1201,10 +1204,14 @@ and its WebSocket to a browser; the door is to come.
 
 - In the pod: it reaches Sunshine on localhost, so no Sunshine port
   changes, and nothing between the two crosses the network.
-- `expose.browser`, a pointer as webUI is: on when unset, resolved
-  like the rest.
+- `expose.browser`, a pointer as webUI is: on when unset. A class's
+  false is a ceiling, whatever its desktops set: a platform admin who
+  turns browser play off for a class is not overridden from a tenant's
+  repository.
 - Drop ALL, no privilege escalation, a read-only root, as proven with
   podman. No CPU limit: a throttled stream stutters.
+- The runtime's seccomp filter, set on the container: the pod's is a
+  sandbox desktop's, which lets nested namespaces in.
 - Its state, `/moonlight-web/server`, is an emptyDir. `data.json`
   there holds the private key of its pairing: in the home, the
   desktop's programs would read it, and could stream from wherever the
@@ -1231,6 +1238,7 @@ Its Service, `<desktop>-bridge`:
   port there is reached from outside the cluster, a NodePort one would
   take a node port out of the windows, and the bridge believes its
   header from any caller.
+- No selector: see Endpoints.
 - A Service name is a DNS label of 63 characters at most. A desktop
   name over 56, as a pool's may be, is cut and ends in 8 hex digits of
   its SHA-256.
@@ -1276,6 +1284,9 @@ later; the type is what it builds on.
   them from the cache.
 - Whoever may create pods in a door's namespace can label one: that
   namespace is a platform admin's.
+- A CEL rule keeps spec.namespace out of spec.namespaces: a door that
+  served the namespace it runs in would let that namespace's pod
+  creators label a pod as the door.
 
 ### The bridge's pairing
 
@@ -1287,21 +1298,134 @@ later; the type is what it builds on.
   through a node port, a load balancer, or the pod network. Not by the
   client's name: a person may name a client anything. A client through
   `oc port-forward` lands on loopback too, and passes for the bridge.
-- Sunshine gives a new client a random uuid, not the request's id.
-  `POST /api/pin` returns once the pairing is done, so the bridge's
-  client is the one the list lacked before, under the name given. A
-  loopback request costs two lists more.
+- Sunshine gives a new client a random uuid, not the request's id. A
+  loopback request is approved under `deskube-bridge-` and 8
+  characters of the pod's uid, whatever its clientName: the bridge
+  runs in the pod the manager talks to. That name tells its client in
+  Sunshine's list, on this pass or a later one; a list taken before
+  the approval would be lost with the pass. `status.pairing` keeps the
+  request's clientName. A loopback request costs one list more.
 - That uuid goes to `status.bridgeClient`, and the one recorded before
   is unpaired, `POST /api/clients/unpair`: its key went with its pod.
   After the approval: Sunshine closes the app once it holds no client.
-- Nothing there fails the pairing Sunshine accepted. A list or an
-  unpair that fails is logged, and that certificate stays, of no use
-  without its key.
-- The unpair of every client clears `status.bridgeClient` too.
+- Nothing there fails the pairing Sunshine accepted. Until both are
+  done the former stays recorded, condition BridgeClient is False,
+  reason Unidentified or FormerPaired, and each pass of a Ready, open
+  desktop tries again: an empty record would let certificates pile up.
+  Cost: one list a pass while it lasts.
+- A pod gone before its client was told leaves that client paired,
+  of no use without its key.
+- The unpair of every client clears `status.bridgeClient` too, and the
+  condition.
 - A uuid Sunshine made: no address, no name reaches the desktop.
 - A desktop made again for its owner takes the home, and Sunshine's
   clients with it, not the former status: the former bridge's client
   stays paired, its key gone.
+
+## Endpoints
+
+A Service that selects pods by `vdi.desku.be/instance` sends clients
+to any pod with it. Whoever may create pods in the namespace may set
+it: `edit`, and a GitOps tool's account, so whoever writes its
+repository. A planted pod took a share of the desktop's Moonlight
+clients, and a door's sessions: keystrokes, typed passwords, a player
+of its own.
+
+So the desktop's Services select no pod, and the manager writes their
+EndpointSlices from the desktop's own pod alone:
+
+- controlled, by uid, by a ReplicaSet that the desktop's Deployment
+  controls, by uid. The label only finds the candidates;
+- that ReplicaSet runs the Deployment's template, the pod template
+  hash aside: a ReplicaSet made with the Deployment's labels is
+  adopted by it, and runs what its maker chose;
+- Ready, and not terminating;
+- in the desktop's namespace, which the list already holds to.
+
+findPod, where the manager reads serverinfo and calls the admin API
+with the password, takes the same chain, with no readiness asked: a
+pod not up still says why. It prefers a pod not terminating, then one
+of the template.
+
+The slices are written at the start of each pass, after the former
+owner's revoke and the close to former clients: a pod gone leaves its
+address to whatever pod the network gives it next, and a pass that
+ends early, at a missing class say, must not leave it named. A
+Deployment and Services a former desktop of this name left count: the
+pass takes them, and their pod serves on meanwhile. A refused home
+ends the pass before.
+
+The desktop is not Ready, reason EndpointsPending, until the slices
+name the pod findPod reads: before, no client reaches it.
+
+Each slice:
+
+- is named after its Service, and controlled by the desktop;
+- carries `kubernetes.io/service-name`, which kube-proxy reads, and
+  `endpointslice.kubernetes.io/managed-by: deskube.desku.be`, so the
+  endpointslice controller neither adopts nor prunes it;
+- carries the desktop's labels, for the cache;
+- takes the Service's first IP family, immutable, and its ports by
+  name, as kube-proxy matches them;
+- names the pod in targetRef, by uid, and its node.
+
+The endpointslice controller copies a Service's labels to the slices
+it writes, so those it kept for the selector an older manager set are
+in the cache: the pass deletes every slice of the Services it did not
+write, once the selector is gone. Before, the controller would write
+them back. The endpoints controller's Endpoints object stays, stale:
+it carries skip-mirror, and kube-proxy, OVN-Kubernetes and CoreDNS
+read slices.
+
+The manager wakes on the desktop's pods, cached by label already: a
+change of readiness, address, deletion or controller. And on the
+slices carrying the desktop's label, its own and those it deletes.
+
+Rights, in config/rbac:
+
+- endpointslices: get, list, watch, create, update, patch, delete. It
+  adopts a former desktop's slice, and deletes another's;
+- endpointslices/restricted, create, OpenShift's: its
+  RestrictedEndpointsAdmission refuses an address in the pod network
+  to whoever lacks it. Measured on hetznet with a limited account:
+  refused without it, create on endpoints/restricted does not unblock
+  slices, with it create and an address update pass. OpenShift
+  withholds it from tenants; the manager holds it only to write each
+  desktop's own pod into that desktop's own Services. Harmless on
+  plain Kubernetes;
+- replicasets: get, list, watch, to tell the desktop's own pod. A
+  direct read, as the specs make with the manager's role, needs get.
+
+What it leaves:
+
+- A pod made with the labels of the desktop's ReplicaSet,
+  pod-template-hash included, both readable, is adopted by that
+  ReplicaSet: it then passes the chain, its spec what its maker chose.
+  With a higher `controller.kubernetes.io/pod-deletion-cost` the
+  ReplicaSet deletes the desktop's pod instead. An admission policy
+  that keeps `vdi.desku.be/instance` on pods to the ReplicaSet
+  controller would close it, and make the label proof. Not done.
+- Whoever may write Endpoints in the namespace can add an address:
+  Kubernetes mirrors Endpoints into slices for a Service with no
+  selector, and the cache does not see one without the desktop's
+  labels. Kubernetes' edit and admin roles grant it on no cluster made
+  since 1.22; on OpenShift RestrictedEndpointsAdmission refuses tenants
+  an address in the pod network.
+
+## Load
+
+The watches browser play adds to the manager:
+
+- VdiDoors, cluster wide and few. A door's new generation wakes the
+  desktops of the namespaces it serves, old and new.
+- The desktops' pods, cached by label before. Their readiness,
+  address, deletion and controller changes now wake the desktop: a few
+  passes a restart. A pod a creator labels wakes it too, for a pass
+  that names nothing of it.
+- EndpointSlices with the desktop's labels: two a desktop, and those
+  the endpointslice controller kept until a pass deletes them.
+- ReplicaSets with the instance label: up to 11 a desktop, the
+  Deployment's default revisionHistoryLimit of 10 and the current one.
 
 ## Network
 
