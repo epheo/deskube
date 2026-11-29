@@ -56,8 +56,8 @@ type ClassExposeSpec struct {
 	// +optional
 	WebUI *bool `json:"webUI,omitempty"`
 	// Browser runs the web bridge beside the desktop, for a VdiDoor to
-	// stream it to a browser. On when unset. Changing it restarts the
-	// desktop.
+	// stream it to a browser. On when unset. A class's false holds for
+	// its desktops, whatever they set. Changing it restarts the desktop.
 	// +optional
 	Browser *bool `json:"browser,omitempty"`
 }

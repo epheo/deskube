@@ -39,6 +39,7 @@ const (
 )
 
 // VdiDoorSpec says where a door runs and whose desktops it serves.
+// +kubebuilder:validation:XValidation:rule="!(self.namespace in self.namespaces)",message="a door serves no namespace it runs in: whoever creates pods there could label one as the door"
 type VdiDoorSpec struct {
 	// Namespace is where the door's pods run. Its pods labeled
 	// vdi.desku.be/door with the door's name reach the web bridge of

@@ -84,8 +84,8 @@ spec:
                   browser:
                     description: |-
                       Browser runs the web bridge beside the desktop, for a VdiDoor to
-                      stream it to a browser. On when unset. Changing it restarts the
-                      desktop.
+                      stream it to a browser. On when unset. A class's false holds for
+                      its desktops, whatever they set. Changing it restarts the desktop.
                     type: boolean
                   host:
                     description: Host overrides the address reported to clients, for
