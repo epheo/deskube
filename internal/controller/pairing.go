@@ -19,6 +19,7 @@ package controller
 import (
 	"cmp"
 	"context"
+	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -48,6 +49,7 @@ type PairingClient interface {
 	ApprovePairing(ctx context.Context, id, pin, name string) (bool, error)
 	CloseApp(ctx context.Context) error
 	UnpairAll(ctx context.Context) error
+	UnpairClient(ctx context.Context, uuid string) (bool, error)
 	PairedClients(ctx context.Context) ([]sunshine.PairedClient, error)
 	ChangePassword(ctx context.Context, next string) error
 }
@@ -166,7 +168,8 @@ func (r *VdiInstanceReconciler) reconcilePairing(
 	}
 	before := vdi.DeepCopy()
 	again, detail := r.stepPairing(ctx, vdi, served, mark)
-	if !equality.Semantic.DeepEqual(before.Status.Pairing, vdi.Status.Pairing) {
+	if !equality.Semantic.DeepEqual(before.Status.Pairing, vdi.Status.Pairing) ||
+		before.Status.BridgeClient != vdi.Status.BridgeClient {
 		if err := r.Status().Patch(ctx, vdi, client.MergeFrom(before)); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -295,6 +298,14 @@ func (r *VdiInstanceReconciler) approve(
 	if name == "" {
 		name = "moonlight"
 	}
+	// Sunshine names the client it adds by a random uuid: the bridge's is
+	// the one an approval adds.
+	var before []sunshine.PairedClient
+	if slices.ContainsFunc(pending, fromBridge) {
+		if before, err = api.PairedClients(ctx); err != nil {
+			return vdiv1alpha1.PairingPending, adminAPIFailed, "admin API: " + err.Error()
+		}
+	}
 	for _, p := range pending {
 		ok, err := api.ApprovePairing(ctx, p.ID, req.Spec.PIN, name)
 		if err != nil {
@@ -303,6 +314,9 @@ func (r *VdiInstanceReconciler) approve(
 		if ok {
 			logf.FromContext(ctx).Info("paired a Moonlight client", "desktop", client.ObjectKeyFromObject(vdi),
 				"request", req.Name, "client", p.Name, "address", p.Address)
+			if fromBridge(p) {
+				replaceBridgeClient(ctx, vdi, api, before, name)
+			}
 			return vdiv1alpha1.PairingPaired, "paired as " + name, ""
 		}
 	}

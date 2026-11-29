@@ -222,6 +222,18 @@ func (c *Client) UnpairAll(ctx context.Context) error {
 	return c.post(ctx, "/api/clients/unpair-all")
 }
 
+// UnpairClient forgets one paired client, and says whether Sunshine held
+// it. Holding no client after, Sunshine closes the app.
+func (c *Client) UnpairClient(ctx context.Context, uuid string) (bool, error) {
+	var out struct {
+		Status bool `json:"status"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/api/clients/unpair", map[string]string{"uuid": uuid}, &out); err != nil {
+		return false, err
+	}
+	return out.Status, nil
+}
+
 // PairedClients lists the clients Sunshine would let stream.
 func (c *Client) PairedClients(ctx context.Context) ([]PairedClient, error) {
 	var out struct {

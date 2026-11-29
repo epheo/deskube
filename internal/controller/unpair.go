@@ -150,6 +150,10 @@ func (r *VdiInstanceReconciler) unpairFormerClients(
 	// Read before clientsOf moves: a first owner's list that found clients closed the desktop.
 	closed := unpairing(vdi, mark)
 	vdi.Status.ClientsOf = mark
+	if closed {
+		// Unpaired with the rest.
+		vdi.Status.BridgeClient = ""
+	}
 	setCondition(vdi, ConditionUnpairPending, false, "Unpaired", "")
 	if err := r.Status().Update(ctx, vdi); err != nil {
 		return ctrl.Result{}, err

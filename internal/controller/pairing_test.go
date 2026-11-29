@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -121,6 +122,13 @@ func (l *fakeLogin) UnpairAll(ctx context.Context) error {
 	return l.f.UnpairAll(ctx)
 }
 
+func (l *fakeLogin) UnpairClient(ctx context.Context, uuid string) (bool, error) {
+	if err := l.refused(); err != nil {
+		return false, err
+	}
+	return l.f.UnpairClient(ctx, uuid)
+}
+
 func (l *fakeLogin) PairedClients(ctx context.Context) ([]sunshine.PairedClient, error) {
 	if err := l.refused(); err != nil {
 		return nil, err
@@ -158,6 +166,13 @@ func (f *fakeSunshine) UnpairAll(context.Context) error {
 	return nil
 }
 
+func (f *fakeSunshine) UnpairClient(_ context.Context, uuid string) (bool, error) {
+	f.record("unpair " + uuid)
+	held := len(f.paired)
+	f.paired = slices.DeleteFunc(f.paired, func(c sunshine.PairedClient) bool { return c.UUID == uuid })
+	return len(f.paired) < held, nil
+}
+
 func (f *fakeSunshine) PairedClients(context.Context) ([]sunshine.PairedClient, error) {
 	f.record("list")
 	return f.paired, nil
@@ -176,7 +191,8 @@ func (f *fakeSunshine) ApprovePairing(_ context.Context, id, pin, name string) (
 	if pin != f.goodPIN {
 		return false, nil
 	}
-	f.paired = append(f.paired, sunshine.PairedClient{Name: name, UUID: id})
+	// Sunshine's uuid for a client is its own, not the pairing's id.
+	f.paired = append(f.paired, sunshine.PairedClient{Name: name, UUID: "uuid-" + id})
 	return true, nil
 }
 

@@ -139,6 +139,10 @@ func TestUnpairAPI(t *testing.T) {
 		case "POST /api/clients/unpair-all":
 			paired = `[]`
 			_, _ = w.Write([]byte(`{"status":true}`))
+		case "POST /api/clients/unpair":
+			var in map[string]string
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			_, _ = w.Write([]byte(`{"status":` + strconv.FormatBool(in["uuid"] == "u2") + `}`))
 		case "GET /api/clients/list":
 			_, _ = w.Write([]byte(`{"named_certs":` + paired + `,"status":true}`))
 		default:
@@ -154,6 +158,13 @@ func TestUnpairAPI(t *testing.T) {
 	if err != nil || len(clients) != 1 || clients[0].UUID != "u1" || clients[0].Name != "alices-laptop" {
 		t.Fatalf("%+v %v", clients, err)
 	}
+	// One it holds is removed, one it does not is no error.
+	if removed, err := c.UnpairClient(ctx, "u2"); err != nil || !removed {
+		t.Fatalf("u2: %v %v", removed, err)
+	}
+	if removed, err := c.UnpairClient(ctx, "u3"); err != nil || removed {
+		t.Fatalf("u3: %v %v", removed, err)
+	}
 	if err := c.CloseApp(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +174,10 @@ func TestUnpairAPI(t *testing.T) {
 	if clients, err = c.PairedClients(ctx); err != nil || len(clients) != 0 {
 		t.Fatalf("%+v %v", clients, err)
 	}
-	want := []string{"GET /api/clients/list", "POST /api/apps/close", "POST /api/clients/unpair-all", "GET /api/clients/list"}
+	want := []string{
+		"GET /api/clients/list", "POST /api/clients/unpair", "POST /api/clients/unpair",
+		"POST /api/apps/close", "POST /api/clients/unpair-all", "GET /api/clients/list",
+	}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("calls %v, want %v", calls, want)
 	}

@@ -99,6 +99,11 @@ func main() {
 		"ClusterRole a pool binds its subjects to for the claim verbs, and a declared desktop its owner. "+
 			"The manager needs bind on it by name: "+
 			"deployed under another name prefix, change both this and that rule.")
+	var bridgeImage string
+	flag.StringVar(&bridgeImage, "bridge-image", controller.DefaultBridgeImage,
+		"Image of the web bridge, run beside each desktop unless expose.browser is false. Pin it by digest. "+
+			"Its config must keep ice_servers empty and first_login_create_admin off. "+
+			"A change restarts every such desktop, each once its session ends.")
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
@@ -175,6 +180,7 @@ func main() {
 		APIReader:             mgr.GetAPIReader(),
 		SandboxSeccompProfile: sandboxSeccompProfile,
 		ClaimUserRole:         claimUserRole,
+		BridgeImage:           bridgeImage,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "VdiInstance")
 		os.Exit(1)

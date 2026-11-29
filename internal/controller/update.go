@@ -19,6 +19,7 @@ package controller
 import (
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
@@ -52,20 +53,41 @@ func (s *sessionRead) answered() bool {
 }
 
 // templateChanges names what differs between the running pod template
-// and the wanted one, the desktop container's fields by their own name.
-// Semantic equality, as CreateOrUpdate's: a field the API server
-// defaulted and the operator left alone is no change.
+// and the wanted one, the desktop container's fields by their own name,
+// another container by its name. Semantic equality, as CreateOrUpdate's:
+// a field the API server defaulted and the operator left alone is no
+// change.
 func templateChanges(running, wanted *corev1.PodTemplateSpec) []string {
 	var names []string
 	if !equality.Semantic.DeepEqual(running.ObjectMeta, wanted.ObjectMeta) {
 		names = append(names, "metadata")
 	}
 	runningPod, wantedPod := running.Spec, wanted.Spec
-	if len(runningPod.Containers) == 1 && len(wantedPod.Containers) == 1 {
-		names = append(names, fieldChanges(runningPod.Containers[0], wantedPod.Containers[0])...)
-		runningPod.Containers, wantedPod.Containers = nil, nil
+	for _, name := range containerNames(&runningPod, &wantedPod) {
+		r, w := podContainer(&runningPod, name), podContainer(&wantedPod, name)
+		switch {
+		case name == containerName:
+			names = append(names, fieldChanges(r, w)...)
+		case !equality.Semantic.DeepEqual(r, w):
+			names = append(names, name)
+		}
 	}
+	runningPod.Containers, wantedPod.Containers = nil, nil
 	return append(names, fieldChanges(runningPod, wantedPod)...)
+}
+
+// containerNames lists the containers of the pods, each name once, in
+// order.
+func containerNames(pods ...*corev1.PodSpec) []string {
+	var names []string
+	for _, pod := range pods {
+		for _, c := range pod.Containers {
+			if !slices.Contains(names, c.Name) {
+				names = append(names, c.Name)
+			}
+		}
+	}
+	return names
 }
 
 // fieldChanges lists by JSON name the fields of a and b that differ.
