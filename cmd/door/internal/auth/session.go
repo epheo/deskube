@@ -422,6 +422,17 @@ func cutByte(b []byte) ([]byte, []byte, bool) {
 	return nil, nil, false
 }
 
+// HasCookie reports whether r carries a session or sign-in form cookie
+// of the door's, before anything is opened or parsed.
+func HasCookie(r *http.Request) bool {
+	for _, name := range []string{cookieName, preCookie} {
+		if _, err := r.Cookie(name); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
 // CSRF is the token every form and API call of s carries.
 func (st *Store) CSRF(s *Session) string { return st.keys.mac("csrf", s.ID) }
 

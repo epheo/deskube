@@ -237,8 +237,12 @@ func run(o options) error {
 	}
 	go hub.Run(ctx)
 
+	// No ReadTimeout or WriteTimeout here: they would cut every stream.
+	// The pages set their own deadlines; /play's streams end with their
+	// links.
 	server := &http.Server{
 		Addr: o.listen, Handler: srv, ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout: 2 * time.Minute, MaxHeaderBytes: 64 << 10,
 		// HTTP/1.1 only: a WebSocket the browser sent over HTTP/2 could
 		// not be relayed, and HTTP/2's stream resets are an attack surface
 		// the door does not need.
