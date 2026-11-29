@@ -267,46 +267,31 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		Expect(dora.Delete(ctx, stop)).To(Succeed())
 	})
 
-	It("follows its owner: a claim made before is no longer theirs", func() {
-		Expect(ben.Create(ctx, onDesk("ben", "ben-desk", "declared-ben"))).To(Succeed())
-		running(ben, "ben", false)
-		pass("ben-desk")
-		Expect(replicas("ben-desk")).To(BeZero())
+	It("counts no claim before it has an owner, and its first owner's once named", func() {
+		declare("open-desk", "")
+		// No owner: no claim verbs, and no claim counts.
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("open-desk-owner-claim"), &rbacv1.RoleBinding{}))).To(BeTrue())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("open-desk-owner"), &rbacv1.Role{}))).To(BeTrue())
+		stop := onDesk("cy", "open-desk", "declared-cy")
+		stop.Spec.Running = ptr.To(false)
+		Expect(dora.Create(ctx, stop)).To(Succeed())
+		pass("open-desk")
+		Expect(status("cy")).To(Equal(refused("only the owner of VdiInstance open-desk may claim it")))
+		Expect(replicas("open-desk")).To(Equal(int32(1)))
 
-		d := desktop("ben-desk")
+		d := desktop("open-desk")
 		d.Spec.Owner = "declared-cy"
 		Expect(k8sClient.Update(ctx, d)).To(Succeed())
-		pass("ben-desk")
-		refusal := refused("only the owner of VdiInstance ben-desk may claim it")
-		refusal.ObservedGeneration = 2
-		Expect(status("ben")).To(Equal(refusal))
-		// The claim verbs go to its new owner. It stays stopped, as the
-		// claim that held it left it, until a claim of theirs starts it.
+		pass("open-desk")
+		Expect(status("cy")).To(Equal(bound("open-desk", 1)))
+		Expect(replicas("open-desk")).To(BeZero())
 		binding := &rbacv1.RoleBinding{}
-		Expect(k8sClient.Get(ctx, key("ben-desk-owner-claim"), binding)).To(Succeed())
+		Expect(k8sClient.Get(ctx, key("open-desk-owner-claim"), binding)).To(Succeed())
 		Expect(binding.Subjects).To(ConsistOf(HaveField("Name", "declared-cy")))
-		Expect(replicas("ben-desk")).To(BeZero())
-		Expect(dora.Create(ctx, onDesk("cy", "ben-desk", "declared-cy"))).To(Succeed())
-		pass("ben-desk")
-		Expect(replicas("ben-desk")).To(Equal(int32(1)))
 		Expect(dora.Delete(ctx, onDesk("cy", "", ""))).To(Succeed())
-		// With the desktop its user lost the claim verbs: an admin deletes
-		// the claim, as a pool's for a subject removed.
-		Eventually(func() error {
-			return ben.Delete(ctx, onDesk("ben", "", ""), client.DryRunAll)
-		}, "20s", "200ms").Should(WithTransform(apierrors.IsForbidden, BeTrue()))
-		Expect(dora.Delete(ctx, onDesk("ben", "", ""))).To(Succeed())
-
-		// No owner: no claim verbs, and no claim counts.
-		d = desktop("ben-desk")
-		d.Spec.Owner = ""
-		Expect(k8sClient.Update(ctx, d)).To(Succeed())
-		pass("ben-desk")
-		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("ben-desk-owner-claim"), &rbacv1.RoleBinding{}))).To(BeTrue())
-		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("ben-desk-owner"), &rbacv1.Role{}))).To(BeTrue())
 	})
 
-	It("takes its grants from a former owner at once, whatever ends the pass", func() {
+	It("takes its grants from the owner of a desktop it replaces at once, whatever ends the pass", func() {
 		moving := &vdiv1alpha1.VdiClass{
 			ObjectMeta: metav1.ObjectMeta{Name: "declared-moving"},
 			Spec: vdiv1alpha1.VdiClassSpec{
@@ -320,7 +305,9 @@ var _ = Describe("Declared desktops", Ordered, func() {
 			ObjectMeta: metav1.ObjectMeta{Name: "moving-desk", Namespace: ns},
 			Spec:       vdiv1alpha1.VdiInstanceSpec{ClassName: moving.Name, Owner: "declared-ada"},
 		})).To(Succeed())
+		Expect(dora.Create(ctx, onDesk("ada-moving", "moving-desk", "declared-ada"))).To(Succeed())
 		pass("moving-desk")
+		Expect(status("ada-moving")).To(Equal(bound("moving-desk", 1)))
 		subjects := func(name string) []rbacv1.Subject {
 			GinkgoHelper()
 			b := &rbacv1.RoleBinding{}
@@ -333,28 +320,25 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		}
 		Expect(subjects("moving-desk-owner")).To(ConsistOf(HaveField("Name", "declared-ada")))
 		Expect(subjects("moving-desk-owner-claim")).To(ConsistOf(HaveField("Name", "declared-ada")))
-		d := desktop("moving-desk")
-		d.Status.Pairing = &vdiv1alpha1.PairingStatus{
-			Request: "ada-laptop", ClientName: "laptop", Phase: vdiv1alpha1.PairingPaired,
-			Message: "paired as laptop", RequestedAt: &metav1.Time{Time: time.Now()},
-		}
-		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
 
-		// The pass stops at the missing class, before the owner's RBAC.
-		d = desktop("moving-desk")
-		d.Spec.Owner, d.Spec.ClassName = "declared-ben", "declared-gone"
-		Expect(k8sClient.Update(ctx, d)).To(Succeed())
+		// Made again for ben on what it left. The pass stops at the missing
+		// class, before the owner's RBAC.
+		deleteWithOrphans(ns, "moving-desk")
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "moving-desk", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiInstanceSpec{ClassName: "declared-gone", Owner: "declared-ben"},
+		})).To(Succeed())
 		pass("moving-desk")
 		Expect(desktop("moving-desk").Status.Conditions).To(ContainElement(HaveField("Reason", "ClassNotFound")))
-		// ada's pairing, and the name she gave her client, are not ben's to read.
-		Expect(desktop("moving-desk").Status.Pairing).To(BeNil())
 		Expect(subjects("moving-desk-owner")).To(BeEmpty())
 		Expect(subjects("moving-desk-owner-claim")).To(BeEmpty())
 		Eventually(func() error {
 			return ada.Get(ctx, key("moving-desk"), &vdiv1alpha1.VdiInstance{})
 		}, "20s", "200ms").Should(WithTransform(apierrors.IsForbidden, BeTrue()))
+		Expect(status("ada-moving")).To(Equal(refused("only the owner of VdiInstance moving-desk may claim it")))
+		Expect(dora.Delete(ctx, onDesk("ada-moving", "", ""))).To(Succeed())
 
-		d = desktop("moving-desk")
+		d := desktop("moving-desk")
 		d.Spec.ClassName = moving.Name
 		Expect(k8sClient.Update(ctx, d)).To(Succeed())
 		pass("moving-desk")

@@ -62,8 +62,8 @@ const (
 	// ConditionUpdatePending is not part of Ready either: True while a pod
 	// change waits for the session to end.
 	ConditionUpdatePending = "UpdatePending"
-	// ConditionUnpairPending is True while the former owner's clients are
-	// removed, and the desktop takes no client. Ready is False meanwhile.
+	// ConditionUnpairPending is True while clients its owner did not pair
+	// are removed, and the desktop takes no client. Ready is False meanwhile.
 	ConditionUnpairPending = "UnpairPending"
 
 	labelInstance = "vdi.desku.be/instance"

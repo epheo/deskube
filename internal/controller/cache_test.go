@@ -243,6 +243,8 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		_, err := older.Reconcile(ctx, ctrl.Request{NamespacedName: key("hal")})
 		Expect(err).NotTo(HaveOccurred())
 		// As a manager before labels left them: the cache never holds them.
+		// Its owner bindings name gil, an owner changed in place before
+		// spec.owner was set once, with no pass since.
 		left := []client.Object{
 			&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "hal-owner"}},
 			&rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "hal-owner-claim"}},
@@ -253,6 +255,9 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		for _, obj := range left {
 			Expect(k8sClient.Get(ctx, key(obj.GetName()), obj)).To(Succeed())
 			obj.SetLabels(nil)
+			if b, ok := obj.(*rbacv1.RoleBinding); ok && strings.HasPrefix(b.Name, "hal-owner") {
+				b.Subjects[0].Name = "gil"
+			}
 			Expect(k8sClient.Update(ctx, obj)).To(Succeed())
 			Eventually(func() bool { return apierrors.IsNotFound(cached.Get(ctx, key(obj.GetName()), fresh(obj))) }).
 				Should(BeTrue(), obj.GetName())
@@ -265,8 +270,8 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		}
 		Expect(k8sClient.Create(ctx, theirs)).To(Succeed())
 
-		// Another owner, and a pass that stops at a missing class. Unseen,
-		// the former owner's bindings stay.
+		// A pass that stops at a missing class. Unseen, the former owner's
+		// bindings stay.
 		pass := func() {
 			GinkgoHelper()
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("hal")})
@@ -283,7 +288,7 @@ var _ = Describe("The manager's cache", Ordered, func() {
 				g.Expect(seen.Generation).To(Equal(hal.Generation))
 			}).Should(Succeed())
 		}
-		change(func(spec *vdiv1alpha1.VdiInstanceSpec) { spec.Owner, spec.ClassName = "ian", "cache-gone" })
+		change(func(spec *vdiv1alpha1.VdiInstanceSpec) { spec.ClassName = "cache-gone" })
 		pass()
 		Expect(k8sClient.Get(ctx, key("hal-owner"), &rbacv1.RoleBinding{})).To(Succeed())
 
