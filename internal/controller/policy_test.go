@@ -116,6 +116,21 @@ func collectorClient() client.Client {
 	return userClient("system:serviceaccount:kube-system:generic-garbage-collector")
 }
 
+// The name the pod label policy lets make a desktop's pods.
+const replicaSetControllerName = "system:serviceaccount:kube-system:replicaset-controller"
+
+var replicaSetControllerClient client.Client
+
+// replicaSetController acts as the ReplicaSet controller, under the name
+// its bootstrap ClusterRoleBinding gives it. envtest runs none: the specs
+// make the desktops' pods so.
+func replicaSetController() client.Client {
+	if replicaSetControllerClient == nil {
+		replicaSetControllerClient = userClient(replicaSetControllerName)
+	}
+	return replicaSetControllerClient
+}
+
 // systemClient acts with one of the API server's bootstrap ClusterRoles.
 func systemClient(name, role string) client.Client {
 	binding := &rbacv1.ClusterRoleBinding{

@@ -15,3 +15,5 @@ resources:
 - vdipool_deletion_binding.yaml
 - vdipairing_requester.yaml
 - vdipairing_requester_binding.yaml
+- pod_instance_label.yaml
+- pod_instance_label_binding.yaml
