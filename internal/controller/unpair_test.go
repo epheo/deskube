@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -50,6 +51,9 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		fake *fakeSunshine
 		// The desktop each unpair step reads the NetworkPolicy of.
 		watched string
+		// What Sunshine's serverinfo says of the session.
+		busy  bool
+		rolls = map[string]int{}
 	)
 
 	key := func(name string) types.NamespacedName { return types.NamespacedName{Name: name, Namespace: ns} }
@@ -154,6 +158,54 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		_, err := fake.as(password).PairedClients(ctx)
 		Expect(errors.Is(err, sunshine.ErrUnauthorized)).To(BeTrue(), "Sunshine takes %q", password)
 	}
+	deployment := func(name string) *appsv1.Deployment {
+		GinkgoHelper()
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key(name), dep)).To(Succeed())
+		return dep
+	}
+	// newPod plays the Deployment's Recreate on a new template: the old
+	// pod goes, a new one starts, not ready yet, from the template.
+	newPod := func(name string) {
+		GinkgoHelper()
+		pods := &corev1.PodList{}
+		Expect(k8sClient.List(ctx, pods, client.InNamespace(ns), client.MatchingLabels{labelInstance: name})).To(Succeed())
+		for i := range pods.Items {
+			Expect(k8sClient.Delete(ctx, &pods.Items[i], client.GracePeriodSeconds(0))).To(Succeed())
+		}
+		scale(name, 0)
+		rolls[name]++
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: fmt.Sprintf("%s-r%d", name, rolls[name]), Namespace: ns,
+				Labels: map[string]string{labelInstance: name}, Annotations: deployment(name).Spec.Template.Annotations,
+			},
+			Spec: corev1.PodSpec{NodeName: "node-u", Containers: []corev1.Container{{Name: containerName, Image: testImage}}},
+		}
+		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod.Status.PodIP = "10.128.6.10"
+		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+	}
+	// rollPod brings the new pod up: it mounts the Secret afresh, so its
+	// Sunshine takes the current password.
+	rollPod := func(name string) {
+		GinkgoHelper()
+		newPod(name)
+		scale(name, 1)
+		if fake.password != "" {
+			fake.password = string(adminSecret(name).Data[adminPasswordKey])
+		}
+	}
+	// finish runs the unpair's restart to its end: the stamp, the new
+	// pod, its check.
+	finish := func(name string) {
+		GinkgoHelper()
+		Expect(unpairCondition(name).Reason).To(Equal(reasonRestarting))
+		pass(name)
+		rollPod(name)
+		pass(name)
+		Expect(unpairCondition(name).Status).To(Equal(metav1.ConditionFalse))
+	}
 	pair := func(name, owner string) {
 		GinkgoHelper()
 		Expect(k8sClient.Create(ctx, pairingRequest(owner+"-laptop", ns, name, owner, "4693"))).To(Succeed())
@@ -167,6 +219,9 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		r = &VdiInstanceReconciler{
 			Client: k8sClient, Scheme: scheme.Scheme, ManagerNamespace: managerNS,
 			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+				if busy {
+					return &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_BUSY"}, nil
+				}
 				return &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}, nil
 			},
 			AdminClient: func(_ string, _ int32, _, password string) PairingClient { return fake.as(password) },
@@ -191,21 +246,37 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		Expect(desktop("handover").Status.ClientsOf).To(Equal("ua-alice"))
 		Expect(opened("handover")).To(BeTrue())
 
+		generation := deployment("handover").Generation
 		set("handover", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-bob" })
 		fake.calls = nil
-		result := pass("handover")
+		Expect(pass("handover").RequeueAfter).To(BeNumerically("<=", time.Second))
 		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
 		Expect(fake.paired).To(BeEmpty())
-		d := desktop("handover")
-		Expect(d.Status.ClientsOf).To(Equal("ua-bob"))
+		// The former owner's programs still run: closed until the new pod.
+		Expect(desktop("handover").Status.ClientsOf).To(Equal("ua-alice"))
+		Expect(unpairCondition("handover").Reason).To(Equal(reasonRestarting))
+		Expect(closed("handover")).To(BeTrue())
+
+		// Restarted, session or not.
+		busy = true
+		pass("handover")
+		busy = false
+		Expect(deployment("handover").Generation).To(Equal(generation + 1))
+		Expect(closed("handover")).To(BeTrue())
+		rollPod("handover")
+		fake.calls = nil
+		pass("handover")
+		Expect(fake.calls).To(Equal([]string{"list:closed"}))
+		Expect(desktop("handover").Status.ClientsOf).To(Equal("ua-bob"))
 		Expect(unpairCondition("handover").Status).To(Equal(metav1.ConditionFalse))
 		Expect(opened("handover")).To(BeTrue())
-		Expect(result.RequeueAfter).To(BeNumerically("<=", time.Second))
 
 		fake.calls = nil
 		pass("handover")
 		Expect(fake.calls).To(BeEmpty())
 		Expect(desktop("handover").Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
+		// Once per unpair.
+		Expect(deployment("handover").Generation).To(Equal(generation + 1))
 	})
 
 	It("keeps the new owner's request waiting, and the desktop closed, while the unpair fails", func() {
@@ -243,6 +314,7 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 
 		fake.keep = false
 		pass("retry")
+		finish("retry")
 		Expect(opened("retry")).To(BeTrue())
 		Expect(desktop("retry").Status.ClientsOf).To(Equal("ua-dee"))
 		pass("retry")
@@ -297,6 +369,7 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		startPod("parked")
 		pass("parked")
 		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
+		finish("parked")
 		Expect(opened("parked")).To(BeTrue())
 		Expect(desktop("parked").Status.ClientsOf).To(Equal("ua-gus"))
 	})
@@ -327,6 +400,7 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		pass("race")
 		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
 		Expect(fake.paired).To(BeEmpty())
+		finish("race")
 		Expect(desktop("race").Status.ClientsOf).To(Equal("ua-ivy"))
 	})
 
@@ -351,6 +425,7 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		Expect(secret.Data).NotTo(HaveKey(adminPendingKey))
 		Expect(fake.password).To(Equal(now))
 		refused(old)
+		finish("rotated")
 		Expect(desktop("rotated").Status.ClientsOf).To(Equal("ua-max"))
 		// Revoked with the change, before the new password existed.
 		Eventually(func() error {
@@ -382,6 +457,7 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		Expect(secret.Data).NotTo(HaveKey(adminPendingKey))
 		Expect(fake.password).To(Equal(pending))
 		refused(old)
+		finish("crash-before")
 		Expect(desktop("crash-before").Status.ClientsOf).To(Equal("ua-ola"))
 		Expect(opened("crash-before")).To(BeTrue())
 	})
@@ -399,6 +475,7 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		// Taken up, then changed again: the unpair goes on with it.
 		Expect(string(secret.Data[adminPasswordKey])).To(Equal(fake.password))
 		refused(old)
+		finish("crash-after")
 		Expect(desktop("crash-after").Status.ClientsOf).To(Equal("ua-quinn"))
 		Expect(opened("crash-after")).To(BeTrue())
 	})
@@ -437,6 +514,7 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		pass("handed")
 		Expect(fake.calls).To(Equal([]string{"list:open", "close:closed", "unpair:closed", "list:closed", "password:closed"}))
 		Expect(fake.paired).To(BeEmpty())
+		finish("handed")
 		Expect(desktop("handed").Status.ClientsOf).To(Equal("ua-sam"))
 		Expect(opened("handed")).To(BeTrue())
 	})
@@ -503,6 +581,7 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 
 		fake.unpairErr = nil
 		pass("granted")
+		finish("granted")
 		Expect(desktop("granted").Status.ClientsOf).To(Equal("ua-wes"))
 		pass("granted")
 		read := &corev1.Secret{}
@@ -528,7 +607,55 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		Expect(fake.calls).To(ContainElements("close:closed", "unpair:closed", "password:closed"))
 		Expect(string(adminSecret("reverted").Data[adminPasswordKey])).NotTo(Equal(old))
 		refused(old)
+		finish("reverted")
 		Expect(desktop("reverted").Status.ClientsOf).To(Equal("ua-xan"))
 		Expect(closed("reverted")).To(BeFalse())
+	})
+
+	It("opens only once the restarted pod is Ready, and its Sunshine takes the new password", func() {
+		watched = "gate"
+		ready("gate", "ua-zed")
+		set("gate", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-amy" })
+		pass("gate")
+		pass("gate")
+		// Stamped, the old pod still up: closed.
+		Expect(deployment("gate").Spec.Template.Annotations).To(HaveKey(annotationUnpaired))
+		Expect(closed("gate")).To(BeTrue())
+
+		newPod("gate")
+		pass("gate")
+		Expect(closed("gate")).To(BeTrue())
+
+		// Ready, and its Sunshine on another password.
+		scale("gate", 1)
+		current := string(adminSecret("gate").Data[adminPasswordKey])
+		fake.password = "stale"
+		pass("gate")
+		Expect(closed("gate")).To(BeTrue())
+		Expect(unpairCondition("gate").Message).To(ContainSubstring("refuses the new admin password"))
+		Expect(desktop("gate").Status.ClientsOf).To(Equal("ua-zed"))
+
+		fake.password = current
+		pass("gate")
+		Expect(opened("gate")).To(BeTrue())
+		Expect(desktop("gate").Status.ClientsOf).To(Equal("ua-amy"))
+	})
+
+	It("cannot be locked out by a container restart between the password change and the new pod", func() {
+		watched = "lockout"
+		ready("lockout", "ua-bea")
+		old := string(adminSecret("lockout").Data[adminPasswordKey])
+		fake.password = old
+		set("lockout", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-cal" })
+		pass("lockout")
+		Expect(fake.password).NotTo(Equal(old))
+		// The old pod's container restarts on the password it started with.
+		fake.password = old
+		finish("lockout")
+		Expect(fake.password).To(Equal(string(adminSecret("lockout").Data[adminPasswordKey])))
+		Expect(desktop("lockout").Status.ClientsOf).To(Equal("ua-cal"))
+		pass("lockout")
+		// The manager reaches Sunshine: the new owner pairs.
+		pair("lockout", "ua-cal")
 	})
 })

@@ -530,9 +530,11 @@ func (r *VdiInstanceReconciler) ensureDeployment(
 		dep.Spec.Template.Labels = labels
 		fillPodSpec(vdi, settings, &dep.Spec.Template.Spec, pullSecrets, seccomp)
 		restart := stampRestart(ctx, vdi, &dep.Spec.Template)
+		restart = stampUnpair(vdi, &dep.Spec.Template) || restart
 		// A new template restarts the pod and would end the session under
 		// its user. Without a ready pod there is no session to end. A
-		// restart request ends it on purpose, held changes included.
+		// restart request, or an unpair's, ends it on purpose, held
+		// changes included.
 		if dep.UID != "" && running && !restart && dep.Status.ReadyReplicas > 0 {
 			if changes := templateChanges(current, &dep.Spec.Template); len(changes) > 0 {
 				reason, read, holdErr := r.sessionHold(ctx, vdi)

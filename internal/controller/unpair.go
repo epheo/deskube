@@ -18,16 +18,20 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/go-logr/logr"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
+	"github.com/epheo/deskube/internal/sunshine"
 )
 
 // Sunshine keeps the clients it paired in the home, which stays with
@@ -88,7 +92,10 @@ func (r *VdiInstanceReconciler) closeToFormerClients(ctx context.Context, vdi *v
 
 const (
 	closedToClients      = "closed to clients until the former owner's are unpaired"
+	restartingToClients  = closedToClients + ": restarting the desktop, the former owner's programs end with its pod"
 	reasonAdminAPIFailed = "AdminAPIFailed"
+	reasonRestarting     = "Restarting"
+	annotationUnpaired   = "vdi.desku.be/unpaired"
 )
 
 // unpairFormerClients closes the app, which ends every stream, unpairs
@@ -99,7 +106,7 @@ func (r *VdiInstanceReconciler) unpairFormerClients(
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx).WithValues("desktop", client.ObjectKeyFromObject(vdi))
 	before := vdi.DeepCopy()
-	reason, message, retry, err := r.unpair(ctx, vdi, settings, log)
+	reason, message, again, err := r.unpair(ctx, vdi, settings, log)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -114,8 +121,8 @@ func (r *VdiInstanceReconciler) unpairFormerClients(
 		if err := r.ensureNetworkPolicy(ctx, vdi, settings); err != nil {
 			return ctrl.Result{}, err
 		}
-		if retry && (result.RequeueAfter == 0 || result.RequeueAfter > requeueStarting) {
-			result.RequeueAfter = requeueStarting
+		if again > 0 && (result.RequeueAfter == 0 || result.RequeueAfter > again) {
+			result.RequeueAfter = again
 		}
 		return result, nil
 	}
@@ -140,38 +147,47 @@ func (r *VdiInstanceReconciler) unpairFormerClients(
 }
 
 // unpair says why the former owner's clients are still there, nothing
-// once they are gone. The desktop's condition gets no error text: it may
-// hold the pod IP, and Argo CD shows it past RBAC; the log gets it.
+// once they are gone, and when to look again, zero to wait for the
+// pod's events. The desktop's condition gets no error text: it may hold
+// the pod IP, and Argo CD shows it past RBAC; the log gets it.
+// Closing the app ends the stream, not the former owner's programs:
+// they run on as the desktop user, and could watch the next screen,
+// pair a client through the admin API on 127.0.0.1, or rewrite the
+// app list. So the pod restarts, after the password changed, and the
+// desktop opens on the new one alone.
 func (r *VdiInstanceReconciler) unpair(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, log logr.Logger,
-) (reason, message string, retry bool, err error) {
+) (reason, message string, again time.Duration, err error) {
+	if stamp := unpairStamp(vdi); stamp != "" {
+		return r.restarted(ctx, vdi, stamp, log)
+	}
 	if !meta.IsStatusConditionTrue(vdi.Status.Conditions, ConditionStreamingReady) {
 		// A stopped desktop stays closed: its next pod starts closed.
-		return "SunshineNotRunning", closedToClients + ", once Sunshine runs", false, nil
+		return "SunshineNotRunning", closedToClients + ", once Sunshine runs", 0, nil
 	}
 	api, why, detail := r.adminAPI(ctx, vdi)
 	if api == nil {
 		log.Info("cannot unpair the former owner's clients", "cause", detail)
-		return reasonAdminAPIFailed, closedToClients + ": " + why, true, nil
+		return reasonAdminAPIFailed, closedToClients + ": " + why, requeueStarting, nil
 	}
 	if firstOwner(vdi) {
 		clients, err := api.PairedClients(ctx)
 		if err != nil {
 			log.Info("cannot list the clients before a first owner", "cause", err.Error())
-			return reasonAdminAPIFailed, closedToClients + ": listing clients failed, retrying", true, nil
+			return reasonAdminAPIFailed, closedToClients + ": listing clients failed, retrying", requeueStarting, nil
 		}
 		if len(clients) == 0 {
-			return "", "", false, nil
+			return "", "", 0, nil
 		}
 		log.Info("clients were paired before the first owner, unpairing them", "clients", len(clients))
 		// Closed, and stored as such, before their stream ends.
 		if !unpairing(vdi) {
 			setCondition(vdi, ConditionUnpairPending, true, "ClientsPairedBefore", closedToClients)
 			if err := r.Status().Update(ctx, vdi); err != nil {
-				return "", "", false, err
+				return "", "", 0, err
 			}
 			if err := r.ensureNetworkPolicy(ctx, vdi, settings); err != nil {
-				return "", "", false, err
+				return "", "", 0, err
 			}
 		}
 	}
@@ -184,24 +200,99 @@ func (r *VdiInstanceReconciler) unpair(
 	} {
 		if err := step.do(ctx); err != nil {
 			log.Info("cannot unpair the former owner's clients", "step", step.what, "cause", err.Error())
-			return reasonAdminAPIFailed, closedToClients + ": " + step.what + " failed, retrying", true, nil
+			return reasonAdminAPIFailed, closedToClients + ": " + step.what + " failed, retrying", requeueStarting, nil
 		}
 	}
-	clients, err := api.PairedClients(ctx)
-	if err != nil {
-		log.Info("cannot unpair the former owner's clients", "step", "listing clients", "cause", err.Error())
-		return reasonAdminAPIFailed, closedToClients + ": listing clients failed, retrying", true, nil
-	}
-	if len(clients) > 0 {
-		log.Info("clients left after unpairing", "clients", len(clients))
-		return "ClientsRemain", closedToClients + ": Sunshine still lists paired clients, retrying", true, nil
+	if reason, message := unpairedAll(ctx, api, log); reason != "" {
+		return reason, message, requeueStarting, nil
 	}
 	// Still closed: the former owner, who may have read the password with
 	// the web UI on, could pair a client through it once open.
 	if err := r.rotateAdminPassword(ctx, vdi, api); err != nil {
 		log.Info("cannot change the admin password", "cause", err.Error())
-		return reasonAdminAPIFailed, closedToClients + ": changing the admin password failed, retrying", true, nil
+		return reasonAdminAPIFailed, closedToClients + ": changing the admin password failed, retrying", requeueStarting, nil
 	}
-	log.Info("unpaired the former owner's clients, and changed the admin password")
-	return "", "", false, nil
+	log.Info("unpaired the former owner's clients, and changed the admin password: restarting the desktop")
+	return reasonRestarting, restartingToClients, time.Second, nil
+}
+
+// unpairedAll checks Sunshine lists no client.
+func unpairedAll(ctx context.Context, api PairingClient, log logr.Logger) (reason, message string) {
+	clients, err := api.PairedClients(ctx)
+	if err != nil {
+		log.Info("cannot unpair the former owner's clients", "step", "listing clients", "cause", err.Error())
+		return reasonAdminAPIFailed, closedToClients + ": listing clients failed, retrying"
+	}
+	if len(clients) > 0 {
+		log.Info("clients left after unpairing", "clients", len(clients))
+		return "ClientsRemain", closedToClients + ": Sunshine still lists paired clients, retrying"
+	}
+	return "", ""
+}
+
+// restarted waits for the pod the unpair restarted: its own, Ready, and
+// its Sunshine on the new password. A client a program of the old pod
+// paired meanwhile, through 127.0.0.1, goes too. Every reason here is
+// reasonRestarting: another would take the unpair back to its start.
+func (r *VdiInstanceReconciler) restarted(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, stamp string, log logr.Logger,
+) (reason, message string, again time.Duration, err error) {
+	pod, err := r.findPod(ctx, vdi)
+	if err != nil {
+		return "", "", 0, err
+	}
+	if pod == nil || !pod.DeletionTimestamp.IsZero() || pod.Annotations[annotationUnpaired] != stamp ||
+		!meta.IsStatusConditionTrue(vdi.Status.Conditions, ConditionStreamingReady) {
+		return reasonRestarting, restartingToClients, 0, nil
+	}
+	api, why, detail := r.adminAPI(ctx, vdi)
+	if api == nil {
+		log.Info("cannot check the restarted desktop", "cause", detail)
+		return reasonRestarting, closedToClients + ": " + why, requeueStarting, nil
+	}
+	clients, err := api.PairedClients(ctx)
+	if errors.Is(err, sunshine.ErrUnauthorized) {
+		log.Info("the restarted desktop refuses the new admin password")
+		return reasonRestarting, closedToClients + ": the restarted desktop refuses the new admin password, retrying",
+			requeueStarting, nil
+	}
+	if err == nil && len(clients) > 0 {
+		log.Info("clients paired before the restart, unpairing them", "clients", len(clients))
+		if err = api.UnpairAll(ctx); err == nil {
+			if _, message := unpairedAll(ctx, api, log); message != "" {
+				return reasonRestarting, message, requeueStarting, nil
+			}
+		}
+	}
+	if err != nil {
+		log.Info("cannot check the restarted desktop", "cause", err.Error())
+		return reasonRestarting, closedToClients + ": checking the restarted desktop failed, retrying", requeueStarting, nil
+	}
+	log.Info("the restarted desktop holds no client, opening it")
+	return "", "", 0, nil
+}
+
+// unpairStamp names the restart of the unpair under way, once the
+// password changed: when the desktop closed. Empty before.
+func unpairStamp(vdi *vdiv1alpha1.VdiInstance) string {
+	c := meta.FindStatusCondition(vdi.Status.Conditions, ConditionUnpairPending)
+	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != reasonRestarting {
+		return ""
+	}
+	return c.LastTransitionTime.UTC().Format(time.RFC3339)
+}
+
+// stampUnpair carries the unpair's restart into the pod template, and
+// says whether it did. Kept after: removed, it would restart the pod
+// again. A time, not a name: whoever may read pods reads it.
+func stampUnpair(vdi *vdiv1alpha1.VdiInstance, template *corev1.PodTemplateSpec) bool {
+	stamp := unpairStamp(vdi)
+	if stamp == "" || template.Annotations[annotationUnpaired] == stamp {
+		return false
+	}
+	if template.Annotations == nil {
+		template.Annotations = map[string]string{}
+	}
+	template.Annotations[annotationUnpaired] = stamp
+	return true
 }
