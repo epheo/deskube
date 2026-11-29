@@ -346,6 +346,9 @@ func (pairedBridge) Paired(context.Context, *vdiv1alpha1.VdiInstance) (bool, err
 func (pairedBridge) BeginPairing(context.Context, *vdiv1alpha1.VdiInstance) (string, error) {
 	return "", nil
 }
+func (pairedBridge) Entry(context.Context, *vdiv1alpha1.VdiInstance) (string, error) {
+	return "stream.html?hostId=1", nil
+}
 
 func TestOpenShowsThePlayer(t *testing.T) {
 	keys, _ := auth.NewKeys(auth.RandomSecret())
@@ -387,7 +390,8 @@ func TestOpenShowsThePlayer(t *testing.T) {
 	var st playReply
 	_ = json.NewDecoder(res.Body).Decode(&st)
 	_ = res.Body.Close()
-	if st.State != play.StateReady || !strings.HasPrefix(st.Src, "/play/") || st.SignInLeft < 3000 {
+	if st.State != play.StateReady || !strings.HasPrefix(st.Src, "/play/") || !strings.HasSuffix(st.Src, "/stream.html?hostId=1") ||
+		st.SignInLeft < 3000 {
 		t.Fatalf("keep answered %+v", st)
 	}
 	bob := store.Start("bob", auth.MethodToken, auth.Grant{Token: "t-bob"})

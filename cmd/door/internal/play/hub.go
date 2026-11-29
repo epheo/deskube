@@ -45,6 +45,9 @@ type Bridge interface {
 	// BeginPairing asks the bridge to pair, and returns the PIN Sunshine
 	// waits for; the pairing completes once the operator approves it.
 	BeginPairing(ctx context.Context, v *vdiv1alpha1.VdiInstance) (string, error)
+	// Entry is the bridge's page that plays the desktop, relative to
+	// Target, once paired.
+	Entry(ctx context.Context, v *vdiv1alpha1.VdiInstance) (string, error)
 }
 
 // ErrNoBridge is a desktop with no web bridge to play through.
@@ -79,6 +82,11 @@ func (NoBridge) BeginPairing(context.Context, *vdiv1alpha1.VdiInstance) (string,
 	return "", ErrNoBridge
 }
 
+// Entry says there is none.
+func (NoBridge) Entry(context.Context, *vdiv1alpha1.VdiInstance) (string, error) {
+	return "", ErrNoBridge
+}
+
 // Desktops is what the hub reads of a person's desktops.
 type Desktops interface {
 	// Desktop is the caller's desktop after the get as them.
@@ -103,7 +111,7 @@ const (
 	whyUnchecked = "The door could not check your access to this desktop. Open it again."
 	whyLeft      = "You left the desktop."
 	whyPairSlow  = "Pairing with the desktop took too long. Open it again."
-	whyPairStart = "The desktop's bridge could not start pairing. Open it again."
+	whyPairStart = "The desktop's player does not answer yet. Open it again."
 )
 
 // Config sets a hub up.
@@ -137,6 +145,8 @@ type Hub struct {
 type grant struct {
 	cap   Capability
 	token string
+	// entry is the bridge's page, once paired.
+	entry string
 	sess  *auth.Session
 	// ctx ends with the grant: every request and stream it carries runs
 	// under it.
@@ -204,6 +214,12 @@ func (h *Hub) Open(ctx context.Context, s *auth.Session, ns, name string) (strin
 	if err != nil {
 		return "", bridgeErr(key, err)
 	}
+	var entry string
+	if paired {
+		if entry, err = h.cfg.Bridge.Entry(ctx, v); err != nil {
+			return "", bridgeErr(key, err)
+		}
+	}
 	now := h.now()
 	c := Capability{
 		ID: randomID(), Session: s.ID, User: s.User, Namespace: ns, Desktop: name, UID: v.UID,
@@ -211,7 +227,7 @@ func (h *Hub) Open(ctx context.Context, s *auth.Session, ns, name string) (strin
 	}
 	gctx, cancel := context.WithCancel(context.Background())
 	g := &grant{
-		cap: c, token: Sign(h.cfg.Key, c), sess: s, ctx: gctx, cancel: cancel,
+		cap: c, token: Sign(h.cfg.Key, c), entry: entry, sess: s, ctx: gctx, cancel: cancel,
 		state: StateReady, deadline: now.Add(h.cfg.TTL), lastOK: now,
 	}
 	if !paired {
@@ -242,7 +258,7 @@ func (h *Hub) pair(g *grant, v *vdiv1alpha1.VdiInstance) {
 	defer lock.Unlock()
 
 	if ok, err := h.cfg.Bridge.Paired(ctx, v); err == nil && ok {
-		h.ready(g)
+		h.ready(ctx, g, v)
 		return
 	}
 	pin, err := h.cfg.Bridge.BeginPairing(ctx, v)
@@ -268,7 +284,7 @@ func (h *Hub) pair(g *grant, v *vdiv1alpha1.VdiInstance) {
 		case <-tick.C:
 		}
 		if ok, err := h.cfg.Bridge.Paired(ctx, v); err == nil && ok {
-			h.ready(g)
+			h.ready(ctx, g, v)
 			return
 		}
 		cur, ok := h.cfg.Desktops.Cached(ctx, g.cap.Namespace, g.cap.Desktop)
@@ -280,11 +296,17 @@ func (h *Hub) pair(g *grant, v *vdiv1alpha1.VdiInstance) {
 	}
 }
 
-func (h *Hub) ready(g *grant) {
+func (h *Hub) ready(ctx context.Context, g *grant, v *vdiv1alpha1.VdiInstance) {
+	entry, err := h.cfg.Bridge.Entry(ctx, v)
+	if err != nil {
+		log.Printf("door: the bridge of %s: %v", g.key(), err)
+		h.end(g, whyPairStart)
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if g.state == StatePairing {
-		g.state = StateReady
+		g.state, g.entry = StateReady, entry
 	}
 }
 
@@ -319,7 +341,7 @@ func (h *Hub) status(g *grant) Status {
 		Streams: g.streams, SignInEnds: g.sess.Expiry(),
 	}
 	if g.state == StateReady {
-		st.Src = "/play/" + g.token + "/"
+		st.Src = Prefix + g.token + "/" + g.entry
 	}
 	return st
 }

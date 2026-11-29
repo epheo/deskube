@@ -176,6 +176,7 @@ func TestDoor(t *testing.T) {
 	t.Run("Stop and Start write alice's claim as her", s.stopStart)
 	s.aliceDesk = declaredDesktop(t, "alice-desk", "alice")
 	t.Run("Restart patches alice's desktop as its owner", s.restart)
+	t.Run("a desktop with no bridge offers no Open", s.noBridge)
 	t.Run("Stop of a declared desktop is a claim of the owner's", s.declaredStop)
 	t.Run("a person dropped from the pool sees their desktop no more", s.dropped)
 	t.Run("Give back deletes alice's claim as her", s.giveBack)
@@ -315,6 +316,31 @@ func (s *scene) restart(t *testing.T) {
 	}
 }
 
+func (s *scene) noBridge(t *testing.T) {
+	ctx := context.Background()
+	open := func(want bool) func() error {
+		return func() error {
+			for _, r := range s.d.view(t, s.alice).Rows {
+				if r.Name == "alice-desk" && r.Open == want {
+					return nil
+				}
+			}
+			return fmt.Errorf("Open is not %v", want)
+		}
+	}
+	for _, bridge := range []string{"", "alice-desk-bridge"} {
+		v := &vdiv1alpha1.VdiInstance{}
+		if err := admin.Get(ctx, client.ObjectKeyFromObject(s.aliceDesk), v); err != nil {
+			t.Fatal(err)
+		}
+		v.Status.Bridge = bridge
+		if err := admin.Status().Update(ctx, v); err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "Open follows status.bridge", open(bridge != ""))
+	}
+}
+
 func (s *scene) declaredStop(t *testing.T) {
 	ctx := context.Background()
 	if err := s.d.desks.SetDesktopRunning(ctx, s.alice, declared, "alice-desk", s.aliceDesk.UID, false); err != nil {
@@ -387,7 +413,7 @@ func declaredDesktop(t *testing.T, name, owner string) *vdiv1alpha1.VdiInstance 
 	if err := admin.Create(ctx, v); err != nil {
 		t.Fatal(err)
 	}
-	v.Status.Phase = vdiv1alpha1.PhaseReady
+	v.Status.Phase, v.Status.Bridge = vdiv1alpha1.PhaseReady, name+"-bridge"
 	if err := admin.Status().Update(ctx, v); err != nil {
 		t.Fatal(err)
 	}
@@ -442,6 +468,7 @@ func (bridge) Paired(context.Context, *vdiv1alpha1.VdiInstance) (bool, error) { 
 func (bridge) BeginPairing(context.Context, *vdiv1alpha1.VdiInstance) (string, error) {
 	return "", errors.New("paired already")
 }
+func (bridge) Entry(context.Context, *vdiv1alpha1.VdiInstance) (string, error) { return "", nil }
 
 // ownerChangeCuts holds streams to alice's desktops and takes each
 // from her as the cache can see it: deleted while a finalizer holds it,

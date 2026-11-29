@@ -286,7 +286,8 @@ func (d *Desks) desktopRow(
 		}
 		row.Start, row.Stop = !running, running
 	}
-	row.Open = running && v.Status.Phase == vdiv1alpha1.PhaseReady
+	// No bridge, no browser play: Open would only say so.
+	row.Open = running && v.Status.Phase == vdiv1alpha1.PhaseReady && v.Status.Bridge != ""
 	if row.Hint == "" {
 		row.Hint = hintOf(v, row.State, running)
 	}
