@@ -77,11 +77,13 @@ The controller owns, per instance:
 - a Role and RoleBinding for the owner: get, update and patch this
   one, by name, get the admin Secret while `expose.webUI` is on, and
   create on VdiPairings.
-  A pass first deletes the bindings that name a former owner: a
-  missing class, or a child that fails, ends it before the rest, and
-  the former owner would read and restart the new one's desktop. It
-  reads the cache alone. It drops `status.pairing` with them: the
-  former owner's last pairing is theirs;
+  A pass first deletes the bindings that name a former owner: those a
+  desktop of this name, deleted with orphans, left, and those of an
+  owner changed in place before spec.owner was set once. A missing
+  class, or a child that fails, ends a pass before the rest, and the
+  former owner would read and restart the new one's desktop. It reads
+  the cache alone. It drops `status.pairing` with them: the former
+  owner's last pairing is theirs;
 - for a desktop no pool controls, a RoleBinding of the owner to the
   claim user role.
 
@@ -832,8 +834,8 @@ At admission, the claim policy:
 The manager, on each pass of the desktop:
 
 - the claim's user is the desktop's spec.owner. An admin passes
-  admission for anyone, and the owner may change after the claim is
-  made;
+  admission for anyone, a first owner may come after the claim, and
+  a desktop may be made again under its name for another;
 - the desktop is no pool's: two claims would start and stop it;
 - of the owner's claims the oldest counts, unless a younger one holds
   the desktop already: creationTimestamp counts in seconds.
@@ -877,9 +879,9 @@ update on it, its admin Secret, and the claim verbs of the namespace:
 the confused deputy the subjects policy closes for pools.
 
 The owner grants policy, `config/policy/vdiinstance_owner_grants.yaml`,
-applies to create and update of desktops. Setting or changing the
-owner takes what RBAC asks of whoever makes a RoleBinding, asked of
-the authorizer:
+applies to create and update of desktops. Setting the owner takes
+what RBAC asks of whoever makes a RoleBinding, asked of the
+authorizer:
 
 - `create` on rolebindings in the namespace;
 - what the owner Role grants: get, update and patch on this desktop,
@@ -891,7 +893,8 @@ the authorizer:
   the namespace's claims. The verbs, as for pools: the role's name
   carries a prefix the policy cannot know.
 
-An emptied owner grants nothing, and is not asked.
+A set owner never changes: a CRD rule refuses it to anyone, before
+any policy.
 A unit test fails when the verbs asked and those ownerRules and the
 claim user role grant differ.
 
@@ -921,24 +924,39 @@ and create on vdipairings, held to grant it.
 editor role holds it too, and it would let its holders skip every
 check on any desktop that names a pool.
 
-### An owner change unpairs
+### An owner is set once, and gets no clients they did not pair
 
 Sunshine keeps paired clients in the home,
 `$HOME/.config/sunshine/sunshine_state.json` as desk-session sets it.
-The home stays with a declared desktop given another owner: unremoved,
-the former owner's laptop streamed and controlled the new owner's
-sessions.
+A declared desktop given another owner in place kept its home:
+unremoved, the former owner's laptop streamed and controlled the new
+owner's sessions.
+
+spec.owner is now set once. A transition rule on VdiInstanceSpec
+admits unset or "" to a user, and no other change, for everyone,
+cluster admins and the manager included. Another person gets a new
+desktop, under another name in git: a fresh home. The rule tests ""
+with size(): gofmt turns two apostrophes in a doc comment into a
+smart quote.
+
+A home still holds clients its owner did not pair in two cases:
+
+- a first owner, on a desktop where an admin paired clients by hand;
+- a desktop made again under the name of one deleted with orphans,
+  which adopts its home, below.
 
 `status.clientsOf` is whose clients Sunshine holds, as a mark: the
 first 128 bits of an HMAC-SHA256 of the owner's name, keyed by
-`clients-key` in the admin Secret. Never the name: the new owner reads
-the desktop during the unpair, and Argo CD shows a declared one past
-RBAC. The admin Secret is made first in a pass, as every comparison
-needs the key. The key changes in the rotation's last write, so the
-new owner, who gets the Secret once the desktop opens, cannot test
-names against the mark they saw. Every comparison is between marks;
-no condition or message names a former owner. While it is set
-and differs from `spec.owner`, an emptied owner included:
+`clients-key` in the admin Secret. Never the name: the owner of a
+desktop that adopts a home reads the former mark during the unpair,
+and Argo CD shows a declared one past RBAC. The admin Secret is made
+first in a pass, as every comparison needs the key. The key changes
+in the rotation's last write, so that owner, who gets the Secret once
+the desktop opens, cannot test names against the mark they saw. Every
+comparison is between marks; no condition or message names a former
+owner. `before-owner`, which no hex mark equals, marks the clients a
+first owner's list found. While clientsOf is set and differs from
+`spec.owner`'s mark:
 
 - the pass's first step, beside the revoke of the former owner's
   bindings, writes a NetworkPolicy that admits the manager alone, on
@@ -983,8 +1001,8 @@ and differs from `spec.owner`, an emptied owner included:
 - the owner Role grants get on the admin Secret only once clientsOf is
   `spec.owner` and the desktop is open: bound in the pass that closes
   it, the new owner read the password the unpair still had to change;
-- the condition True keeps the desktop closed until the unpair is
-  done, an owner set back to clientsOf included.
+- the condition True keeps a first owner's desktop closed until its
+  list is read.
 
 The admin password mounts by subPath, one file the kubelet never
 refreshes: a rotated password reaches no running program, and the
@@ -1008,22 +1026,23 @@ admits nothing. And revokeFormerOwner kept a binding no desktop
 controlled: one with the managed-by label and no controller is a
 former desktop's, and goes too.
 
-clientsOf moves only there, or from empty.
+clientsOf moves at a home's adoption, at the unpair's end, or from
+empty.
 Empty, with an owner, it is a first owner, and an admin may have
 paired clients by hand. Sunshine's list comes first: none, clientsOf
 takes the owner at once, the desktop never closed, so a warm
-desktop's bind stays instant; any, the desktop closes, stored as such
-before any stream ends, and the unpair path runs. While Sunshine does
-not answer, the first step closes it, a pass a missing class ends
-included, until it runs and is listed. The UnpairPending condition,
-True, keeps it closed across passes.
+desktop's bind stays instant; any, clientsOf takes `before-owner` and
+the desktop closes, stored in one write before any stream ends, and
+the unpair path runs to its end. Left empty, a retry that listed none,
+the clients gone, opened the desktop with no new password and no
+restart. While Sunshine does not answer, the first step closes it, a
+pass a missing class ends included, until it runs and is listed. The
+UnpairPending condition, True, keeps it closed across passes.
 A desktop no pass of this operator wrote UnpairPending on takes its
 owner as is, stored at once: a new one, whose Sunshine never ran, and
 one from before clientsOf, whose clients are taken for its owner's. A pool never
 gives a held desktop to another person: release deletes it, home
 included.
-A PIN Sunshine accepts after the owner changed, during the pass's
-round trip, pairs under the former clientsOf, and goes the same way.
 
 ### What a manager before labels left
 
