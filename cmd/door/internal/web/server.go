@@ -26,6 +26,7 @@ import (
 	"html/template"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -133,8 +134,47 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "This request came from another site.", http.StatusForbidden)
 			return
 		}
+		// A page or a form answers within this; a stream lives under /play.
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(requestTime))
+		_ = rc.SetWriteDeadline(time.Now().Add(requestTime))
+		if r.Method == http.MethodPost && !s.readForm(w, r) {
+			return
+		}
 	}
 	s.mux.ServeHTTP(w, r)
+}
+
+// maxBody bounds a form: a token is a few KiB, the rest a few bytes.
+// requestTime bounds a request off /play, its body included.
+const (
+	maxBody     = 16 << 10
+	requestTime = 30 * time.Second
+)
+
+// readForm parses a post's form, once its browser showed a cookie of
+// the door's: nobody else's post costs a parse. Bounded, and never
+// multipart, which would spool to disk.
+func (s *Server) readForm(w http.ResponseWriter, r *http.Request) bool {
+	if !auth.HasCookie(r) {
+		http.Error(w, "Sign in from the door's own page.", http.StatusForbidden)
+		return false
+	}
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); strings.HasPrefix(mt, "multipart/") {
+		http.Error(w, "The door takes no multipart form.", http.StatusUnsupportedMediaType)
+		return false
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	if err := r.ParseForm(); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "That form is too large.", http.StatusRequestEntityTooLarge)
+		} else {
+			http.Error(w, "That form could not be read.", http.StatusBadRequest)
+		}
+		return false
+	}
+	return true
 }
 
 // origin is the door's origin as r's browser sees it.
