@@ -410,7 +410,7 @@ func (r *VdiInstanceReconciler) reader() client.Reader {
 // it holds is made with. A Secret a former desktop of this name left
 // keeps its password and key only with a home its own owner's mark
 // names, taken along: whoever owned it may have read them, and a fresh
-// Sunshine would start on them. An unmarked home's owner is unknown.
+// Sunshine would start on them.
 // One a deleted desktop still controls goes with a home garbage
 // collection takes: SetControllerReference matches the name, not the
 // UID.

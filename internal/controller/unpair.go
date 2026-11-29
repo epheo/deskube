@@ -76,7 +76,7 @@ func (r *VdiInstanceReconciler) closeToFormerClients(
 ) error {
 	st := &vdi.Status
 	if unmarkedHome && firstOwner(vdi) && meta.FindStatusCondition(st.Conditions, ConditionUnpairPending) == nil {
-		// A home no owner recorded: someone may have paired clients by hand.
+		// A home taken before marks: whose clients it holds is unknown.
 		setCondition(vdi, ConditionUnpairPending, true, "ClientsUnlisted", closedToClients)
 	}
 	if firstOwner(vdi) && meta.FindStatusCondition(st.Conditions, ConditionUnpairPending) == nil {
@@ -418,7 +418,7 @@ const (
 	homeOwn homeFate = iota
 	// homeNone: none yet, a fresh one to make.
 	homeNone
-	// homeUnmarked: one a former desktop left with no mark, taken.
+	// homeUnmarked: one this desktop took before marks, kept.
 	homeUnmarked
 	// homeRefused: one a former desktop left for another.
 	homeRefused
@@ -445,8 +445,13 @@ func (r *VdiInstanceReconciler) takeHome(
 // orphans, may have left. Its files, autostart entries, user units and
 // paired clients would all run in the owner's session: only the owner
 // whose mark it records takes it. Another's mark, one made with a key
-// since lost, and any mark to a desktop with no owner: refused. An
-// unmarked one is taken, its clients listed first when owned.
+// since lost, any mark to a desktop with no owner, and none: refused.
+// Unmarked is no one's known: left before marks, by a desktop with no
+// owner, or stripped by whoever may patch volumes.
+// Save one a full pass of this desktop took before marks, when a
+// taken home got no controller: kept, its clients listed first. A
+// desktop made again has had no full pass, and a refused one never
+// gets one, so stripping a mark cannot open it.
 // Past the cache until a full pass: a manager before labels left it
 // unlabeled.
 func (r *VdiInstanceReconciler) formerHome(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) (homeFate, error) {
@@ -465,8 +470,11 @@ func (r *VdiInstanceReconciler) formerHome(ctx context.Context, vdi *vdiv1alpha1
 		return homeOwn, nil
 	}
 	record := pvc.Annotations[annotationClientsOf]
-	if record == "" {
+	switch {
+	case record == "" && vdi.Status.ObservedGeneration > 0:
 		return homeUnmarked, nil
+	case record == "":
+		return homeRefused, nil
 	}
 	secret := &corev1.Secret{}
 	err = read.Get(ctx, client.ObjectKey{Name: adminSecretName(vdi), Namespace: vdi.Namespace}, secret)
