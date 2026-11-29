@@ -1055,6 +1055,13 @@ owner's mark with its key; they could already plant a client in the
 home directly. The README says: no tenant `edit` in a namespace that
 holds others' desktops.
 A taken home gets the desktop as controller, and goes with it.
+Every child a former desktop left is taken the same way. OpenShift's
+OwnerReferencesPermissionEnforcement lets only who may delete an
+object change its owner references, so the manager holds delete on
+every kind it makes, NetworkPolicies included: without it the pass
+failed at the policy, and the former pod's stayed open.
+`TestManagerDeletesWhatItAdopts` holds that. Delete on policies adds
+no power: update already rewrites any.
 The admin Secret a former desktop left keeps its password and key
 only with a home its owner's mark names, taken along. With a fresh
 home it gets new ones: whoever owned it may have read them, and the
