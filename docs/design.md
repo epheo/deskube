@@ -1072,6 +1072,13 @@ then revokes or deletes them as it does any.
   every desktop without an owner, every pass, for good: about 7 a
   second at 100 such desktops. The set it serves is finite.
 - Pools came on 2026-11-28, after labels: no pool's desktop needs it.
+- A desktop deleted with orphans leaves its bindings with no
+  controller, and the sweep never labels them. A desktop made again
+  under its name reads both owner binding names past the cache until
+  its first full pass, `status.observedGeneration` still 0. It revokes
+  one with no controller that is labeled, or that binds the role it
+  would bind. An admin's of the same name, to another role, stays.
+  Cost: two uncached reads per new desktop, on its first passes only.
 
 ## Port allocation
 

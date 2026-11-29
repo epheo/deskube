@@ -816,10 +816,27 @@ func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 // through unlabeledSweep, once at start, not through a read per pass.
 func (r *VdiInstanceReconciler) revokeFormerOwner(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
 	owner := []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: vdi.Spec.Owner}}
+	// Until a full pass, past the cache too: a desktop of this name,
+	// deleted with orphans, may have left bindings a manager before
+	// 2026-11-08 made unlabeled. The cache never holds them, the sweep
+	// has no controller to go by, and an unowned desktop's pass deletes
+	// from the cache alone: the former owner would keep them for good.
+	// One uncached read per name, on a new desktop's first passes only.
+	var read client.Reader = r.Client
+	if vdi.Status.ObservedGeneration == 0 {
+		read = cacheThenAPI{Client: r.Client, api: r.reader()}
+	}
 	revoked := false
-	for _, name := range []string{ownerName(vdi), ownerClaimName(vdi)} {
+	for _, made := range []struct {
+		name string
+		ref  rbacv1.RoleRef
+	}{
+		{ownerName(vdi), rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: ownerName(vdi)}},
+		{ownerClaimName(vdi), rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: r.claimUserRole()}},
+	} {
+		name := made.name
 		binding := &rbacv1.RoleBinding{}
-		err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: vdi.Namespace}, binding)
+		err := read.Get(ctx, client.ObjectKey{Name: name, Namespace: vdi.Namespace}, binding)
 		if apierrors.IsNotFound(err) {
 			continue
 		}
@@ -828,8 +845,10 @@ func (r *VdiInstanceReconciler) revokeFormerOwner(ctx context.Context, vdi *vdiv
 		}
 		current := vdi.Spec.Owner != "" && equality.Semantic.DeepEqual(binding.Subjects, owner)
 		// One a desktop of this name left, deleted with orphans, is a
-		// former owner's too.
-		orphaned := metav1.GetControllerOf(binding) == nil && binding.Labels[labelManagedBy] == managedBy
+		// former owner's too. Unlabeled, its role tells it from an
+		// admin's of the same name.
+		orphaned := metav1.GetControllerOf(binding) == nil &&
+			(binding.Labels[labelManagedBy] == managedBy || binding.RoleRef == made.ref)
 		if current || (!metav1.IsControlledBy(binding, vdi) && !orphaned) {
 			continue
 		}
