@@ -75,10 +75,37 @@ func deleteWithOrphans(namespace, name string) {
 	}, "10s", "100ms").Should(BeTrue())
 }
 
-// An owner is set once: Sunshine holds clients its owner did not pair
-// in two cases alone. A first owner, on a desktop someone paired
-// clients on by hand. A desktop made again for another owner, on the
-// home one deleted with orphans left.
+// deleteLeft plays an admin who deletes the home and the Deployment a
+// desktop deleted with orphans left. envtest runs no garbage collector
+// and no PVC protection controller: the test takes the pod and the
+// finalizers.
+func deleteLeft(namespace, name string) {
+	GinkgoHelper()
+	home := &corev1.PersistentVolumeClaim{}
+	key := types.NamespacedName{Name: name + "-home", Namespace: namespace}
+	Expect(k8sClient.Get(ctx, key, home)).To(Succeed())
+	Expect(k8sClient.Delete(ctx, home)).To(Succeed())
+	Eventually(func() error {
+		err := k8sClient.Get(ctx, key, home)
+		if err == nil && len(home.Finalizers) > 0 {
+			home.Finalizers = nil
+			err = k8sClient.Update(ctx, home)
+		}
+		if err == nil {
+			return errors.New("still there")
+		}
+		return client.IgnoreNotFound(err)
+	}, "10s", "100ms").Should(Succeed())
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}}
+	Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, dep))).To(Succeed())
+	Expect(k8sClient.DeleteAllOf(ctx, &corev1.Pod{}, client.InNamespace(namespace),
+		client.MatchingLabels{labelInstance: name}, client.GracePeriodSeconds(0))).To(Succeed())
+}
+
+// An owner is set once, and a home a desktop deleted with orphans left
+// goes to its own owner alone: a first owner, on a desktop someone
+// paired clients on by hand, is the one way to clients its owner did
+// not pair.
 var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 	const (
 		ns        = "vdi-unpair"
@@ -187,6 +214,23 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		GinkgoHelper()
 		deleteWithOrphans(ns, name)
 		Expect(k8sClient.Create(ctx, newDesktop(name, owner, more...))).To(Succeed())
+	}
+	home := func(name string) *corev1.PersistentVolumeClaim {
+		GinkgoHelper()
+		pvc := &corev1.PersistentVolumeClaim{}
+		Expect(k8sClient.Get(ctx, key(name+"-home"), pvc)).To(Succeed())
+		return pvc
+	}
+	// refused says the desktop is closed, and says why, naming no person.
+	refusedHome := func(name string) {
+		GinkgoHelper()
+		d := desktop(name)
+		Expect(d.Status.Phase).To(Equal(vdiv1alpha1.PhaseFailed))
+		c := meta.FindStatusCondition(d.Status.Conditions, ConditionPodReady)
+		Expect(c.Reason).To(Equal(reasonHomeRefused))
+		Expect(c.Message).To(ContainSubstring("delete it, and Deployment " + name))
+		Expect(policy(name).Ingress).To(BeEmpty())
+		Expect(metav1.GetControllerOf(home(name))).To(BeNil())
 	}
 	// pairedByHand plays an admin who paired a tablet through the web UI.
 	pairedByHand := func() {
@@ -353,24 +397,29 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		Expect(k8sClient.Patch(ctx, blank, first)).To(Succeed())
 	})
 
-	It("closes to clients, closes the app, unpairs, checks, and only then reopens", func() {
+	It("closes to clients, closes the app, unpairs, checks, changes the password, and only then reopens", func() {
 		watched = "handover"
-		ready("handover", "ua-alice")
-		pair("handover", "ua-alice")
-		Expect(holds("handover", "ua-alice")).To(BeTrue())
-		Expect(opened("handover")).To(BeTrue())
+		ready("handover", "")
+		old := string(adminSecret("handover").Data[adminPasswordKey])
+		fake.password = old
+		pairedByHand()
+		generation := deployment("handover").Generation
 
-		adopt("handover", "ua-bob")
+		set("handover", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-bob" })
 		fake.calls = nil
 		Expect(pass("handover").RequeueAfter).To(BeNumerically("<=", time.Second))
-		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
+		Expect(fake.calls).To(Equal([]string{"list:open", "close:closed", "unpair:closed", "list:closed", "password:closed"}))
 		Expect(fake.paired).To(BeEmpty())
-		// alice's programs still run: closed until the new pod.
-		Expect(desktop("handover").Status.ClientsOf).NotTo(BeEmpty())
+		secret := adminSecret("handover")
+		now := string(secret.Data[adminPasswordKey])
+		Expect(now).NotTo(Equal(old))
+		Expect(secret.Data).NotTo(HaveKey(adminPendingKey))
+		Expect(fake.password).To(Equal(now))
+		refused(old)
+		// Programs the tablet started still run: closed until the new pod.
 		Expect(holds("handover", "ua-bob")).To(BeFalse())
 		Expect(unpairCondition("handover").Reason).To(Equal(reasonRestarting))
 		Expect(closed("handover")).To(BeTrue())
-		generation := deployment("handover").Generation
 
 		// Restarted, session or not.
 		busy = true
@@ -415,7 +464,7 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 			Expect(c.Message).NotTo(ContainSubstring("10.128.6.9"))
 			Expect(d.Status.Pairing.Request).To(Equal("dee-laptop"))
 			Expect(d.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPending))
-			Expect(d.Status.Pairing.Message).To(Equal("waiting for the former owner's clients to be removed"))
+			Expect(d.Status.Pairing.Message).To(Equal("waiting for every paired client to be removed"))
 			Expect(fake.approved).To(BeEmpty())
 		}
 		// The list came at the first pass's end: Ready went on the next.
@@ -461,15 +510,15 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 
 	It("keeps a stopped desktop closed until it runs and the unpair is done", func() {
 		watched = "parked"
-		ready("parked", "ua-fay")
-		pair("parked", "ua-fay")
+		ready("parked", "")
+		pairedByHand()
 		set("parked", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Running = ptr.To(false) })
 		pass("parked")
 		stopPod("parked")
 		pass("parked")
 		Expect(desktop("parked").Status.Phase).To(Equal(vdiv1alpha1.PhaseStopped))
 
-		adopt("parked", "ua-gus", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Running = ptr.To(false) })
+		set("parked", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-gus" })
 		fake.calls = nil
 		for range 2 {
 			Expect(pass("parked").RequeueAfter).To(BeZero())
@@ -484,59 +533,31 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		Expect(closed("parked")).To(BeTrue())
 		startPod("parked")
 		pass("parked")
-		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
+		Expect(fake.calls).To(Equal([]string{"list:closed", "close:closed", "unpair:closed", "list:closed", "password:closed"}))
 		finish("parked")
 		Expect(opened("parked")).To(BeTrue())
 		Expect(holds("parked", "ua-gus")).To(BeTrue())
 	})
 
-	It("changes the admin password a former owner could read, before reopening", func() {
-		watched = "rotated"
-		// The web UI published: the owner Role reads the admin Secret.
-		webUI := func(d *vdiv1alpha1.VdiInstance) { d.Spec.Expose.WebUI = ptr.To(true) }
-		ready("rotated", "ua-lou", webUI)
-		old := string(adminSecret("rotated").Data[adminPasswordKey])
-		fake.password = old
-		lou := userClient("ua-lou")
-		Eventually(func() error {
-			return lou.Get(ctx, key("rotated-sunshine-admin"), &corev1.Secret{})
-		}, "20s", "200ms").Should(Succeed())
-
-		adopt("rotated", "ua-max", webUI)
-		fake.calls = nil
-		pass("rotated")
-		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
-		secret := adminSecret("rotated")
-		now := string(secret.Data[adminPasswordKey])
-		Expect(now).NotTo(Equal(old))
-		Expect(secret.Data).NotTo(HaveKey(adminPendingKey))
-		Expect(fake.password).To(Equal(now))
-		refused(old)
-		finish("rotated")
-		Expect(holds("rotated", "ua-max")).To(BeTrue())
-		// Revoked on the first pass, before the new password existed.
-		Eventually(func() error {
-			return lou.Get(ctx, key("rotated-sunshine-admin"), &corev1.Secret{})
-		}, "20s", "200ms").Should(WithTransform(apierrors.IsForbidden, BeTrue()))
-	})
-
 	It("reuses a pending password Sunshine never got, after a crash", func() {
 		watched = "crash-before"
-		ready("crash-before", "ua-ned")
+		ready("crash-before", "")
 		old := string(adminSecret("crash-before").Data[adminPasswordKey])
 		fake.password = old
-		adopt("crash-before", "ua-ola")
-		// The pending password is stored, and Sunshine never gets it.
+		pairedByHand()
+		set("crash-before", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-ola" })
+		// Unpaired, the pending password stored, and Sunshine never gets it.
 		fake.changeErr = errors.New("connection reset")
 		pass("crash-before")
+		Expect(fake.paired).To(BeEmpty())
 		secret := adminSecret("crash-before")
 		Expect(string(secret.Data[adminPasswordKey])).To(Equal(old))
 		pending := string(secret.Data[adminPendingKey])
 		Expect(pending).NotTo(BeEmpty())
 		Expect(fake.password).To(Equal(old))
 		Expect(closed("crash-before")).To(BeTrue())
-		Expect(holds("crash-before", "ua-ned")).To(BeTrue())
 
+		// None to list now: the path still runs to its end.
 		fake.changeErr = nil
 		pass("crash-before")
 		secret = adminSecret("crash-before")
@@ -544,6 +565,7 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		Expect(secret.Data).NotTo(HaveKey(adminPendingKey))
 		Expect(fake.password).To(Equal(pending))
 		refused(old)
+		Expect(holds("crash-before", "ua-ola")).To(BeFalse())
 		finish("crash-before")
 		Expect(holds("crash-before", "ua-ola")).To(BeTrue())
 		Expect(opened("crash-before")).To(BeTrue())
@@ -593,47 +615,6 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		refused(old)
 	})
 
-	It("unpairs the clients someone paired by hand before a warm desktop's first holder", func() {
-		watched = "handed"
-		ready("handed", "")
-		pairedByHand()
-		set("handed", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-sam" })
-		fake.calls = nil
-		pass("handed")
-		Expect(fake.calls).To(Equal([]string{"list:open", "close:closed", "unpair:closed", "list:closed", "password:closed"}))
-		Expect(fake.paired).To(BeEmpty())
-		finish("handed")
-		Expect(holds("handed", "ua-sam")).To(BeTrue())
-		Expect(opened("handed")).To(BeTrue())
-	})
-
-	It("rotates and restarts a first owner's desktop whose retry lists no client", func() {
-		watched = "first-retry"
-		ready("first-retry", "")
-		old := string(adminSecret("first-retry").Data[adminPasswordKey])
-		fake.password = old
-		pairedByHand()
-		set("first-retry", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-ike" })
-		// Unpaired, then the password change fails.
-		fake.changeErr = errors.New("connection reset")
-		pass("first-retry")
-		Expect(fake.paired).To(BeEmpty())
-		Expect(unpairCondition("first-retry").Reason).To(Equal(reasonAdminAPIFailed))
-
-		// None to list now: the path still runs to its end.
-		fake.changeErr = nil
-		fake.calls = nil
-		pass("first-retry")
-		Expect(fake.calls).To(ContainElements("close:closed", "unpair:closed", "password:closed"))
-		Expect(string(adminSecret("first-retry").Data[adminPasswordKey])).NotTo(Equal(old))
-		refused(old)
-		Expect(closed("first-retry")).To(BeTrue())
-		Expect(holds("first-retry", "ua-ike")).To(BeFalse())
-		finish("first-retry")
-		Expect(holds("first-retry", "ua-ike")).To(BeTrue())
-		Expect(opened("first-retry")).To(BeTrue())
-	})
-
 	It("keeps a stopped desktop given its first owner closed until it runs and its clients are listed", func() {
 		watched = "first-parked"
 		ready("first-parked", "")
@@ -678,13 +659,13 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		Expect(desktop("first-classless").Status.ClientsOf).To(BeEmpty())
 	})
 
-	It("lets the new owner read the admin Secret only once the unpair is done", func() {
+	It("lets the owner read the admin Secret only once the unpair is done", func() {
 		watched = "granted"
-		webUI := func(d *vdiv1alpha1.VdiInstance) { d.Spec.Expose.WebUI = ptr.To(true) }
-		ready("granted", "ua-vic", webUI)
+		ready("granted", "", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Expose.WebUI = ptr.To(true) })
 		fake.password = string(adminSecret("granted").Data[adminPasswordKey])
+		pairedByHand()
 		fake.unpairErr = errors.New("unpair refused")
-		adopt("granted", "ua-wes", webUI)
+		set("granted", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-wes" })
 		pass("granted")
 		pass("granted")
 		wes := userClient("ua-wes")
@@ -756,40 +737,89 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		pair("lockout", "ua-cal")
 	})
 
-	It("unpairs and rotates a home a desktop deleted with orphans leaves to another of its name", func() {
+	It("refuses a home a desktop deleted with orphans left for another owner, until an admin deletes it", func() {
 		watched = "orph"
 		ready("orph", "ua-ann")
 		pair("orph", "ua-ann")
-		old := string(adminSecret("orph").Data[adminPasswordKey])
-		fake.password = old
-		home := &corev1.PersistentVolumeClaim{}
-		Expect(k8sClient.Get(ctx, key("orph-home"), home)).To(Succeed())
-		record, uid := home.Annotations[annotationClientsOf], home.UID
-		Expect(record).NotTo(BeEmpty())
-		Expect(record).NotTo(ContainSubstring("ua-ann"))
-
-		// Made again for ben; its first pass ends at a missing class.
-		adopt("orph", "ua-ben", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Image, d.Spec.ClassName = "", "unpair-missing" })
 		pass("orph")
-		// Ann's clients, unnamed; her pod admits nobody, her binding is gone.
-		Expect(desktop("orph").Status.ClientsOf).To(Equal(record))
-		Expect(policy("orph").Ingress).To(BeEmpty())
-		err := k8sClient.Get(ctx, key("orph-owner"), &rbacv1.RoleBinding{})
-		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+		Expect(home("orph").Annotations[annotationClientsOf]).NotTo(Or(BeEmpty(), ContainSubstring("ua-ann")))
+		former := adminSecret("orph").Data
 
-		set("orph", func(d *vdiv1alpha1.VdiInstance) { d.Spec.ClassName, d.Spec.Image = "", testImage })
+		adopt("orph", "ua-ben")
+		left := home("orph").ResourceVersion
+		dep, secret := deployment("orph").ResourceVersion, adminSecret("orph").ResourceVersion
+		fake.calls = nil
+		for range 2 {
+			Expect(pass("orph").RequeueAfter).To(BeNumerically(">", 0))
+			refusedHome("orph")
+		}
+		// Nothing of ann's desktop taken, nothing asked of its Sunshine.
+		Expect(home("orph").ResourceVersion).To(Equal(left))
+		Expect(deployment("orph").ResourceVersion).To(Equal(dep))
+		Expect(adminSecret("orph").ResourceVersion).To(Equal(secret))
+		Expect(fake.calls).To(BeEmpty())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("orph-owner"), &rbacv1.RoleBinding{}))).To(BeTrue())
+		expectNameless("orph", "ua-ann")
+
+		uid := home("orph").UID
+		deleteLeft(ns, "orph")
+		pass("orph")
+		startPod("orph")
 		fake.calls = nil
 		pass("orph")
-		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
-		finish("orph")
+		// A fresh home, theirs at once.
+		Expect(home("orph").UID).NotTo(Equal(uid))
+		Expect(fake.calls).To(BeEmpty())
 		Expect(holds("orph", "ua-ben")).To(BeTrue())
-		Expect(fake.paired).To(BeEmpty())
-		Expect(string(adminSecret("orph").Data[adminPasswordKey])).NotTo(Equal(old))
-		refused(old)
-		pass("orph")
-		Expect(k8sClient.Get(ctx, key("orph-home"), home)).To(Succeed())
-		Expect(home.UID).To(Equal(uid))
-		Expect(home.Annotations[annotationClientsOf]).NotTo(Or(BeEmpty(), Equal(record)))
+		Expect(opened("orph")).To(BeTrue())
+		Expect(desktop("orph").Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
+		// ann may have read the password and the key: neither stays.
+		now := adminSecret("orph").Data
+		Expect(now[adminPasswordKey]).NotTo(Equal(former[adminPasswordKey]))
+		Expect(now[clientsKeyKey]).NotTo(Equal(former[clientsKeyKey]))
+	})
+
+	It("takes back a home its own owner left, with no unpair and no restart", func() {
+		watched = "own"
+		ready("own", "ua-cy")
+		pair("own", "ua-cy")
+		pass("own")
+		uid := home("own").UID
+		dep := deployment("own")
+
+		adopt("own", "ua-cy")
+		fake.calls = nil
+		pass("own")
+		Expect(fake.calls).To(BeEmpty())
+		Expect(fake.paired).NotTo(BeEmpty())
+		Expect(holds("own", "ua-cy")).To(BeTrue())
+		Expect(opened("own")).To(BeTrue())
+		Expect(desktop("own").Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
+		taken := home("own")
+		Expect(taken.UID).To(Equal(uid))
+		Expect(metav1.IsControlledBy(taken, desktop("own"))).To(BeTrue())
+		Expect(deployment("own").Generation).To(Equal(dep.Generation))
+	})
+
+	It("refuses a marked home whose key is gone", func() {
+		watched = "keyless"
+		ready("keyless", "ua-dov")
+		pass("keyless")
+		deleteWithOrphans(ns, "keyless")
+		Expect(k8sClient.Delete(ctx, adminSecret("keyless"))).To(Succeed())
+		Expect(k8sClient.Create(ctx, newDesktop("keyless", "ua-dov"))).To(Succeed())
+		pass("keyless")
+		refusedHome("keyless")
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("keyless-sunshine-admin"), &corev1.Secret{}))).To(BeTrue())
+	})
+
+	It("refuses a marked home to a desktop with no owner", func() {
+		watched = "ownerless"
+		ready("ownerless", "ua-eli")
+		pass("ownerless")
+		adopt("ownerless", "")
+		pass("ownerless")
+		refusedHome("ownerless")
 	})
 
 	It("lists the clients of an adopted home no owner recorded before its owner takes it", func() {
@@ -807,30 +837,4 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		Expect(holds("unrecorded", "ua-cid")).To(BeTrue())
 	})
 
-	It("names no former owner on the desktop or its home, during the unpair or after", func() {
-		watched = "nameless"
-		webUI := func(d *vdiv1alpha1.VdiInstance) { d.Spec.Expose.WebUI = ptr.To(true) }
-		ready("nameless", "ua-dora", webUI)
-		pair("nameless", "ua-dora")
-		pass("nameless")
-		former := desktop("nameless").Status.ClientsOf
-		formerKey := string(adminSecret("nameless").Data[clientsKeyKey])
-		adopt("nameless", "ua-erik", webUI)
-		fake.unpairErr = errors.New("unpair refused")
-		pass("nameless")
-		Expect(desktop("nameless").Status.ClientsOf).To(Equal(former))
-		expectNameless("nameless", "ua-dora")
-		fake.unpairErr = nil
-		pass("nameless")
-		expectNameless("nameless", "ua-dora")
-		finish("nameless")
-		pass("nameless")
-		Expect(holds("nameless", "ua-erik")).To(BeTrue())
-		expectNameless("nameless", "ua-dora")
-		// A new key: the new owner, who reads it now, cannot test names
-		// against the mark they saw during the unpair.
-		key := adminSecret("nameless").Data[clientsKeyKey]
-		Expect(string(key)).NotTo(Equal(formerKey))
-		Expect(clientsMark(key, "ua-dora")).NotTo(Equal(former))
-	})
 })

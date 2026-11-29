@@ -39,11 +39,12 @@ import (
 )
 
 // Sunshine keeps the clients it paired in the home: unremoved, they
-// stream and control the owner's sessions. spec.owner is set once, so
-// a home holds clients its owner did not pair in two cases alone: a
-// first owner, on a desktop someone paired clients on by hand, and a
-// desktop made again on the home one of its name, deleted with
-// orphans, left.
+// stream and control the owner's sessions. spec.owner is set once, and
+// a home a desktop of this name, deleted with orphans, left goes to its
+// own owner alone, so a first owner, on a desktop someone paired
+// clients on by hand, is the one way to clients its owner did not
+// pair. A mark that changed with the admin Secret's key is another:
+// whose clients they are is then unknown.
 
 // unpairing says whether the desktop is closed to clients: Sunshine may
 // hold others than the owner's. mark is the owner's, clientsMark.
@@ -69,32 +70,20 @@ func firstOwner(vdi *vdiv1alpha1.VdiInstance) bool {
 }
 
 // closeToFormerClients runs before any step that may end the pass
-// early: a missing class would leave the former owner's clients
-// streaming.
+// early: a missing class would leave those clients streaming.
 func (r *VdiInstanceReconciler) closeToFormerClients(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, mark string,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, mark string, unmarkedHome bool,
 ) error {
 	st := &vdi.Status
-	if st.ClientsOf == "" && meta.FindStatusCondition(st.Conditions, ConditionUnpairPending) == nil {
-		clientsOf, adopting, known, err := r.adoptedClients(ctx, vdi)
-		switch {
-		case err != nil:
-			return err
-		case adopting && known:
-			before := vdi.DeepCopy()
-			st.ClientsOf = clientsOf
-			if err := r.Status().Patch(ctx, vdi, client.MergeFrom(before)); err != nil {
-				return err
-			}
-		case adopting && firstOwner(vdi):
-			// A home no owner recorded: someone may have paired clients by hand.
-			setCondition(vdi, ConditionUnpairPending, true, "ClientsUnlisted", closedToClients)
-		}
+	if unmarkedHome && firstOwner(vdi) && meta.FindStatusCondition(st.Conditions, ConditionUnpairPending) == nil {
+		// A home no owner recorded: someone may have paired clients by hand.
+		setCondition(vdi, ConditionUnpairPending, true, "ClientsUnlisted", closedToClients)
 	}
 	if firstOwner(vdi) && meta.FindStatusCondition(st.Conditions, ConditionUnpairPending) == nil {
 		// No pass of this operator wrote the condition: a new desktop, whose
-		// Sunshine never ran, or one from before clientsOf, whose clients
-		// are its owner's. Stored at once, so no pass takes a later owner.
+		// Sunshine never ran, one on a home its owner left, or one from
+		// before clientsOf: the clients are its owner's. Stored at once,
+		// so no pass takes a later owner.
 		before := vdi.DeepCopy()
 		st.ClientsOf = mark
 		return r.Status().Patch(ctx, vdi, client.MergeFrom(before))
@@ -111,16 +100,17 @@ func (r *VdiInstanceReconciler) closeToFormerClients(
 	}
 	// A later step's reason stays: it says why the desktop is still closed.
 	if !meta.IsStatusConditionTrue(st.Conditions, ConditionUnpairPending) {
-		setCondition(vdi, ConditionUnpairPending, true, "FormerOwnerClients", closedToClients)
+		setCondition(vdi, ConditionUnpairPending, true, "ClientsUnknown", closedToClients)
 	}
 	return r.writeNetworkPolicy(ctx, vdi, closedPolicy(vdi.Name, st.BasePort, r.ProbeExternal, r.ManagerNamespace))
 }
 
 const (
-	closedToClients      = "closed to clients until the former owner's are unpaired"
-	restartingToClients  = closedToClients + ": restarting the desktop, the former owner's programs end with its pod"
+	closedToClients      = "closed to clients until every paired one is unpaired"
+	restartingToClients  = closedToClients + ": restarting the desktop, programs a client left end with its pod"
 	reasonAdminAPIFailed = "AdminAPIFailed"
 	reasonRestarting     = "Restarting"
+	reasonHomeRefused    = "HomeRefused"
 	annotationUnpaired   = "vdi.desku.be/unpaired"
 )
 
@@ -173,11 +163,11 @@ func (r *VdiInstanceReconciler) unpairFormerClients(
 	return result, nil
 }
 
-// unpair says why the former owner's clients are still there, nothing
+// unpair says why clients paired before are still there, nothing
 // once they are gone, and when to look again, zero to wait for the
 // pod's events. The desktop's condition gets no error text: it may hold
 // the pod IP, and Argo CD shows it past RBAC; the log gets it.
-// Closing the app ends the stream, not the former owner's programs:
+// Closing the app ends the stream, not the programs a client started:
 // they run on as the desktop user, and could watch the next screen,
 // pair a client through the admin API on 127.0.0.1, or rewrite the
 // app list. So the pod restarts, after the password changed, and the
@@ -195,7 +185,7 @@ func (r *VdiInstanceReconciler) unpair(
 	}
 	api, why, detail := r.adminAPI(ctx, vdi)
 	if api == nil {
-		log.Info("cannot unpair the former owner's clients", "cause", detail)
+		log.Info("cannot unpair Sunshine's clients", "cause", detail)
 		return reasonAdminAPIFailed, closedToClients + ": " + why, requeueStarting, nil
 	}
 	if firstOwner(vdi) {
@@ -227,20 +217,20 @@ func (r *VdiInstanceReconciler) unpair(
 		{"unpairing", api.UnpairAll},
 	} {
 		if err := step.do(ctx); err != nil {
-			log.Info("cannot unpair the former owner's clients", "step", step.what, "cause", err.Error())
+			log.Info("cannot unpair Sunshine's clients", "step", step.what, "cause", err.Error())
 			return reasonAdminAPIFailed, closedToClients + ": " + step.what + " failed, retrying", requeueStarting, nil
 		}
 	}
 	if reason, message := unpairedAll(ctx, api, log); reason != "" {
 		return reason, message, requeueStarting, nil
 	}
-	// Still closed: the former owner, who may have read the password with
-	// the web UI on, could pair a client through it once open.
+	// Still closed: whoever read the password before, with the web UI on,
+	// could pair a client through it once open.
 	if err := r.rotateAdminPassword(ctx, vdi, api); err != nil {
 		log.Info("cannot change the admin password", "cause", err.Error())
 		return reasonAdminAPIFailed, closedToClients + ": changing the admin password failed, retrying", requeueStarting, nil
 	}
-	log.Info("unpaired the former owner's clients, and changed the admin password: restarting the desktop")
+	log.Info("unpaired Sunshine's clients, and changed the admin password: restarting the desktop")
 	return reasonRestarting, restartingToClients, time.Second, nil
 }
 
@@ -248,7 +238,7 @@ func (r *VdiInstanceReconciler) unpair(
 func unpairedAll(ctx context.Context, api PairingClient, log logr.Logger) (reason, message string) {
 	clients, err := api.PairedClients(ctx)
 	if err != nil {
-		log.Info("cannot unpair the former owner's clients", "step", "listing clients", "cause", err.Error())
+		log.Info("cannot unpair Sunshine's clients", "step", "listing clients", "cause", err.Error())
 		return reasonAdminAPIFailed, closedToClients + ": listing clients failed, retrying"
 	}
 	if len(clients) > 0 {
@@ -325,14 +315,12 @@ func stampUnpair(vdi *vdiv1alpha1.VdiInstance, template *corev1.PodTemplateSpec)
 	return true
 }
 
-// Whose clients Sunshine holds is never a name: the new owner, Argo CD
-// viewers of a declared desktop, and whoever may read the namespace's
-// volumes would read it. A keyed hash of the owner, the key in the
-// admin Secret, which a rotation changes too: a new owner who noted
-// the former mark cannot test names against it with the key they get.
-// The home records the same mark: it, and Sunshine's state with it,
-// outlives a desktop deleted with orphans, and one of the same name
-// adopts it.
+// Whose clients Sunshine holds is never a name: Argo CD viewers of a
+// declared desktop, and whoever may read the namespace's volumes, would
+// read it. A keyed hash of the owner, the key in the admin Secret. The
+// home records the same mark: it outlives a desktop deleted with
+// orphans, and tells whether one made again under its name is for the
+// same owner.
 const (
 	annotationClientsOf = "vdi.desku.be/clients-of"
 	clientsKeyKey       = "clients-key"
@@ -352,7 +340,7 @@ func clientsMark(key []byte, owner string) string {
 }
 
 // recordClients writes on the home whose clients it holds, once the
-// desktop is open: during an unpair it keeps the former owner's.
+// desktop is open: during an unpair the record stays as it was.
 func recordClients(vdi *vdiv1alpha1.VdiInstance, pvc *corev1.PersistentVolumeClaim, mark string) {
 	if !settled(vdi, mark) {
 		return
@@ -367,21 +355,99 @@ func recordClients(vdi *vdiv1alpha1.VdiInstance, pvc *corev1.PersistentVolumeCla
 	pvc.Annotations[annotationClientsOf] = vdi.Status.ClientsOf
 }
 
-// adoptedClients reads, on the first pass, a home a former desktop of
-// this name left: the mark it records, and whether there is one. The
-// owner's own mark makes the clients theirs; another, or one made with
-// a key since lost, differs from the owner's and runs the full path.
-func (r *VdiInstanceReconciler) adoptedClients(
+// homeFate is what a pass does with the home under its desktop's name.
+type homeFate int
+
+const (
+	// homeOwn: its own, one its own owner left, or one a deleted desktop
+	// still controls, which ensureHome reports.
+	homeOwn homeFate = iota
+	// homeNone: none yet, a fresh one to make.
+	homeNone
+	// homeUnmarked: one a former desktop left with no mark, taken.
+	homeUnmarked
+	// homeRefused: one a former desktop left for another.
+	homeRefused
+)
+
+// takeHome opens a pass: it revokes a former owner, says what the home
+// is, and, unless refused, returns the key marks are made with.
+// Revoking first: it needs no key, and a Secret a replaced desktop still
+// controls ends the pass at ensureAdminSecret.
+func (r *VdiInstanceReconciler) takeHome(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
-) (clientsOf string, adopting, known bool, err error) {
-	pvc := &corev1.PersistentVolumeClaim{}
-	err = r.Get(ctx, client.ObjectKey{Name: homeClaimName(vdi), Namespace: vdi.Namespace}, pvc)
-	if apierrors.IsNotFound(err) || (err == nil && metav1.IsControlledBy(pvc, vdi)) {
-		return "", false, false, nil
+) (home homeFate, key []byte, err error) {
+	if err := r.revokeFormerOwner(ctx, vdi); err != nil {
+		return homeOwn, nil, err
 	}
-	if err != nil {
-		return "", false, false, err
+	if home, err = r.formerHome(ctx, vdi); err != nil || home == homeRefused {
+		return home, nil, err
+	}
+	key, err = r.ensureAdminSecret(ctx, vdi, home == homeNone)
+	return home, key, err
+}
+
+// formerHome reads the home a desktop of this name, deleted with
+// orphans, may have left. Its files, autostart entries, user units and
+// paired clients would all run in the owner's session: only the owner
+// whose mark it records takes it. Another's mark, one made with a key
+// since lost, and any mark to a desktop with no owner: refused. An
+// unmarked one is taken, its clients listed first when owned.
+// Past the cache until a full pass: a manager before labels left it
+// unlabeled.
+func (r *VdiInstanceReconciler) formerHome(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) (homeFate, error) {
+	var read client.Reader = r.Client
+	if vdi.Status.ObservedGeneration == 0 {
+		read = cacheThenAPI{Client: r.Client, api: r.reader()}
+	}
+	pvc := &corev1.PersistentVolumeClaim{}
+	err := read.Get(ctx, client.ObjectKey{Name: homeClaimName(vdi), Namespace: vdi.Namespace}, pvc)
+	switch {
+	case apierrors.IsNotFound(err):
+		return homeNone, nil
+	case err != nil:
+		return homeOwn, err
+	case metav1.GetControllerOf(pvc) != nil:
+		return homeOwn, nil
 	}
 	record := pvc.Annotations[annotationClientsOf]
-	return record, true, record != "", nil
+	if record == "" {
+		return homeUnmarked, nil
+	}
+	secret := &corev1.Secret{}
+	err = read.Get(ctx, client.ObjectKey{Name: adminSecretName(vdi), Namespace: vdi.Namespace}, secret)
+	if client.IgnoreNotFound(err) != nil {
+		return homeOwn, err
+	}
+	key := secret.Data[clientsKeyKey]
+	if vdi.Spec.Owner != "" && len(key) > 0 && record == clientsMark(key, vdi.Spec.Owner) {
+		return homeOwn, nil
+	}
+	return homeRefused, nil
+}
+
+// refuseHome closes the desktop and makes nothing: no Deployment, the
+// home and the admin Secret untouched. Its claims still learn where they
+// stand. The status names no person.
+func (r *VdiInstanceReconciler) refuseHome(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) (ctrl.Result, error) {
+	claim, err := r.desktopClaim(ctx, vdi)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	recordStop(vdi, claim)
+	// A former pod may still run on the home: the policy selects it too.
+	closed := closedPolicy(vdi.Name, vdi.Status.BasePort, r.ProbeExternal, r.ManagerNamespace)
+	if err := r.writeNetworkPolicy(ctx, vdi, closed); err != nil {
+		return ctrl.Result{}, err
+	}
+	setCondition(vdi, ConditionPodReady, false, reasonHomeRefused, "home "+homeClaimName(vdi)+
+		", left by a former desktop of this name, is not known to be its owner's: delete it, and Deployment "+
+		vdi.Name+" if it still mounts it, for a fresh home, or make the desktop again for its owner")
+	setCondition(vdi, ConditionReady, false, reasonHomeRefused, "")
+	vdi.Status.Phase = vdiv1alpha1.PhaseFailed
+	if err := r.Status().Update(ctx, vdi); err != nil {
+		return ctrl.Result{}, err
+	}
+	// Deleting an orphaned home wakes no desktop.
+	return ctrl.Result{RequeueAfter: requeueReady}, nil
 }

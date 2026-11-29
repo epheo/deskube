@@ -321,15 +321,15 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		Expect(subjects("moving-desk-owner")).To(ConsistOf(HaveField("Name", "declared-ada")))
 		Expect(subjects("moving-desk-owner-claim")).To(ConsistOf(HaveField("Name", "declared-ada")))
 
-		// Made again for ben on what it left. The pass stops at the missing
-		// class, before the owner's RBAC.
+		// Made again for ben on what it left. ada's home ends the pass first,
+		// before the owner's RBAC.
 		deleteWithOrphans(ns, "moving-desk")
 		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
 			ObjectMeta: metav1.ObjectMeta{Name: "moving-desk", Namespace: ns},
 			Spec:       vdiv1alpha1.VdiInstanceSpec{ClassName: "declared-gone", Owner: "declared-ben"},
 		})).To(Succeed())
 		pass("moving-desk")
-		Expect(desktop("moving-desk").Status.Conditions).To(ContainElement(HaveField("Reason", "ClassNotFound")))
+		Expect(desktop("moving-desk").Status.Conditions).To(ContainElement(HaveField("Reason", reasonHomeRefused)))
 		Expect(subjects("moving-desk-owner")).To(BeEmpty())
 		Expect(subjects("moving-desk-owner-claim")).To(BeEmpty())
 		Eventually(func() error {
@@ -337,6 +337,13 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		}, "20s", "200ms").Should(WithTransform(apierrors.IsForbidden, BeTrue()))
 		Expect(status("ada-moving")).To(Equal(refused("only the owner of VdiInstance moving-desk may claim it")))
 		Expect(dora.Delete(ctx, onDesk("ada-moving", "", ""))).To(Succeed())
+
+		// Her home gone, the missing class ends it.
+		deleteLeft(ns, "moving-desk")
+		pass("moving-desk")
+		Expect(desktop("moving-desk").Status.Conditions).To(ContainElement(HaveField("Reason", "ClassNotFound")))
+		Expect(subjects("moving-desk-owner")).To(BeEmpty())
+		Expect(subjects("moving-desk-owner-claim")).To(BeEmpty())
 
 		d := desktop("moving-desk")
 		d.Spec.ClassName = moving.Name

@@ -111,7 +111,7 @@ func (r *VdiInstanceReconciler) adoptPendingPassword(ctx context.Context, secret
 	return r.Update(ctx, secret)
 }
 
-// rotateAdminPassword gives Sunshine a password the former owner never
+// rotateAdminPassword gives Sunshine a password no one before the owner
 // read: pending first in the Secret, then in Sunshine, then current. A
 // crash before Sunshine has it leaves pending to reuse; one after,
 // adminLogin finds Sunshine refusing the current and takes pending.
@@ -138,13 +138,6 @@ func (r *VdiInstanceReconciler) rotateAdminPassword(
 	if err := api.ChangePassword(ctx, string(pending)); err != nil {
 		return err
 	}
-	// The clients' key changes with it: the new owner gets this Secret,
-	// and must not test names against the former owner's mark.
-	clientsKey, err := newAdminPassword()
-	if err != nil {
-		return err
-	}
-	secret.Data[clientsKeyKey] = clientsKey
 	return r.adoptPendingPassword(ctx, secret)
 }
 

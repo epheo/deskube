@@ -173,15 +173,16 @@ func (r *VdiInstanceReconciler) reconcile(
 ) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
 
-	// First: its key marks whose clients Sunshine holds, compared from
-	// the first step on.
-	clientsKey, err := r.ensureAdminSecret(ctx, vdi)
+	home, clientsKey, err := r.takeHome(ctx, vdi)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	if home == homeRefused {
+		return r.refuseHome(ctx, vdi)
+	}
 	mark := clientsMark(clientsKey, vdi.Spec.Owner)
 	// Before the class: a desktop whose class went away still stops.
-	claim, err := r.beginPass(ctx, vdi, mark)
+	claim, err := r.beginPass(ctx, vdi, mark, home == homeUnmarked)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -406,12 +407,16 @@ func (r *VdiInstanceReconciler) reader() client.Reader {
 }
 
 // ensureAdminSecret returns the key the home's record of whose clients
-// it holds is made with.
-func (r *VdiInstanceReconciler) ensureAdminSecret(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) ([]byte, error) {
+// it holds is made with. freshHome: the home is yet to be made. One a
+// former desktop of this name left then gets a new password and key:
+// its owner may have read them, and the new Sunshine would start on it.
+func (r *VdiInstanceReconciler) ensureAdminSecret(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, freshHome bool,
+) ([]byte, error) {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: adminSecretName(vdi), Namespace: vdi.Namespace}}
 	_, err := r.createOrUpdate(ctx, secret, func() error {
 		labelManaged(secret, vdi.Name)
-		if secret.Data == nil {
+		if secret.Data == nil || (freshHome && !metav1.IsControlledBy(secret, vdi)) {
 			secret.Data = map[string][]byte{}
 		}
 		if len(secret.Data[adminPasswordKey]) == 0 {
@@ -449,9 +454,10 @@ func (r *VdiInstanceReconciler) ensureHome(
 		}
 		labelManaged(pvc, vdi.Name)
 		recordClients(vdi, pvc, mark)
-		// A bound claim accepts next to no change.
+		// A bound claim accepts next to no change. One a former desktop
+		// left becomes this one's, and goes with it.
 		if pvc.UID != "" {
-			return nil
+			return controllerutil.SetControllerReference(vdi, pvc, r.Scheme)
 		}
 		pvc.Spec = corev1.PersistentVolumeClaimSpec{
 			AccessModes:      []corev1.PersistentVolumeAccessMode{corev1.ReadWriteOnce},

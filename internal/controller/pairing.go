@@ -254,7 +254,7 @@ func (r *VdiInstanceReconciler) stepPairing(
 		return 0, ""
 	}
 	if unpairing(vdi, mark) {
-		setPairing(st, vdiv1alpha1.PairingPending, "waiting for the former owner's clients to be removed")
+		setPairing(st, vdiv1alpha1.PairingPending, "waiting for every paired client to be removed")
 		return left, ""
 	}
 	if vdi.Status.Phase != vdiv1alpha1.PhaseReady {
