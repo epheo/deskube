@@ -58,13 +58,16 @@ type Desks interface {
 
 // Config is what the pages need.
 type Config struct {
-	Title    string
-	Keys     *auth.Keys
-	Store    *auth.Store
-	Reviewer auth.Reviewer
-	Desks    Desks
-	Hub      *play.Hub
-	Flows    []*auth.Flow
+	Title string
+	Keys  *auth.Keys
+	Store *auth.Store
+	// Reviewer says who a flow's token is; PasteReviewer a pasted one's,
+	// on a budget of its own.
+	Reviewer      auth.Reviewer
+	PasteReviewer auth.Reviewer
+	Desks         Desks
+	Hub           *play.Hub
+	Flows         []*auth.Flow
 	// Paste offers signing in with a pasted token, for admins and tests.
 	Paste bool
 	// PublicURL is the door's address as browsers use it; empty takes

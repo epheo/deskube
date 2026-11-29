@@ -235,7 +235,7 @@ spec:
               pasteToken:
                 description: |-
                   PasteToken offers signing in with a pasted token, for admins and
-                  tests. On when unset.
+                  tests. When unset, on only while neither oauth nor oidc is set.
                 type: boolean
               publicURL:
                 description: |-

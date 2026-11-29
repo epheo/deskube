@@ -84,7 +84,10 @@ type Grant struct {
 	Expiry  time.Time
 	Refresh string
 	// Renew trades Refresh for the next grant; nil when nothing renews.
+	// Failing, it may still return the Refresh the issuer rotated to.
 	Renew func(ctx context.Context, refresh string) (Grant, error)
+	// Revoke asks the issuer to revoke the grant; nil when it cannot.
+	Revoke func(ctx context.Context, g Grant) error
 }
 
 func (g Grant) renews() bool { return g.Renew != nil && g.Refresh != "" }
@@ -177,6 +180,14 @@ func (s *Session) renew(ctx context.Context) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	next, err := g.Renew(rctx, g.Refresh)
+	if next.Refresh != "" && next.Refresh != g.Refresh && !errors.Is(err, ErrGrantEnded) {
+		// Kept at once: an issuer that rotates its refresh tokens took
+		// the old one back, and a review that fails below must not lose
+		// the new one.
+		s.mu.Lock()
+		s.grant.Refresh = next.Refresh
+		s.mu.Unlock()
+	}
 	if err == nil {
 		// A renewal must name the same person: the cache of rights and
 		// every check before it were for them.
@@ -202,13 +213,30 @@ func (s *Session) renew(ctx context.Context) {
 	if next.Renew == nil {
 		next.Renew = g.Renew
 	}
-	if next.Refresh == "" {
-		next.Refresh = g.Refresh
+	if next.Revoke == nil {
+		next.Revoke = g.Revoke
 	}
 	s.mu.Lock()
+	if next.Refresh == "" {
+		next.Refresh = s.grant.Refresh
+	}
 	s.grant = next
 	s.renewAt = renewAt(s.store.now(), next.Expiry)
 	s.mu.Unlock()
+}
+
+// Revoke asks the issuer to revoke the session's grant, where it can:
+// on sign-out, so the token the door held dies with the session.
+func (s *Session) Revoke(ctx context.Context) {
+	s.mu.Lock()
+	g := s.grant
+	s.mu.Unlock()
+	if g.Revoke == nil {
+		return
+	}
+	if err := g.Revoke(ctx, g); err != nil {
+		log.Printf("door: revoking a signed-out session's token: %v", err)
+	}
 }
 
 // renewAt is three quarters into a token's life, so a renewal that

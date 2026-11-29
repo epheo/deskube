@@ -17,11 +17,13 @@ limitations under the License.
 package web
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/epheo/deskube/cmd/door/internal/auth"
 )
@@ -76,7 +78,11 @@ func (s *Server) paste(w http.ResponseWriter, r *http.Request) {
 	}
 	token := strings.TrimSpace(r.PostFormValue("token"))
 	prior, _ := s.cfg.Store.FromRequest(r)
-	s.signedIn(w, r, auth.MethodToken, auth.PastedGrant(token), ret, popup, prior)
+	reviewer := s.cfg.PasteReviewer
+	if reviewer == nil {
+		reviewer = s.cfg.Reviewer
+	}
+	s.signedIn(w, r, reviewer, auth.MethodToken, auth.PastedGrant(token), ret, popup, prior)
 }
 
 func (s *Server) flow(key string) *auth.Flow {
@@ -134,7 +140,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	if cb.Session != "" {
 		prior = s.cfg.Store.Get(cb.Session)
 	}
-	s.signedIn(w, r, method, g, cb.Return, cb.Popup, prior)
+	s.signedIn(w, r, s.cfg.Reviewer, method, g, cb.Return, cb.Popup, prior)
 }
 
 type continuePage struct {
@@ -146,10 +152,10 @@ type continuePage struct {
 // A new sign-in of the same person carries into their prior session, so
 // a stream they hold goes on.
 func (s *Server) signedIn(
-	w http.ResponseWriter, r *http.Request, method auth.Method, g auth.Grant, ret string, popup bool,
-	prior *auth.Session,
+	w http.ResponseWriter, r *http.Request, reviewer auth.Reviewer, method auth.Method, g auth.Grant,
+	ret string, popup bool, prior *auth.Session,
 ) {
-	user, err := s.cfg.Reviewer.Review(r.Context(), g.Token)
+	user, err := reviewer.Review(r.Context(), g.Token)
 	if err != nil {
 		why := "The door could not reach the cluster. Try again in a moment."
 		code := http.StatusBadGateway
@@ -184,6 +190,13 @@ func (s *Server) signedIn(
 
 func (s *Server) signOut(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	s.cfg.Store.End(sess, auth.SignedOut)
+	// The issuer revokes what it can, after the answer: a slow issuer
+	// must not hold a sign-out up.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		sess.Revoke(ctx)
+	}()
 	auth.ClearCookie(w)
 	http.Redirect(w, r, signInURL(auth.SignedOut, ""), http.StatusSeeOther)
 }
