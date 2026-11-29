@@ -44,7 +44,7 @@ type Bridges struct {
 	Address func(v *vdiv1alpha1.VdiInstance) string
 
 	mu    sync.Mutex
-	locks map[types.NamespacedName]*sync.Mutex
+	locks map[types.NamespacedName]*refLock
 }
 
 // ServiceAddress is the bridge's Service, read from the status and
@@ -112,25 +112,35 @@ type bridgeHost struct {
 }
 
 // lock serialises a desktop's host lookups: two adds make two hosts.
-func (b *Bridges) lock(v *vdiv1alpha1.VdiInstance) *sync.Mutex {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.locks == nil {
-		b.locks = map[types.NamespacedName]*sync.Mutex{}
-	}
+// Its entry goes once nobody holds it.
+func (b *Bridges) lock(v *vdiv1alpha1.VdiInstance) func() {
 	key := types.NamespacedName{Namespace: v.Namespace, Name: v.Name}
-	if b.locks[key] == nil {
-		b.locks[key] = &sync.Mutex{}
+	b.mu.Lock()
+	if b.locks == nil {
+		b.locks = map[types.NamespacedName]*refLock{}
 	}
-	return b.locks[key]
+	l := b.locks[key]
+	if l == nil {
+		l = &refLock{}
+		b.locks[key] = l
+	}
+	l.users++
+	b.mu.Unlock()
+	l.Lock()
+	return func() {
+		l.Unlock()
+		b.mu.Lock()
+		if l.users--; l.users == 0 {
+			delete(b.locks, key)
+		}
+		b.mu.Unlock()
+	}
 }
 
 // host is the owner's host on the bridge, Sunshine in the same pod,
 // added when the bridge has none.
 func (b *Bridges) host(ctx context.Context, v *vdiv1alpha1.VdiInstance) (bridgeHost, error) {
-	l := b.lock(v)
-	l.Lock()
-	defer l.Unlock()
+	defer b.lock(v)()
 	var list struct {
 		Hosts []bridgeHost `json:"hosts"`
 	}

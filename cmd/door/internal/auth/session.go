@@ -24,6 +24,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
@@ -47,6 +48,8 @@ const (
 	Expired   Reason = "expired"
 	Rejected  Reason = "rejected"
 	Replaced  Reason = "replaced"
+	// Crowded is the oldest of too many sessions of one person.
+	Crowded Reason = "crowded"
 	// Unknown is a cookie whose session this process never held: the
 	// door restarted since.
 	Unknown Reason = "restarted"
@@ -63,6 +66,8 @@ func (r Reason) Words() string {
 		return "The cluster no longer accepts your sign-in. Sign in again."
 	case Replaced:
 		return "Someone else signed in with this browser."
+	case Crowded:
+		return "You signed in too many times elsewhere, and this sign-in was the oldest. Sign in again."
 	case Unknown:
 		return "The door restarted, which ends every sign-in. Sign in again."
 	}
@@ -325,10 +330,26 @@ func (st *Store) Start(user string, method Method, g Grant) *Session {
 	s.renewAt = renewAt(now, g.Expiry)
 	st.mu.Lock()
 	st.live[s.ID] = s
+	var mine []*Session
+	for _, o := range st.live {
+		if o.User == user {
+			mine = append(mine, o)
+		}
+	}
 	st.mu.Unlock()
 	s.timer = time.AfterFunc(s.expiry.Sub(now), func() { st.End(s, Expired) })
+	// A sign-in loop of one person cannot fill the door's memory.
+	if len(mine) > maxSessionsPerUser {
+		slices.SortFunc(mine, func(a, b *Session) int { return a.Issued.Compare(b.Issued) })
+		for _, o := range mine[:len(mine)-maxSessionsPerUser] {
+			st.End(o, Crowded)
+		}
+	}
 	return s
 }
+
+// maxSessionsPerUser bounds one person's sessions, a browser each.
+const maxSessionsPerUser = 10
 
 // Extend carries a new sign-in of the same person into s: its streams
 // and links hold on.

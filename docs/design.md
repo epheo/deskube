@@ -1722,6 +1722,15 @@ none. RBAC and the policies of `config/policy` decide, as for `oc`.
 - HTTP/1.1 only: ReverseProxy relays a WebSocket by hijacking the
   connection, which HTTP/2 has not.
 - An ended link keeps its reason 10 minutes, for the player to say.
+- The sweep of lapses and ceilings ticks each second, apart from the
+  re-checks: N links behind one slow answer once outlived their link.
+  Re-checks run 16 at a time.
+- One WebSocket per link, 4 per person, 8 links per person, 10 sessions
+  per person: the oldest goes. The pairing and host locks are counted
+  and leave their maps when free.
+- `/play` is served before the mux: its path cleaning answered a 301
+  of its own, without the sandbox. Dot segments are refused instead,
+  escaped ones too: the bridge would step past its prefix.
 
 ### The bridge
 

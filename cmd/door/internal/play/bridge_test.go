@@ -156,6 +156,11 @@ func TestBridges(t *testing.T) {
 	if err != nil || entry != "stream.html?appId=881448767&dataTransport=websocket&hostId=7" {
 		t.Fatalf("Entry = %q, %v", entry, err)
 	}
+	b.mu.Lock()
+	if len(b.locks) != 0 {
+		t.Errorf("%d host locks left: the map grows with every desktop", len(b.locks))
+	}
+	b.mu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, u := range m.users {
