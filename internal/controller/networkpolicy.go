@@ -78,11 +78,17 @@ func closedPolicy(
 	if !probeExternal {
 		rule.From = managerPeers(managerNamespace)
 	}
-	return networkingv1.NetworkPolicySpec{
+	spec := networkingv1.NetworkPolicySpec{
 		PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{labelInstance: instance}},
 		PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeIngress},
 		Ingress:     []networkingv1.NetworkPolicyIngressRule{rule},
 	}
+	// No window yet, a pod of a desktop this one replaced may still run
+	// on the old one: nothing gets in.
+	if base == 0 {
+		spec.Ingress = nil
+	}
+	return spec
 }
 
 func managerPeers(managerNamespace string) []networkingv1.NetworkPolicyPeer {

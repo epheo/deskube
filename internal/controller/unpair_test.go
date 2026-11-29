@@ -27,6 +27,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -657,5 +658,105 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		pass("lockout")
 		// The manager reaches Sunshine: the new owner pairs.
 		pair("lockout", "ua-cal")
+	})
+
+	It("unpairs and rotates a home a desktop deleted with orphans leaves to another of its name", func() {
+		watched = "orph"
+		ready("orph", "ua-ann")
+		pair("orph", "ua-ann")
+		old := string(adminSecret("orph").Data[adminPasswordKey])
+		fake.password = old
+		home := &corev1.PersistentVolumeClaim{}
+		Expect(k8sClient.Get(ctx, key("orph-home"), home)).To(Succeed())
+		record, uid := home.Annotations[annotationClientsOf], home.UID
+		Expect(record).NotTo(BeEmpty())
+		Expect(record).NotTo(ContainSubstring("ua-ann"))
+
+		Expect(k8sClient.Delete(ctx, desktop("orph"), client.PropagationPolicy(metav1.DeletePropagationOrphan))).
+			To(Succeed())
+		// envtest runs no garbage collector: the test orphans the children.
+		for _, list := range []client.ObjectList{
+			&appsv1.DeploymentList{}, &corev1.PersistentVolumeClaimList{}, &corev1.ServiceList{},
+			&corev1.SecretList{}, &networkingv1.NetworkPolicyList{}, &rbacv1.RoleList{}, &rbacv1.RoleBindingList{},
+		} {
+			Expect(k8sClient.List(ctx, list, client.InNamespace(ns), client.MatchingLabels{labelInstance: "orph"})).
+				To(Succeed())
+			items, err := meta.ExtractList(list)
+			Expect(err).NotTo(HaveOccurred())
+			for _, item := range items {
+				obj := item.(client.Object)
+				obj.SetOwnerReferences(nil)
+				Expect(k8sClient.Update(ctx, obj)).To(Succeed())
+			}
+		}
+		set("orph", func(d *vdiv1alpha1.VdiInstance) { d.Finalizers = nil })
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, key("orph"), &vdiv1alpha1.VdiInstance{}))
+		}, "10s", "100ms").Should(BeTrue())
+
+		// Made again for ben; its first pass ends at a missing class.
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "orph", Namespace: ns},
+			Spec: vdiv1alpha1.VdiInstanceSpec{
+				ClassName: "unpair-missing", Owner: "ua-ben",
+				Expose: vdiv1alpha1.ExposeSpec{
+					ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer},
+					Host:            "desk.example.org",
+				},
+			},
+		})).To(Succeed())
+		pass("orph")
+		// Ann's clients, unnamed; her pod admits nobody, her binding is gone.
+		Expect(desktop("orph").Status.ClientsOf).To(Equal(record))
+		Expect(policy("orph").Ingress).To(BeEmpty())
+		err := k8sClient.Get(ctx, key("orph-owner"), &rbacv1.RoleBinding{})
+		Expect(apierrors.IsNotFound(err)).To(BeTrue())
+
+		set("orph", func(d *vdiv1alpha1.VdiInstance) { d.Spec.ClassName, d.Spec.Image = "", testImage })
+		fake.calls = nil
+		pass("orph")
+		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
+		finish("orph")
+		d := desktop("orph")
+		Expect(d.Status.ClientsOf).To(Equal("ua-ben"))
+		Expect(fake.paired).To(BeEmpty())
+		Expect(string(adminSecret("orph").Data[adminPasswordKey])).NotTo(Equal(old))
+		refused(old)
+		pass("orph")
+		Expect(k8sClient.Get(ctx, key("orph-home"), home)).To(Succeed())
+		Expect(home.UID).To(Equal(uid))
+		Expect(home.Annotations[annotationClientsOf]).NotTo(Or(BeEmpty(), Equal(record)))
+	})
+
+	It("lists the clients of an adopted home no owner recorded before its owner takes it", func() {
+		watched = "unrecorded"
+		ready("unrecorded", "")
+		// A home made by hand, or by a desktop with no owner: no record.
+		home := &corev1.PersistentVolumeClaim{}
+		Expect(k8sClient.Get(ctx, key("unrecorded-home"), home)).To(Succeed())
+		Expect(home.Annotations).NotTo(HaveKey(annotationClientsOf))
+		Expect(k8sClient.Delete(ctx, desktop("unrecorded"), client.PropagationPolicy(metav1.DeletePropagationOrphan))).
+			To(Succeed())
+		home.SetOwnerReferences(nil)
+		Expect(k8sClient.Update(ctx, home)).To(Succeed())
+		set("unrecorded", func(d *vdiv1alpha1.VdiInstance) { d.Finalizers = nil })
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, key("unrecorded"), &vdiv1alpha1.VdiInstance{}))
+		}, "10s", "100ms").Should(BeTrue())
+
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "unrecorded", Namespace: ns},
+			Spec: vdiv1alpha1.VdiInstanceSpec{
+				Image: testImage, Owner: "ua-cid",
+				Expose: vdiv1alpha1.ExposeSpec{
+					ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer},
+					Host:            "desk.example.org",
+				},
+			},
+		})).To(Succeed())
+		fake.calls = nil
+		pass("unrecorded")
+		Expect(fake.calls).To(Equal([]string{"list:closed"}))
+		Expect(desktop("unrecorded").Status.ClientsOf).To(Equal("ua-cid"))
 	})
 })
