@@ -120,6 +120,13 @@ rules:
 - apiGroups:
   - vdi.desku.be
   resources:
+  - vdidoors
+  verbs:
+  - list
+  - watch
+- apiGroups:
+  - vdi.desku.be
+  resources:
   - vdiinstances
   verbs:
   - create

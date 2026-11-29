@@ -40,7 +40,9 @@ const (
 
 // ensureNetworkPolicy closes the desktop pod to the rest of the cluster,
 // and to every client while those its owner did not pair are unpaired.
-// Egress stays open: a desktop browses the internet.
+// The doors that serve its namespace reach its web bridge, in this one
+// policy: the closed one admits them nowhere. Egress stays open: a
+// desktop browses the internet.
 func (r *VdiInstanceReconciler) ensureNetworkPolicy(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, mark string,
 ) error {
@@ -48,7 +50,14 @@ func (r *VdiInstanceReconciler) ensureNetworkPolicy(
 	if unpairing(vdi, mark) {
 		return r.writeNetworkPolicy(ctx, vdi, closedPolicy(vdi.Name, base, r.ProbeExternal, r.ManagerNamespace))
 	}
-	return r.writeNetworkPolicy(ctx, vdi, desktopPolicy(vdi.Name, base, r.webOpen(settings), r.ManagerNamespace))
+	var doors []networkingv1.NetworkPolicyPeer
+	if browserPlay(settings) {
+		var err error
+		if doors, err = r.doorPeers(ctx, vdi.Namespace); err != nil {
+			return err
+		}
+	}
+	return r.writeNetworkPolicy(ctx, vdi, desktopPolicy(vdi.Name, base, r.webOpen(settings), r.ManagerNamespace, doors))
 }
 
 func (r *VdiInstanceReconciler) writeNetworkPolicy(
@@ -102,8 +111,12 @@ func managerPeers(managerNamespace string) []networkingv1.NetworkPolicyPeer {
 
 // desktopPolicy admits Moonlight's ports from any source: NodePort and
 // load balancer traffic arrives SNATed from node addresses. The web port
-// takes the manager's pods alone unless it is open.
-func desktopPolicy(instance string, base int32, webOpen bool, managerNamespace string) networkingv1.NetworkPolicySpec {
+// takes the manager's pods alone unless it is open. The bridge port
+// takes the doors' pods alone, and nothing else of theirs: the bridge
+// believes its user header from any caller.
+func desktopPolicy(
+	instance string, base int32, webOpen bool, managerNamespace string, doors []networkingv1.NetworkPolicyPeer,
+) networkingv1.NetworkPolicySpec {
 	open := make([]networkingv1.NetworkPolicyPort, 0, len(sunshine.Ports))
 	var web []networkingv1.NetworkPolicyPort
 	for _, p := range sunshine.Ports {
@@ -125,6 +138,15 @@ func desktopPolicy(instance string, base int32, webOpen bool, managerNamespace s
 	if web != nil {
 		spec.Ingress = append(spec.Ingress,
 			networkingv1.NetworkPolicyIngressRule{Ports: web, From: managerPeers(managerNamespace)})
+	}
+	// No peer is not no From: that would admit every source.
+	if len(doors) > 0 {
+		spec.Ingress = append(spec.Ingress, networkingv1.NetworkPolicyIngressRule{
+			Ports: []networkingv1.NetworkPolicyPort{
+				{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(vdiv1alpha1.BridgePort))},
+			},
+			From: doors,
+		})
 	}
 	return spec
 }

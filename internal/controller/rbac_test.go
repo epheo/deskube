@@ -135,7 +135,7 @@ func TestOnlyReadIsAggregated(t *testing.T) {
 	if viewers["vdipairing-viewer-role"] {
 		t.Error("vdipairing-viewer-role is aggregated into view, and with it every pending pairing PIN")
 	}
-	for _, want := range []string{"vdidoor-viewer-role", "vdidoor-editor-role"} {
+	for _, want := range []string{"vdidoor-viewer-role", "vdidoor-editor-role", "manager-role"} {
 		if !doorRoles[want] {
 			t.Errorf("%s grants nothing on doors", want)
 		}

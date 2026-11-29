@@ -120,6 +120,9 @@ type VdiInstanceReconciler struct {
 	// for the claim verbs, and a declared desktop its owner,
 	// DefaultClaimUserRole when empty. The manager may bind no other.
 	ClaimUserRole string
+	// BridgeImage is the web bridge's image, DefaultBridgeImage when
+	// empty.
+	BridgeImage string
 }
 
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiinstances,verbs=get;list;watch;create;update;patch;delete
@@ -221,6 +224,9 @@ func (r *VdiInstanceReconciler) reconcile(
 			return r.releaseWindow(ctx, vdi, err)
 		}
 		return r.fail(ctx, vdi, ConditionNetworkReady, "ServiceApply", err)
+	}
+	if err := r.ensureBridgeService(ctx, vdi, &settings); err != nil {
+		return r.fail(ctx, vdi, ConditionNetworkReady, "BridgeServiceApply", err)
 	}
 	// Before the Deployment, so a new desktop never runs open.
 	if err := r.ensureNetworkPolicy(ctx, vdi, &settings, mark); err != nil {
@@ -592,7 +598,7 @@ func (r *VdiInstanceReconciler) ensureDeployment(
 		}
 		current := dep.Spec.Template.DeepCopy()
 		dep.Spec.Template.Labels = labels
-		fillPodSpec(vdi, settings, &dep.Spec.Template.Spec, pullSecrets, seccomp)
+		fillPodSpec(vdi, settings, &dep.Spec.Template.Spec, pullSecrets, seccomp, r.bridgeImage())
 		restart := stampRestart(ctx, vdi, &dep.Spec.Template)
 		restart = stampUnpair(vdi, &dep.Spec.Template) || restart
 		// A new template restarts the pod and would end the session under
@@ -647,7 +653,7 @@ func (r *VdiInstanceReconciler) sessionHold(
 // the API server defaulted, so an unchanged instance writes nothing.
 func fillPodSpec(
 	vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, pod *corev1.PodSpec,
-	pullSecrets []corev1.LocalObjectReference, seccomp *corev1.SeccompProfile,
+	pullSecrets []corev1.LocalObjectReference, seccomp *corev1.SeccompProfile, bridgeImage string,
 ) {
 	base := vdi.Status.BasePort
 	web := strconv.Itoa(int(base + sunshine.OffsetWeb))
@@ -707,8 +713,12 @@ func fillPodSpec(
 		}}},
 	}
 
-	if len(pod.Containers) != 1 || pod.Containers[0].Name != containerName {
-		pod.Containers = []corev1.Container{{Name: containerName}}
+	desktop, bridge := podContainer(pod, containerName), podContainer(pod, bridgeName)
+	pod.Containers = []corev1.Container{desktop}
+	if browserPlay(settings) {
+		fillBridge(&bridge, bridgeImage)
+		pod.Containers = append(pod.Containers, bridge)
+		pod.Volumes = append(pod.Volumes, bridgeVolume())
 	}
 	c := &pod.Containers[0]
 	c.Image = settings.Image
@@ -768,6 +778,17 @@ func fillPodSpec(
 		}},
 		PeriodSeconds: 5, TimeoutSeconds: 2, SuccessThreshold: 1, FailureThreshold: 3,
 	}
+}
+
+// podContainer is the pod's container of that name, or a new one: one
+// the API server defaulted keeps those fields.
+func podContainer(pod *corev1.PodSpec, name string) corev1.Container {
+	for _, c := range pod.Containers {
+		if c.Name == name {
+			return c
+		}
+	}
+	return corev1.Container{Name: name}
 }
 
 func (r *VdiInstanceReconciler) ensureService(
@@ -1333,8 +1354,8 @@ func labelManaged(obj metav1.Object, instance string) {
 }
 
 // SetupWithManager registers the controller, its owned resources, the
-// classes its instances name, and the claims and pairing requests on
-// them. A second
+// classes its instances name, the claims and pairing requests on them,
+// and the doors that serve them. A second
 // controller keeps those classes from going away; both read the one
 // index. A third seats the claims of each pool.
 func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -1376,6 +1397,9 @@ func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.RoleBinding{}).
 		Watches(&vdiv1alpha1.VdiClass{}, handler.EnqueueRequestsFromMapFunc(r.desktopsOfClass)).
 		Watches(&vdiv1alpha1.VdiClaim{}, handler.EnqueueRequestsFromMapFunc(desktopOfClaim)).
+		// Its spec alone says whose pods reach the bridges: nothing else of it wakes a desktop.
+		Watches(&vdiv1alpha1.VdiDoor{}, handler.EnqueueRequestsFromMapFunc(r.desktopsOfDoor),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		// A request's spec is immutable and its status the manager's own:
 		// only its creation and deletion are news to the desktop.
 		Watches(&vdiv1alpha1.VdiPairing{}, handler.EnqueueRequestsFromMapFunc(desktopOfPairing),

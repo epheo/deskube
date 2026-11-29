@@ -948,8 +948,10 @@ var _ = Describe("Desktop pools", Ordered, func() {
 			Expect(k8sClient.List(ctx, list, client.InNamespace(ns), client.MatchingLabels{labelInstance: "desk-alice"})).To(Succeed())
 			items, err := meta.ExtractList(list)
 			Expect(err).NotTo(HaveOccurred())
-			Expect(items).To(HaveLen(1), "%T", list)
-			Expect(metav1.IsControlledBy(items[0].(client.Object), old)).To(BeTrue(), "%T", list)
+			Expect(items).NotTo(BeEmpty(), "%T", list)
+			for _, item := range items {
+				Expect(metav1.IsControlledBy(item.(client.Object), old)).To(BeTrue(), "%T", list)
+			}
 		}
 
 		// Deleted in the foreground, the desktop keeps its name and its
