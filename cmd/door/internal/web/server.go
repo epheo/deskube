@@ -151,6 +151,7 @@ func (s *Server) origin(r *http.Request) string {
 
 // sameOrigin refuses an Origin of null or of another site, on every
 // route; and a write that names none: browsers name it on every POST.
+// Never null: the player's sandboxed frame sends it.
 func (s *Server) sameOrigin(r *http.Request) bool {
 	o := r.Header.Get("Origin")
 	if o == "" {
@@ -164,7 +165,10 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 func pageHeaders(h http.Header) {
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "+
 		"connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-	h.Set("Referrer-Policy", "no-referrer")
+	// same-origin, not no-referrer: under no-referrer a browser sends
+	// Origin null on the pages' own form posts, which the door refuses.
+	// The door's URLs carry no secret; /play's, which do, say no-referrer.
+	h.Set("Referrer-Policy", "same-origin")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Cache-Control", "no-store")
