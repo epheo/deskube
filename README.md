@@ -891,8 +891,8 @@ In `spec.namespace` the operator makes, each named after the door:
   it at `publicURL`, by Route, HTTPRoute or Ingress, with TLS, is the
   admin's;
 - a ServiceAccount, bound to `deskube-door-reader-role` in each
-  namespace served and to `deskube-door-auth-role` cluster wide, both
-  `deskube-door-<door>`. See Rights;
+  namespace served, by `deskube-door-<door>`, and to nothing cluster
+  wide. See Rights;
 - a Secret `<door>-session`, a random key for the cookie, CSRF tokens
   and links, kept: a new one signs everyone out.
 
@@ -938,8 +938,10 @@ door's flags:
 
 A flow needs `publicURL`: it comes back there.
 
-The cluster says who a token is, by TokenReview: the door reads no
-name out of a token. Every call made for the person presents it.
+The cluster says who a token is: the token itself asks, by a
+SelfSubjectReview, which every signed-in user may make, and one the
+cluster refuses answers 401. The door reads no name out of a token.
+Every call made for the person presents it.
 
 - The session is a cookie: `__Host-`, httpOnly, Secure,
   SameSite=Strict, its token sealed.
@@ -1009,33 +1011,30 @@ name out of a token. Every call made for the person presents it.
 
 ### Rights
 
-The door's account reads, and asks who a token is:
+The door's account reads:
 
 - list and watch on vdipools, vdiclaims and vdiinstances, in each
-  namespace it serves: one cache, which serves every read, so no get;
-- create on tokenreviews, cluster wide.
+  namespace it serves: one cache, which serves every read, so no get.
 
-Nothing else. Not subjectaccessreviews: a person's rights are asked as
-them, by SelfSubjectAccessReview, which every signed-in user may make.
+Nothing else, and nothing cluster wide. Not tokenreviews: a token says
+who it is, by SelfSubjectReview, as its person. Not
+subjectaccessreviews: a person's rights are asked as them, by
+SelfSubjectAccessReview. Every signed-in user may make both.
 Not vdipairings: a request is made in the person's name, as the policy
 asks. People need what they need with `oc`: a pool's subjects hold
 `use` and the claim verbs, an owner their owner Role.
 
-The manager, to run doors, gains:
-
-- every verb on clusterrolebindings, to bind each door's account to
-  TokenReview;
-- bind on the two door roles, by name: it holds no tokenreviews, and
-  RBAC lets it grant only what it holds or may bind;
-- update on the status and finalizers of vdidoors.
+The manager, to run doors, gains update on the status and finalizers
+of vdidoors. It binds the reader role with no bind on it: it holds every
+rule of that role, which RBAC asks of whoever binds one.
 
 Whoever may create a VdiDoor has the manager grant a door read in any
 namespace it names: VdiDoor is a platform admin's.
 
 ### Load
 
-- Per door: three watches per namespace served. One TokenReview per
-  sign-in.
+- Per door: three watches per namespace served. One SelfSubjectReview
+  per sign-in, as the person.
 - Per person on the desktops page, which refreshes every 5 seconds:
   one SelfSubjectAccessReview per claim and desktop shown, one per pool,
   one per namespace with a pool, for create on claims. Each answer is

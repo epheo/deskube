@@ -45,13 +45,9 @@ import (
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 )
 
-// The door's roles, config/rbac's door_reader_role.yaml and
-// door_auth_role.yaml as config/default names them.
-// TestDoorRoleNames holds them together.
-const (
-	DefaultDoorReaderRole = "deskube-door-reader-role"
-	DefaultDoorAuthRole   = "deskube-door-auth-role"
-)
+// DefaultDoorReaderRole is config/rbac's door_reader_role.yaml as
+// config/default names it. TestDoorRoleNames holds them together.
+const DefaultDoorReaderRole = "deskube-door-reader-role"
 
 const (
 	doorPort      = 8080
@@ -61,13 +57,11 @@ const (
 )
 
 // The manager makes each door's Deployment, Service, ServiceAccount and
-// session Secret, with the rights it holds for desktops, and binds the
-// door's account: the reader role in each namespace served, TokenReview
-// cluster wide. bind on those two by name: it holds no tokenreviews.
+// session Secret, and binds the door's account to the reader role in
+// each namespace served, with the rights it holds for desktops: it holds
+// every rule of that role, so RBAC lets it bind it without bind.
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdidoors/status,verbs=update;patch
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdidoors/finalizers,verbs=update
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterrolebindings,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles,resourceNames=deskube-door-reader-role;deskube-door-auth-role,verbs=bind
 
 // DoorReconciler runs each VdiDoor: its pods in spec.namespace, labeled
 // with the door's name, which the desktops' policies admit to their
@@ -222,7 +216,7 @@ func (r *DoorReconciler) serve(ctx context.Context, door *vdiv1alpha1.VdiDoor) (
 }
 
 // bindAccount grants the door's account read in each namespace served,
-// and TokenReview. A binding keeps its role for life.
+// and nothing cluster wide. A binding keeps its role for life.
 func (r *DoorReconciler) bindAccount(ctx context.Context, door *vdiv1alpha1.VdiDoor) error {
 	subjects := []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: door.Name, Namespace: door.Spec.Namespace}}
 	reader := roleRef("ClusterRole", DefaultDoorReaderRole)
@@ -237,17 +231,6 @@ func (r *DoorReconciler) bindAccount(ctx context.Context, door *vdiv1alpha1.VdiD
 		}); err != nil {
 			return r.rebind(ctx, door, rb, err)
 		}
-	}
-	auth := roleRef("ClusterRole", DefaultDoorAuthRole)
-	crb := &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: doorBinding(door)}}
-	if err := r.own(ctx, door, crb, func() error {
-		if crb.UID != "" && crb.RoleRef != auth {
-			return errOtherRole
-		}
-		crb.Subjects, crb.RoleRef = subjects, auth
-		return nil
-	}); err != nil {
-		return r.rebind(ctx, door, crb, err)
 	}
 	return nil
 }
@@ -454,7 +437,6 @@ func (r *DoorReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&corev1.Secret{}).
 		Owns(&rbacv1.RoleBinding{}).
-		Owns(&rbacv1.ClusterRoleBinding{}).
 		Named("vdidoor").
 		Complete(r)
 }

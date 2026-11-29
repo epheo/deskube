@@ -43,8 +43,10 @@ import (
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 )
 
-// The manager binds the door's account to the roles config/rbac ships,
-// by the names config/default gives them, and holds bind on both.
+// The manager binds the door's account to the reader role config/rbac
+// ships, by the name config/default gives it. RBAC lets it bind a role
+// whose every rule it holds, so it needs no bind, and it holds nothing
+// on clusterrolebindings: the door has no right cluster wide.
 func TestDoorRoleNames(t *testing.T) {
 	var deployed struct {
 		NamePrefix string `json:"namePrefix"`
@@ -56,23 +58,39 @@ func TestDoorRoleNames(t *testing.T) {
 	if err := readManifest(filepath.Join("..", "..", "config", "rbac", "role.yaml"), manager); err != nil {
 		t.Fatal(err)
 	}
-	for file, want := range map[string]string{
-		"door_reader_role.yaml": DefaultDoorReaderRole, "door_auth_role.yaml": DefaultDoorAuthRole,
-	} {
-		role := &rbacv1.ClusterRole{}
-		if err := readManifest(filepath.Join("..", "..", "config", "rbac", file), role); err != nil {
-			t.Fatal(err)
-		}
-		if got := deployed.NamePrefix + role.Name; got != want {
-			t.Errorf("config/default deploys %s as %q, the manager binds %q", file, got, want)
-		}
-		binds := false
+	role := &rbacv1.ClusterRole{}
+	if err := readManifest(filepath.Join("..", "..", "config", "rbac", "door_reader_role.yaml"), role); err != nil {
+		t.Fatal(err)
+	}
+	if got := deployed.NamePrefix + role.Name; got != DefaultDoorReaderRole {
+		t.Errorf("config/default deploys the door's reader role as %q, the manager binds %q", got, DefaultDoorReaderRole)
+	}
+	holds := func(group, resource, verb string) bool {
 		for _, rule := range manager.Rules {
-			binds = binds || slices.Contains(rule.Resources, "clusterroles") && slices.Contains(rule.Verbs, "bind") &&
-				slices.Contains(rule.ResourceNames, want)
+			if slices.Contains(rule.APIGroups, group) && slices.Contains(rule.Resources, resource) &&
+				slices.Contains(rule.Verbs, verb) && len(rule.ResourceNames) == 0 {
+				return true
+			}
 		}
-		if !binds {
-			t.Errorf("the manager holds no bind on %s", want)
+		return false
+	}
+	for _, rule := range role.Rules {
+		for _, group := range rule.APIGroups {
+			for _, resource := range rule.Resources {
+				for _, verb := range rule.Verbs {
+					if !holds(group, resource, verb) {
+						t.Errorf("the manager may not bind the reader role: it holds no %s on %s", verb, resource)
+					}
+				}
+			}
+		}
+	}
+	for _, rule := range manager.Rules {
+		if slices.Contains(rule.Resources, "clusterrolebindings") {
+			t.Errorf("the manager holds %v on clusterrolebindings, which no door needs", rule.Verbs)
+		}
+		if slices.Contains(rule.Resources, "clusterroles") && slices.Contains(rule.ResourceNames, DefaultDoorReaderRole) {
+			t.Errorf("the manager holds %v on the reader role, which binding it does not need", rule.Verbs)
 		}
 	}
 }
@@ -118,15 +136,11 @@ var _ = Describe("Doors", Ordered, func() {
 		for _, ns := range append([]string{home}, served...) {
 			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		}
-		for file, name := range map[string]string{
-			"door_reader_role.yaml": DefaultDoorReaderRole, "door_auth_role.yaml": DefaultDoorAuthRole,
-		} {
-			role := &rbacv1.ClusterRole{}
-			Expect(readManifest(filepath.Join("..", "..", "config", "rbac", file), role)).To(Succeed())
-			role.Name = name
-			Expect(k8sClient.Create(ctx, role)).To(Succeed())
-			DeferCleanup(k8sClient.Delete, ctx, role)
-		}
+		role := &rbacv1.ClusterRole{}
+		Expect(readManifest(filepath.Join("..", "..", "config", "rbac", "door_reader_role.yaml"), role)).To(Succeed())
+		role.Name = DefaultDoorReaderRole
+		Expect(k8sClient.Create(ctx, role)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, role)
 	})
 
 	// The manager runs with config/rbac's rights, its cache included: it
@@ -209,9 +223,9 @@ var _ = Describe("Doors", Ordered, func() {
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "studio"}, got)).To(Succeed())
 			Expect(got.Status.Service).To(Equal("studio"))
 
-			By("its account reads the namespaces it serves, and reviews tokens, and nothing more")
+			By("its account reads the namespaces it serves, and nothing more")
 			Eventually(may("studio", "list", "vdi.desku.be", "vdiclaims", served[0])).Should(BeTrue())
-			Eventually(may("studio", "create", "authentication.k8s.io", "tokenreviews", "")).Should(BeTrue())
+			Expect(may("studio", "create", "authentication.k8s.io", "tokenreviews", "")()).To(BeFalse())
 			Expect(may("studio", "watch", "vdi.desku.be", "vdiinstances", served[1])()).To(BeTrue())
 			Expect(may("studio", "create", "vdi.desku.be", "vdiclaims", served[0])()).To(BeFalse())
 			Expect(may("studio", "get", "vdi.desku.be", "vdiinstances", served[0])()).To(BeFalse())

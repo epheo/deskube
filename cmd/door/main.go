@@ -203,7 +203,7 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
-	reviewer := auth.NewTokenReviews(kube)
+	reviewer := auth.NewSelfSubjectReviews(cfg)
 	store := auth.NewStore(keys, reviewer, o.maxAge)
 	d, err := desks.New(cfg, scheme, namespaces, o.rightsTTL)
 	if err != nil {

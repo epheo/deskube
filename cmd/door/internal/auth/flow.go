@@ -37,7 +37,7 @@ import (
 // Flow is an authorization code flow: OpenShift's OAuth server, whose
 // access token the apiserver takes, or an OIDC issuer the apiserver
 // trusts, whose ID token it takes. Only how the token is had differs:
-// both ride TokenReview and the same session.
+// both ride a SelfSubjectReview and the same session.
 type Flow struct {
 	// Key names the flow in its URLs.
 	Key string

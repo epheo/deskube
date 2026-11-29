@@ -2,8 +2,9 @@
 # in each namespace it serves: one cache of pools, claims and desktops,
 # which it filters per person. list and watch fill the cache; it serves
 # every read, so no get.
-# Nothing else: every write, every right asked, and every pairing goes
-# with the person's own token. Not aggregated: no namespace role holds it.
+# Nothing else, here or cluster wide: who a token is, every right
+# asked, every write and every pairing go with the person's own token.
+# Not aggregated: no namespace role holds it.
 # cmd/door/internal/desks TestDoorRoles holds these rules.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

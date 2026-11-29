@@ -15,8 +15,8 @@ limitations under the License.
 */
 
 // Package auth signs people in to the door and keeps their sessions.
-// The cluster says who a token is, by TokenReview; the door never reads
-// a name out of a token.
+// The cluster says who a token is, by a SelfSubjectReview the token
+// itself asks; the door never reads a name out of a token.
 package auth
 
 import (
