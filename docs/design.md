@@ -1776,6 +1776,17 @@ of the account to the reader role in each namespace served,
   the role with no bind on it, and it holds nothing on
   clusterrolebindings. `TestDoorRoleNames` holds the name to
   config/default's prefix, and both.
+- The author policy, `config/policy/vdidoor_author.yaml`, applies to
+  create and update of doors whose spec changes. The manager writes
+  into `spec.namespace` and the served namespaces with its own rights,
+  so the policy asks what writing them by hand takes: create on the
+  four kinds there, get on each named Secret and ConfigMap, create on
+  RoleBindings and every rule of the reader role. The served
+  namespaces cluster wide: an authorizer check costs about a third of
+  an expression's budget, so one per namespace would cap the list at
+  two. `TestDoorPolicyAsksWhatTheReaderRoleGrants` holds the policy to
+  the role. A metadata change, as the garbage collector's, is not
+  asked: it holds none of it.
 - An object of the door's name it does not control is refused,
   `NameTaken`: otherwise a VdiDoor would take over an admin's
   Deployment. Read past the cache, which holds only what DeskuBe made.

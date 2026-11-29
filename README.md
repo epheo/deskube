@@ -1028,8 +1028,25 @@ The manager, to run doors, gains update on the status and finalizers
 of vdidoors. It binds the reader role with no bind on it: it holds every
 rule of that role, which RBAC asks of whoever binds one.
 
-Whoever may create a VdiDoor has the manager grant a door read in any
-namespace it names: VdiDoor is a platform admin's.
+The manager writes a door with its own rights: a Deployment, a Secret
+and more in `spec.namespace`, a client Secret mounted from there and
+posted to the issuer the spec names, a binding of the reader role in
+every namespace served. A policy from `config/policy` asks of whoever
+sets or changes a door's spec what doing that by hand would take:
+
+- create on Deployments, ServiceAccounts, Services and Secrets in
+  `spec.namespace`;
+- get on each Secret and ConfigMap the spec names there;
+- create on RoleBindings, and list and watch on every kind the reader
+  role grants, in every namespace: asked cluster wide, as CEL allows
+  two authorizer checks per expression.
+
+A change to anything but the spec, the garbage collector's included,
+is not asked. In practice VdiDoor is a platform admin's.
+Without the policy, whoever may write VdiDoors runs pods of the
+manager's making in any namespace, reads any Secret through an issuer
+of their own, and reads every desktop and claim of the namespaces a
+door serves.
 
 ### Load
 
