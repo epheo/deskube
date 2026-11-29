@@ -53,10 +53,11 @@ type SelfSubjectReviews struct {
 	limit *rate.Limiter
 }
 
-// NewSelfSubjectReviews reviews at most 20 tokens a second, 40 at once,
-// at the apiserver cfg names.
-func NewSelfSubjectReviews(cfg *rest.Config) *SelfSubjectReviews {
-	return &SelfSubjectReviews{base: rest.AnonymousClientConfig(cfg), limit: rate.NewLimiter(20, 40)}
+// NewSelfSubjectReviews reviews at most perSecond tokens a second, burst
+// at once, at the apiserver cfg names. Each caller gets its own budget:
+// sign-ins nobody vouches for yet cannot starve renewals.
+func NewSelfSubjectReviews(cfg *rest.Config, perSecond float64, burst int) *SelfSubjectReviews {
+	return &SelfSubjectReviews{base: rest.AnonymousClientConfig(cfg), limit: rate.NewLimiter(rate.Limit(perSecond), burst)}
 }
 
 // Review returns the username the cluster gives token.

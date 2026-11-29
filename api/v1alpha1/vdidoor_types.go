@@ -76,7 +76,7 @@ type VdiDoorSpec struct {
 	// +optional
 	OIDC *DoorOIDC `json:"oidc,omitempty"`
 	// PasteToken offers signing in with a pasted token, for admins and
-	// tests. On when unset.
+	// tests. When unset, on only while neither oauth nor oidc is set.
 	// +optional
 	PasteToken *bool `json:"pasteToken,omitempty"`
 }

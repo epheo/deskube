@@ -48,10 +48,13 @@ type Flow struct {
 	conf     oauth2.Config
 	idToken  bool
 	client   *http.Client
-	discover func(ctx context.Context) (oauth2.Endpoint, error)
+	discover func(ctx context.Context) (oauth2.Endpoint, string, error)
 
 	mu       sync.Mutex
 	endpoint *oauth2.Endpoint
+	// revocation is the issuer's RFC 7009 endpoint, empty when it names
+	// none, as OpenShift's OAuth server does not.
+	revocation string
 }
 
 // FlowConfig is the client the door is registered as.
@@ -73,6 +76,7 @@ type metaDocument struct {
 	Issuer                string `json:"issuer"`
 	AuthorizationEndpoint string `json:"authorization_endpoint"`
 	TokenEndpoint         string `json:"token_endpoint"`
+	RevocationEndpoint    string `json:"revocation_endpoint"`
 }
 
 // Fetch reads a well-known document: the apiserver serves OpenShift's.
@@ -86,10 +90,10 @@ func NewOAuth(cfg FlowConfig, fetch Fetch) (*Flow, error) {
 		return nil, err
 	}
 	f := &Flow{Key: "oauth", Label: cfg.Label, client: client, conf: oauthConfig(cfg)}
-	f.discover = func(ctx context.Context) (oauth2.Endpoint, error) {
+	f.discover = func(ctx context.Context) (oauth2.Endpoint, string, error) {
 		raw, err := fetch(ctx)
 		if err != nil {
-			return oauth2.Endpoint{}, err
+			return oauth2.Endpoint{}, "", err
 		}
 		return endpointOf(raw, "")
 	}
@@ -109,23 +113,23 @@ func NewOIDC(issuer string, cfg FlowConfig) (*Flow, error) {
 		conf.Scopes = append([]string{"openid"}, conf.Scopes...)
 	}
 	f := &Flow{Key: "oidc", Label: cfg.Label, client: client, conf: conf, idToken: true}
-	f.discover = func(ctx context.Context) (oauth2.Endpoint, error) {
+	f.discover = func(ctx context.Context) (oauth2.Endpoint, string, error) {
 		u := strings.TrimRight(issuer, "/") + "/.well-known/openid-configuration"
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 		if err != nil {
-			return oauth2.Endpoint{}, err
+			return oauth2.Endpoint{}, "", err
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return oauth2.Endpoint{}, err
+			return oauth2.Endpoint{}, "", err
 		}
 		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
-			return oauth2.Endpoint{}, fmt.Errorf("oidc discovery answered %s", resp.Status)
+			return oauth2.Endpoint{}, "", fmt.Errorf("oidc discovery answered %s", resp.Status)
 		}
 		raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 		if err != nil {
-			return oauth2.Endpoint{}, err
+			return oauth2.Endpoint{}, "", err
 		}
 		// The apiserver matches iss exactly: a mismatch would fail every
 		// sign-in after the redirect.
@@ -147,18 +151,18 @@ func oauthConfig(cfg FlowConfig) oauth2.Config {
 	}
 }
 
-func endpointOf(raw []byte, issuer string) (oauth2.Endpoint, error) {
+func endpointOf(raw []byte, issuer string) (oauth2.Endpoint, string, error) {
 	var m metaDocument
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return oauth2.Endpoint{}, fmt.Errorf("discovery: %w", err)
+		return oauth2.Endpoint{}, "", fmt.Errorf("discovery: %w", err)
 	}
 	if issuer != "" && m.Issuer != issuer {
-		return oauth2.Endpoint{}, fmt.Errorf("the issuer names itself %q, configured %q", m.Issuer, issuer)
+		return oauth2.Endpoint{}, "", fmt.Errorf("the issuer names itself %q, configured %q", m.Issuer, issuer)
 	}
 	if m.AuthorizationEndpoint == "" || m.TokenEndpoint == "" {
-		return oauth2.Endpoint{}, errors.New("discovery names no endpoints")
+		return oauth2.Endpoint{}, "", errors.New("discovery names no endpoints")
 	}
-	return oauth2.Endpoint{AuthURL: m.AuthorizationEndpoint, TokenURL: m.TokenEndpoint}, nil
+	return oauth2.Endpoint{AuthURL: m.AuthorizationEndpoint, TokenURL: m.TokenEndpoint}, m.RevocationEndpoint, nil
 }
 
 func httpClient(caFile string) (*http.Client, error) {
@@ -192,12 +196,12 @@ func (f *Flow) config(ctx context.Context) (*oauth2.Config, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.endpoint == nil {
-		ep, err := f.discover(ctx)
+		ep, revocation, err := f.discover(ctx)
 		if err != nil {
 			return nil, err
 		}
 		ep.AuthStyle = f.conf.Endpoint.AuthStyle
-		f.endpoint = &ep
+		f.endpoint, f.revocation = &ep, revocation
 	}
 	conf := f.conf
 	conf.Endpoint = *f.endpoint
@@ -322,7 +326,49 @@ func (f *Flow) grantOf(tok *oauth2.Token) (Grant, error) {
 	if g.Refresh != "" {
 		g.Renew = f.renew
 	}
+	f.mu.Lock()
+	if f.revocation != "" {
+		g.Revoke = f.revoke
+	}
+	f.mu.Unlock()
 	return g, nil
+}
+
+// revoke asks the issuer to revoke g's refresh token, RFC 7009, or its
+// access token when it has none: an ID token cannot be revoked.
+func (f *Flow) revoke(ctx context.Context, g Grant) error {
+	token, hint := g.Refresh, "refresh_token"
+	if token == "" && !f.idToken {
+		token, hint = g.Token, "access_token"
+	}
+	f.mu.Lock()
+	endpoint := f.revocation
+	f.mu.Unlock()
+	if token == "" || endpoint == "" {
+		return nil
+	}
+	form := url.Values{"token": {token}, "token_type_hint": {hint}}
+	if f.conf.ClientSecret == "" {
+		form.Set("client_id", f.conf.ClientID)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if f.conf.ClientSecret != "" {
+		req.SetBasicAuth(url.QueryEscape(f.conf.ClientID), url.QueryEscape(f.conf.ClientSecret))
+	}
+	resp, err := f.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4<<10))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("revocation answered %s", resp.Status)
+	}
+	return nil
 }
 
 func (f *Flow) renew(ctx context.Context, refresh string) (Grant, error) {
@@ -340,7 +386,13 @@ func (f *Flow) renew(ctx context.Context, refresh string) (Grant, error) {
 		}
 		return Grant{}, err
 	}
-	return f.grantOf(tok)
+	g, err := f.grantOf(tok)
+	if err != nil {
+		// The issuer may have rotated the refresh token, and taken the
+		// old one back: the session keeps the new one to retry with.
+		return Grant{Refresh: tok.RefreshToken}, err
+	}
+	return g, nil
 }
 
 // SafeReturn keeps a return path on the door: a path, never a scheme

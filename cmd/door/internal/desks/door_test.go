@@ -81,14 +81,14 @@ func newDoor(t *testing.T) *door {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &door{desks: d, store: auth.NewStore(keys, auth.NewSelfSubjectReviews(doorCfg), time.Hour)}
+	return &door{desks: d, store: auth.NewStore(keys, auth.NewSelfSubjectReviews(doorCfg, 100, 100), time.Hour)}
 }
 
 // signIn reviews token as the door does: the token asks who it is.
 func (d *door) signIn(t *testing.T, token string) *auth.Session {
 	t.Helper()
 	g := auth.PastedGrant(token)
-	user, err := auth.NewSelfSubjectReviews(doorCfg).Review(context.Background(), token)
+	user, err := auth.NewSelfSubjectReviews(doorCfg, 100, 100).Review(context.Background(), token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +555,7 @@ func ownerChangeCuts(t *testing.T, d *door, alice *auth.Session, v *vdiv1alpha1.
 // A token says who it is with no right of the door's: the review goes
 // with the token alone, and one the cluster refuses answers 401.
 func TestSelfSubjectReview(t *testing.T) {
-	r := auth.NewSelfSubjectReviews(apiCfg)
+	r := auth.NewSelfSubjectReviews(apiCfg, 100, 100)
 	if user, err := r.Review(context.Background(), "t-alice"); err != nil || user != "alice" {
 		t.Fatalf("Review(alice's token) = %q, %v", user, err)
 	}

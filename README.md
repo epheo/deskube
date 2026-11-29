@@ -933,8 +933,10 @@ door's flags:
   as audience, `issuer` and `clientID`; `clientSecret` unless the client
   is public. The ID token is the bearer. With a refresh token,
   `offline_access`, the door renews it, server side.
-- A pasted token, `oc whoami -t`, for admins and tests.
-  `pasteToken: false` turns it off.
+- A pasted token, `oc whoami -t`, for admins and tests. On while no
+  flow is set; with one, off unless `pasteToken: true`. Its sign-ins
+  have a budget of their own, 2 a second: a pasted token is the
+  cheapest thing to spray.
 
 A flow needs `publicURL`: it comes back there.
 
@@ -952,8 +954,14 @@ Every call made for the person presents it.
 - Sign out ends it at once, its links and streams with it.
 - A door restarted signs everyone out, and says so: a signed-out
   cookie never works again.
-- Sign out leaves the token itself to its issuer: it lived in the
-  door's memory and the sealed cookie only.
+- Sign out asks the issuer to revoke the session's token where its
+  discovery names a revocation endpoint, RFC 7009: the refresh token,
+  else the access token. OpenShift's OAuth server names none: its
+  access token lives until it expires, or `oc delete
+  useroauthaccesstoken`. A pasted token is its owner's to revoke.
+- An OIDC renewal keeps the refresh token the issuer rotated to as soon
+  as it answers, even when the review after it fails: the old one is
+  spent. Renewals have their own budget of reviews.
 
 ### What a person sees and does
 

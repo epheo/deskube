@@ -52,7 +52,7 @@ type options struct {
 	publicURL, title            string
 	namespaces                  string
 	secretFile                  string
-	paste                       bool
+	paste                       string
 	maxAge, rightsTTL, recheck  time.Duration
 	playTTL, playMax, pairLimit time.Duration
 
@@ -71,7 +71,9 @@ func main() {
 	flag.StringVar(&o.namespaces, "namespaces", "", "Comma separated namespaces whose pools and desktops the door serves.")
 	flag.StringVar(&o.secretFile, "secret-file", "",
 		"File of 32 bytes or more that keys the session cookie, CSRF tokens and links. Random when empty.")
-	flag.BoolVar(&o.paste, "paste-token", true, "Offer signing in with a pasted token, for admins and tests.")
+	flag.StringVar(&o.paste, "paste-token", "auto",
+		"Offer signing in with a pasted token, for admins and tests: true, false, or auto, on only when no "+
+			"sign-in flow is set.")
 	flag.DurationVar(&o.maxAge, "session-max-age", 12*time.Hour, "Longest a sign-in lasts, renewed or not.")
 	flag.DurationVar(&o.rightsTTL, "rights-ttl", 15*time.Second,
 		"How long the apiserver's answer on a person's right is kept: a revoked binding shows within it.")
@@ -203,8 +205,19 @@ func run(o options) error {
 	if err != nil {
 		return err
 	}
-	reviewer := auth.NewSelfSubjectReviews(cfg)
-	store := auth.NewStore(keys, reviewer, o.maxAge)
+	var paste bool
+	switch o.paste {
+	case "auto":
+		paste = len(fl) == 0
+	case "true", "false":
+		paste = o.paste == "true"
+	default:
+		return fmt.Errorf("--paste-token is true, false or auto, not %q", o.paste)
+	}
+	// A budget each: sign-ins nobody vouches for yet must not starve the
+	// renewals of people signed in, and a pasted token is the cheapest
+	// thing to spray.
+	store := auth.NewStore(keys, auth.NewSelfSubjectReviews(cfg, 20, 40), o.maxAge)
 	d, err := desks.New(cfg, scheme, namespaces, o.rightsTTL)
 	if err != nil {
 		return err
@@ -217,8 +230,9 @@ func run(o options) error {
 		return err
 	}
 	srv, err := web.New(web.Config{
-		Title: o.title, Keys: keys, Store: store, Reviewer: reviewer, Desks: d, Hub: hub,
-		Flows: fl, Paste: o.paste, PublicURL: public,
+		Title: o.title, Keys: keys, Store: store, Desks: d, Hub: hub,
+		Reviewer: auth.NewSelfSubjectReviews(cfg, 20, 40), PasteReviewer: auth.NewSelfSubjectReviews(cfg, 2, 5),
+		Flows: fl, Paste: paste, PublicURL: public,
 	})
 	if err != nil {
 		return err

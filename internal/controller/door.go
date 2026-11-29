@@ -307,7 +307,8 @@ func doorArgs(door *vdiv1alpha1.VdiDoor) []string {
 		"--listen=:" + strconv.Itoa(doorPort),
 		"--namespaces=" + strings.Join(served, ","),
 		"--secret-file=" + doorFiles + "/session/" + doorSecretKey,
-		"--paste-token=" + strconv.FormatBool(ptr.Deref(door.Spec.PasteToken, true)),
+		"--paste-token=" + strconv.FormatBool(
+			ptr.Deref(door.Spec.PasteToken, door.Spec.OAuth == nil && door.Spec.OIDC == nil)),
 	}
 	if door.Spec.PublicURL != "" {
 		args = append(args, "--public-url="+door.Spec.PublicURL)
