@@ -548,6 +548,33 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		Expect(opened("handed")).To(BeTrue())
 	})
 
+	It("rotates and restarts a first owner's desktop whose retry lists no client", func() {
+		watched = "first-retry"
+		ready("first-retry", "")
+		old := string(adminSecret("first-retry").Data[adminPasswordKey])
+		fake.password = old
+		fake.paired = []sunshine.PairedClient{{Name: "admin-tablet", UUID: "t1"}}
+		set("first-retry", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-ike" })
+		// Unpaired, then the password change fails.
+		fake.changeErr = errors.New("connection reset")
+		pass("first-retry")
+		Expect(fake.paired).To(BeEmpty())
+		Expect(unpairCondition("first-retry").Reason).To(Equal(reasonAdminAPIFailed))
+
+		// None to list now: the path still runs to its end.
+		fake.changeErr = nil
+		fake.calls = nil
+		pass("first-retry")
+		Expect(fake.calls).To(ContainElements("close:closed", "unpair:closed", "password:closed"))
+		Expect(string(adminSecret("first-retry").Data[adminPasswordKey])).NotTo(Equal(old))
+		refused(old)
+		Expect(closed("first-retry")).To(BeTrue())
+		Expect(holds("first-retry", "ua-ike")).To(BeFalse())
+		finish("first-retry")
+		Expect(holds("first-retry", "ua-ike")).To(BeTrue())
+		Expect(opened("first-retry")).To(BeTrue())
+	})
+
 	It("keeps a stopped desktop given its first owner closed until it runs and its clients are listed", func() {
 		watched = "first-parked"
 		ready("first-parked", "")

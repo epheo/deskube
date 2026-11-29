@@ -247,6 +247,7 @@ type VdiInstanceStatus struct {
 	// it. While it is not spec.owner's mark, or spec.owner is gone, the
 	// desktop takes no client: the operator closes the app, unpairs
 	// every client, and only then sets it to spec.owner's mark.
+	// before-owner marks clients paired before a first owner.
 	// +optional
 	ClientsOf string `json:"clientsOf,omitempty"`
 	// Pairing reports the owner's last VdiPairing.
