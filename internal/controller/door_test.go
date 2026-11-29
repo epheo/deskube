@@ -260,6 +260,32 @@ var _ = Describe("Doors", Ordered, func() {
 			}, "10s").Should(ContainElement("--namespaces=" + served[0]))
 		})
 
+		It("skips a namespace whose admin holds the binding's name, and serves the others", func() {
+			Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: "deskube-door-wedged", Namespace: served[0]},
+				Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "someone"}},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"},
+			})).To(Succeed())
+			Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiDoor{
+				ObjectMeta: metav1.ObjectMeta{Name: "wedged"},
+				Spec:       vdiv1alpha1.VdiDoorSpec{Namespace: home, Namespaces: served},
+			})).To(Succeed())
+			Eventually(func(g Gomega) []string {
+				return deployment(g, "wedged").Spec.Template.Spec.Containers[0].Args
+			}, "10s").Should(ContainElement("--namespaces=" + served[1]))
+			Eventually(func(g Gomega) string {
+				door := &vdiv1alpha1.VdiDoor{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "wedged"}, door)).To(Succeed())
+				c := meta.FindStatusCondition(door.Status.Conditions, "NamespacesServed")
+				g.Expect(c).NotTo(BeNil())
+				return c.Reason + ": " + c.Message
+			}, "10s").Should(And(HavePrefix("NameTaken"), ContainSubstring(served[0])))
+			Expect(reason("wedged")(Default)).To(Equal("Starting"))
+			theirs := &rbacv1.RoleBinding{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: served[0], Name: "deskube-door-wedged"}, theirs)).To(Succeed())
+			Expect(theirs.Subjects[0].Name).To(Equal("someone"))
+		})
+
 		It("takes no object of its name it did not make", func() {
 			admins := &appsv1.Deployment{
 				ObjectMeta: metav1.ObjectMeta{Name: "taken", Namespace: home},
