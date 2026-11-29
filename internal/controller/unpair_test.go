@@ -881,24 +881,62 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		refusedHome("ownerless")
 	})
 
-	It("lists the clients of an adopted home no owner recorded before its owner takes it", func() {
+	It("refuses a home a former desktop left with no mark", func() {
 		watched = "unrecorded"
 		ready("unrecorded", "")
-		// A home made by hand, or by a desktop with no owner: no record.
-		home := &corev1.PersistentVolumeClaim{}
-		Expect(k8sClient.Get(ctx, key("unrecorded-home"), home)).To(Succeed())
-		Expect(home.Annotations).NotTo(HaveKey(annotationClientsOf))
-		before := adminSecret("unrecorded").Data
-
+		// A desktop with no owner records none.
+		Expect(home("unrecorded").Annotations).NotTo(HaveKey(annotationClientsOf))
 		adopt("unrecorded", "ua-cid")
 		fake.calls = nil
 		pass("unrecorded")
+		refusedHome("unrecorded")
+		Expect(fake.calls).To(BeEmpty())
+	})
+
+	It("keeps a home a desktop took before marks, its clients listed first", func() {
+		watched = "upgraded"
+		ready("upgraded", "ua-dot")
+		// As before marks: the home taken with no controller, no mark,
+		// and no clientsOf.
+		pvc := home("upgraded")
+		pvc.OwnerReferences = nil
+		delete(pvc.Annotations, annotationClientsOf)
+		Expect(k8sClient.Update(ctx, pvc)).To(Succeed())
+		d := desktop("upgraded")
+		d.Status.ClientsOf = ""
+		meta.RemoveStatusCondition(&d.Status.Conditions, ConditionUnpairPending)
+		Expect(k8sClient.Status().Update(ctx, d)).To(Succeed())
+		uid := pvc.UID
+
+		fake.calls = nil
+		pass("upgraded")
 		Expect(fake.calls).To(Equal([]string{"list:closed"}))
-		Expect(holds("unrecorded", "ua-cid")).To(BeTrue())
-		// Whoever owned it may have read them.
-		after := adminSecret("unrecorded").Data
-		Expect(after[adminPasswordKey]).NotTo(Equal(before[adminPasswordKey]))
-		Expect(after[clientsKeyKey]).NotTo(Equal(before[clientsKeyKey]))
+		Expect(holds("upgraded", "ua-dot")).To(BeTrue())
+		Expect(home("upgraded").UID).To(Equal(uid))
+		Expect(metav1.IsControlledBy(home("upgraded"), desktop("upgraded"))).To(BeTrue())
+	})
+
+	It("keeps a home refused once whoever may patch volumes strips its mark", func() {
+		watched = "stripped"
+		ready("stripped", "ua-amy")
+		pair("stripped", "ua-amy")
+		pass("stripped")
+		adopt("stripped", "ua-bo")
+		pass("stripped")
+		refusedHome("stripped")
+
+		pvc := home("stripped")
+		delete(pvc.Annotations, annotationClientsOf)
+		Expect(k8sClient.Update(ctx, pvc)).To(Succeed())
+		left, secret := pvc.ResourceVersion, adminSecret("stripped").ResourceVersion
+		fake.calls = nil
+		for range 2 {
+			pass("stripped")
+			refusedHome("stripped")
+		}
+		Expect(home("stripped").ResourceVersion).To(Equal(left))
+		Expect(adminSecret("stripped").ResourceVersion).To(Equal(secret))
+		Expect(fake.calls).To(BeEmpty())
 	})
 
 })
