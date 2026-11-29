@@ -1583,6 +1583,144 @@ An annotation, not a spec field:
 - Cost: on a pool's desktop, a desktop editor without seat may end the
   session this way. They may delete the desktop as well.
 
+## The door
+
+The portal for people, `cmd/door`: sign in, your desktops, the player.
+Server-rendered templates and one small script, no web toolchain.
+
+### Reads
+
+The door reads as its own account and shows as the person.
+
+- One cache of pools, claims and desktops of the namespaces it serves:
+  three watches a namespace, whatever the number of people. Per person
+  it would be a watch each, and people may not list desktops: the owner
+  Role names one.
+- A person's claims by an index on `spec.user`, their desktops on
+  `spec.owner`. That alone is the door's word, from its own rights.
+- So before showing or acting on one, it asks the apiserver, with the
+  person's token, a SelfSubjectAccessReview: get, by name. A revoked
+  owner binding, or a person dropped from a pool, hides it.
+- A pool's desktop shows only through the claim that holds it, read as
+  the operator reads it: the claim's status names the desktop, the
+  desktop's label the claim's uid. Dropped from the subjects, the
+  person loses get on claims, and the known gap leaves them the owner
+  Role: the desktop would show alone, with nothing they can do on it.
+- SelfSubjectAccessReview, not SubjectAccessReview as the door: the
+  review carries what the token carries, scopes included, and the door
+  needs no right to ask. TokenReview's groups are never used.
+- Matched against TokenReview's username, never a token's claim: OIDC
+  prefixes differ per apiserver configuration.
+- Answers are kept 15 seconds per token, and concurrent misses share
+  one review. A page refresh costs the apiserver nothing within it.
+- Pools offered: `use` on the pool by name, and create on claims in
+  the namespace. On `use` alone the Claim button led to RBAC's 403.
+- Of a pool the door shows what a claim needs: name, assignment,
+  closed, ready. The person holds `use`, not `get`.
+- The reader role has list and watch, no get: the cache serves every
+  read. `TestDoorRoles` holds both roles' rules.
+
+### Writes
+
+Every write goes with the person's token, the door's account holds
+none. RBAC and the policies of `config/policy` decide, as for `oc`.
+
+- Claim: `generateName` `<pool>-`, `spec.user` their own. The claim
+  policy refuses any other user.
+- Start and Stop: a merge patch of `spec.running`, carrying the claim's
+  uid: a claim made again under the name refuses it, 422.
+- On a declared desktop with no claim of theirs, Start or Stop makes
+  one, `generateName` `<desktop>-`. Their own oldest counts.
+- Restart: the annotation, with the desktop's uid, as README says.
+  Offered on a starting or ready desktop whose class exists: else it
+  would wait and end the session running when it goes in.
+- Give back: a delete with the claim's uid as precondition. Pools only:
+  a declared desktop's claim frees nothing.
+- A refusal shows the apiserver's message: the request was the
+  person's, so is its answer. A token refused, 401, signs them out.
+- The envtest suite runs the operator and the shipped policies, and
+  signs people in with tokens through TokenReview as the door's
+  account, holding the door's roles alone.
+
+### Sessions
+
+- Token, OAuth code flow or OIDC code flow: only how the token is had
+  differs. Each ends in a TokenReview, as the door, and a session.
+- The session lives in memory; the cookie seals its id and the token
+  it was made with. A cookie of another token opens nothing.
+- Memory only: a restart ends every session. Kept on disk or in the
+  cookie alone, a sign-out would be forgotten, and the cookie work
+  again. The door's account may write nothing to keep it in.
+- An ended session leaves its reason for an hour, so the sign-in page
+  says why: signed out, sign-in ended, token refused, restarted.
+- OIDC tokens stay in memory: a refresh token may be good for one use,
+  and every request of the session shares one renewal, at three
+  quarters of the ID token's life. A renewal must name the same person.
+- The OpenShift OAuth server issues no refresh token. The session ends
+  with the access token, and the pages ask for a new sign-in 15 minutes
+  before.
+- A new sign-in of the same person carries into their session: same
+  id, new token, new end. The player's streams hold on.
+- SameSite=Strict: a cross-site request never carries the session.
+  The issuer's redirect back is cross-site, so the callback answers a
+  page that navigates on from the door: a redirect would arrive
+  without the cookie. For the same reason the sign-in's sealed state
+  carries the session it started from.
+
+### Requests
+
+- Every route but `/play` refuses an Origin of null or of another site.
+  A POST must name the door's: browsers always do.
+- Forms carry a CSRF token, an HMAC of the session id; the player's
+  calls carry it in a header. The sign-in form, before any session,
+  binds its token to a cookie of its own.
+- The door's pages: `frame-ancestors 'none'`, scripts and styles from
+  the door only.
+
+### Play
+
+- The player frame is sandboxed without allow-same-origin: an opaque
+  origin, which sends no cookie. Its link is its credential: an HMAC
+  over the session, person, desktop, uid, and a ceiling.
+- The header sandboxes the bridge's page even loaded top-level, where
+  the frame's attribute would not: it can read no cookie of the door,
+  call none of its routes as the person, register no service worker.
+- Short-lived, yet a stream lasts hours: the link holds 3 minutes, and
+  the player page renews it every 20 seconds while it is open. A link
+  copied out of the page dies 3 minutes after the page closes.
+  Throttled background timers still fire once a minute.
+- The door relays to the bridge under a context the link ends: ending
+  it cancels every request, and ReverseProxy then closes the bridge's
+  side of a WebSocket, and the browser's.
+- Cut at sign-out, by the session's end hook; at lapse, by the
+  watchdog; on a failed re-check, every 30 seconds, the same get as
+  the person; at once on the cache's event for a desktop deleted, being
+  deleted, made again under its name, or of another owner.
+- A re-check the apiserver does not answer keeps the stream for two
+  periods: a blip is no proof the person lost the desktop, a minute of
+  silence no proof they kept it.
+- The bridge gets no cookie, no Authorization and no Referer, and its
+  Set-Cookie is dropped: it would land on the door's origin.
+- HTTP/1.1 only: ReverseProxy relays a WebSocket by hijacking the
+  connection, which HTTP/2 has not.
+- An ended link keeps its reason 10 minutes, for the player to say.
+
+### Pairing
+
+Behind the `Bridge` interface of `cmd/door/internal/play`, which the
+operator side fills: where the bridge listens, whether it is paired,
+and a pairing begun, which returns the PIN Sunshine waits for.
+
+- On Open, when the bridge is not paired, the door begins a pairing,
+  from its own pod, and makes the VdiPairing as the person: the
+  requester policy refuses any other name. Client name `browser`: every
+  viewer of the namespace reads it.
+- It never reads the request back: the person may not. It waits for the
+  bridge to say paired, or the desktop's `status.pairing` to name the
+  request Failed, and gives up after 2 minutes.
+- One pairing per desktop at a time: a second request would supersede
+  the first, which would fail.
+
 ## Order of work
 
 1. Done: VdiInstance as a pod, pairing, owner RBAC, idle shutdown.
@@ -1615,3 +1753,6 @@ An annotation, not a spec field:
    Proven in envtest only, on no cluster yet.
 7. Browser play: the web bridge beside each desktop, and the doors'
    way in. Proven in envtest, the bridge with podman; the door to come.
+8. The door: sign in, your desktops, the player. Its reads, writes,
+   sessions and links are done, in envtest. To come: the web bridge
+   beside each desktop, VdiDoor and the operator deploying the door.

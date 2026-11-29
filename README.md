@@ -859,6 +859,134 @@ its PIN over, see Pairing.
 - A Moonlight through `oc port-forward` also comes from loopback: it
   passes for the bridge, and the next bridge pairing unpairs it.
 
+## The door
+
+The door is the portal for people: `cmd/door`, image
+`ghcr.io/epheo/deskube-door`.
+A person signs in, claims a desktop from a pool, starts, stops,
+restarts and gives it back, and opens it in the browser.
+Nothing to install, no address to type, no PIN.
+
+Until the operator runs a web bridge beside each desktop, Open says
+browser play is not set up; every other act works.
+The operator does not deploy the door yet. Run it by hand:
+
+    go run ./cmd/door --namespaces=team-a,team-b --public-url=https://desks.example.com
+
+- `--namespaces` names the namespaces whose pools and desktops it
+  serves.
+- It runs as its own account, with two roles of `config/rbac`:
+  `deskube-door-reader-role`, bound in each namespace it serves, and
+  `deskube-door-auth-role`, bound cluster wide. See Rights.
+- `--secret-file` keys its cookie, CSRF tokens and links: 32 bytes or
+  more. Random when unset.
+- Plain HTTP on `--listen`, `:8080`, behind a TLS route, or HTTPS with
+  `--tls-cert-file` and `--tls-key-file`. HTTP/1.1 only.
+- One replica: sessions and links live in its memory.
+- `make build-door`, `make docker-build-door DOOR_IMG=<image>`.
+
+### Signing in
+
+Any of three ways, each on by its flags:
+
+- OpenShift: an OAuthClient whose redirect URI is
+  `<public-url>/auth/callback`, named by `--oauth-client-id`, its secret
+  in `--oauth-client-secret-file`. The door finds the OAuth server in
+  the apiserver's `/.well-known/oauth-authorization-server`.
+  `--oauth-ca-file` trusts the oauth route's signer.
+- OIDC: an issuer the apiserver trusts, with the door's client as
+  audience: `--oidc-issuer`, `--oidc-client-id`. The ID token is the
+  bearer. With a refresh token the door renews it, server side.
+- A pasted token, `oc whoami -t`, for admins and tests.
+  `--paste-token=false` turns it off.
+
+The cluster says who a token is, by TokenReview: the door reads no
+name out of a token. Every call made for the person presents it.
+
+- The session is a cookie: `__Host-`, httpOnly, Secure,
+  SameSite=Strict, its token sealed.
+- It lasts `--session-max-age`, 12h, or as long as its token when the
+  door can tell and nothing renews it.
+- 15 minutes before it ends, the pages ask to sign in again. The player
+  opens the sign-in in a popup: the stream goes on.
+- Sign out ends it at once, its links and streams with it.
+- A door restarted signs everyone out, and says so: a signed-out
+  cookie never works again.
+- Sign out leaves the token itself to its issuer: it lived in the
+  door's memory and the sealed cookie only.
+
+### What a person sees and does
+
+- Their claims, by `spec.user`, and their desktops, by `spec.owner`.
+  Each only once the apiserver, asked as them, says they may get it
+  by name. A revoked binding hides it within 15 seconds,
+  `--rights-ttl`.
+- A pool's desktop shows through the claim that holds it: dropped from
+  the pool's subjects, a person sees neither.
+- Pools where they hold `use`. Claim is offered only where they may
+  also create claims: it never leads to a refusal.
+  Of a pool they see its name, Personal or Shared, closed, and whether
+  it is ready: `use` is no `get`.
+- States are DeskuBe's phases. "Not read yet" before any, "Class
+  missing" when the class does not exist, "restart requested" beside
+  the phase until it rolls out. "In session" or "No session".
+- Start and Stop write `running` on their claim. On a declared desktop
+  with no claim of theirs, the door makes one.
+- Restart writes `vdi.desku.be/restart`, with the desktop's uid, on a
+  starting or ready desktop: see Restarting a desktop.
+- Give back deletes their claim, on a pool only: the desktop and its
+  home go, and the page says so first. A claim on a declared desktop
+  frees nothing: it is not offered.
+- Every write goes with the person's token: RBAC and `config/policy`
+  decide. The door's own account may write nothing.
+
+### Playing
+
+- Open makes a link to the desktop: signed, bound to the session, the
+  person, the desktop and its uid. Never logged.
+- The player loads it in a frame, sandboxed. Every `/play` response
+  says `Content-Security-Policy: sandbox allow-scripts; frame-ancestors 'self'`
+  and `Referrer-Policy: no-referrer`: the bridge's page runs in an
+  opaque origin, even loaded on its own.
+- A link holds 3 minutes, `--play-ttl`, renewed while the player page
+  is open; never past 12 hours, `--play-max`, nor past its session.
+- While it holds, the door relays HTTP and WebSocket to that desktop's
+  bridge only. The bridge gets no cookie and no token, and sets none.
+- A stream is cut at sign out, when its link lapses, when a re-check
+  every 30 seconds, `--recheck`, finds the person may no longer get the
+  desktop, and at once when the desktop is deleted or made again. The
+  player says why and offers to open it again.
+- The first Open pairs the bridge: the door asks it, from its own pod,
+  for the PIN, and makes the VdiPairing in the person's name.
+- Every route but `/play` refuses an Origin of null or of another site,
+  and a write that names none. Forms and calls carry a CSRF token.
+
+### Rights
+
+The door's account reads, and asks who a token is:
+
+- list and watch on vdipools, vdiclaims and vdiinstances, in each
+  namespace it serves: one cache, which serves every read, so no get;
+- create on tokenreviews, cluster wide.
+
+Nothing else. Not subjectaccessreviews: a person's rights are asked as
+them, by SelfSubjectAccessReview, which every signed-in user may make.
+Not vdipairings: a request is made in the person's name, as the policy
+asks. People need what they need with `oc`: a pool's subjects hold
+`use` and the claim verbs, an owner their owner Role.
+
+### Load
+
+- Per door: three watches per namespace served. One TokenReview per
+  sign-in.
+- Per person on the desktops page, which refreshes every 5 seconds:
+  one SelfSubjectAccessReview per claim and desktop shown, one per pool,
+  one per namespace with a pool, for create on claims. Each answer is
+  kept 15 seconds per token: at most one of each per 15 seconds.
+- Per open desktop: one or two reviews every 30 seconds, the desktop
+  and the claim that holds it.
+- Each act: one write, after the reviews above.
+
 ## Limits per desktop
 
 - CPU and memory: `spec.resources`, enforced by the kubelet. Request
@@ -1211,6 +1339,13 @@ cluster: the deskube-images README.
   to 10 seconds: its ReplicaSet starts the next one while the old one
   terminates, and on one node both mount the ReadWriteOnce home.
   Restart with `vdi.desku.be/restart` instead.
+- The door plays nothing yet: the operator runs no web bridge, and does
+  not deploy the door. Proven in envtest only.
+- The door runs one replica: two would each hold their own sessions.
+- A proxy in front of the door that logs paths logs the player's
+  links. OpenShift's router logs none by default.
+- The player's sandbox allows no pointer lock: a game that captures
+  the mouse does not get it.
 
 ## License
 
