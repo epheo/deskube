@@ -208,15 +208,15 @@ func (r *VdiInstanceReconciler) unpair(
 			return "", "", 0, nil
 		}
 		log.Info("clients were paired before the first owner, unpairing them", "clients", len(clients))
-		// Closed, and stored as such, before their stream ends.
-		if !unpairing(vdi, mark) {
-			setCondition(vdi, ConditionUnpairPending, true, "ClientsPairedBefore", closedToClients)
-			if err := r.Status().Update(ctx, vdi); err != nil {
-				return "", "", 0, err
-			}
-			if err := r.ensureNetworkPolicy(ctx, vdi, settings, mark); err != nil {
-				return "", "", 0, err
-			}
+		// Closed, and stored as such, before their stream ends. Marked, a
+		// retry that lists none, once unpaired, still rotates and restarts.
+		vdi.Status.ClientsOf = clientsBeforeOwner
+		setCondition(vdi, ConditionUnpairPending, true, "ClientsPairedBefore", closedToClients)
+		if err := r.Status().Update(ctx, vdi); err != nil {
+			return "", "", 0, err
+		}
+		if err := r.ensureNetworkPolicy(ctx, vdi, settings, mark); err != nil {
+			return "", "", 0, err
 		}
 	}
 	for _, step := range []struct {
@@ -336,6 +336,9 @@ func stampUnpair(vdi *vdiv1alpha1.VdiInstance, template *corev1.PodTemplateSpec)
 const (
 	annotationClientsOf = "vdi.desku.be/clients-of"
 	clientsKeyKey       = "clients-key"
+	// clientsBeforeOwner marks clients paired before the first owner: no
+	// one's, and no hex mark equals it.
+	clientsBeforeOwner = "before-owner"
 )
 
 // clientsMark is owner's mark, empty for no owner.
