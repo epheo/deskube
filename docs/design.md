@@ -951,13 +951,54 @@ and differs from `spec.owner`, an emptied owner included:
   `pending` is there, a refused login tries it, and the Secret takes
   it; with no unpair under way, a `pending` Sunshine never got goes.
   The pod mounts `password` alone;
+- then the condition reads Restarting, and the next pass stamps the
+  pod template with `vdi.desku.be/unpaired`, the time the desktop
+  closed: whoever may read pods reads it, so no name. Recreate replaces
+  the pod, session or not, once per unpair. Closing the app ends the
+  stream, not the former owner's programs: they could watch the next
+  screen, pair a client through the admin API on 127.0.0.1, which no
+  NetworkPolicy covers, rewrite the app list, or kill Sunshine. Until
+  the new pod nothing asks the old pod's Sunshine anything: one whose
+  container restarted on the old password cannot lock the manager
+  out;
+- once the pod carrying the stamp is Ready, its Sunshine takes the
+  new password, and it lists no client, one a program of the old pod
+  paired in between unpaired, the unpair is done. Every reason on the
+  way is Restarting: another would start the unpair over;
 - then clientsOf takes `spec.owner` in a version checked write, and
   only after it the NetworkPolicy reopens: reopened first, a lost
   write would close the app again, the new owner's session in it;
 - Ready is False with reason UnpairPending, and the condition
   UnpairPending carries a fixed phrase: an error's text may hold the
   pod IP, and goes to the log;
-- the served VdiPairing waits.
+- the served VdiPairing waits;
+- the owner Role grants get on the admin Secret only once clientsOf is
+  `spec.owner` and the desktop is open: bound in the pass that closes
+  it, the new owner read the password the unpair still had to change;
+- the condition True keeps the desktop closed until the unpair is
+  done, an owner set back to clientsOf included.
+
+The admin password mounts by subPath, one file the kubelet never
+refreshes: a rotated password reaches no running program, and the
+restarted pod mounts it fresh.
+
+A desktop deleted with orphans leaves its home, Sunshine's state with
+it, to a desktop of the same name, which adopts it in ensureHome. The
+manager writes on the home `vdi.desku.be/clients-of`, an HMAC of
+clientsOf keyed by `clients-key` in the admin Secret, while the
+desktop is open: the name would show to whoever may read volumes,
+view included. On a desktop's first pass, a home it does not control:
+
+- marked with the owner's mark: clientsOf takes the owner;
+- marked otherwise, or the key gone: clientsOf takes the mark itself,
+  opaque, which differs from the owner, and the full path runs;
+- unmarked, with an owner: listed first, as a first owner's.
+
+The same case showed two holes. A desktop with no window yet left the
+orphaned pod under its old open policy: closing before a window
+admits nothing. And revokeFormerOwner kept a binding no desktop
+controlled: one with the managed-by label and no controller is a
+former desktop's, and goes too.
 
 clientsOf moves only there, or from empty.
 Empty, with an owner, it is a first owner, and an admin may have
