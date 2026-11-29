@@ -223,7 +223,7 @@ func run(o options) error {
 		return err
 	}
 	hub := play.NewHub(play.Config{
-		Key: keys.Capability, Store: store, Desktops: d, Bridge: &play.Bridges{Client: &http.Client{}},
+		Key: keys.Capability, Store: store, Desktops: d, Bridge: &play.Bridges{Client: &http.Client{}, Slices: d.Slice},
 		TTL: o.playTTL, Ceiling: o.playMax, Recheck: o.recheck, PairTimeout: o.pairLimit,
 	})
 	if err := d.OnDesktop(hub.DesktopChanged); err != nil {

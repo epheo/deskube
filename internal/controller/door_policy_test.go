@@ -177,6 +177,12 @@ var _ = Describe("Door policy", Ordered, func() {
 		grant("door-policy-desktops", "", rbacv1.PolicyRule{
 			APIGroups: []string{"vdi.desku.be"}, Resources: []string{"vdiinstances"}, Verbs: []string{"list", "watch"},
 		})
+		Eventually(func() error { return dry(door("plain", vdiv1alpha1.VdiDoorSpec{})) }, "10s").
+			Should(MatchError(ContainSubstring("a door reads the endpoints of what it serves")))
+
+		grant("door-policy-slices", "", rbacv1.PolicyRule{
+			APIGroups: []string{"discovery.k8s.io"}, Resources: []string{"endpointslices"}, Verbs: []string{"list", "watch"},
+		})
 		Eventually(func() error { return dry(door("plain", vdiv1alpha1.VdiDoorSpec{})) }, "10s").Should(Succeed())
 
 		By("a client secret they may not read stays theirs to keep")

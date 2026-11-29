@@ -99,3 +99,8 @@ spec:
       authorizer.group('vdi.desku.be').resource('vdiinstances').check('watch').allowed()
     message: a door reads every desktop it serves, only who may list and watch them in every namespace may run one
     reason: Forbidden
+  - expression: >-
+      authorizer.group('discovery.k8s.io').resource('endpointslices').check('list').allowed() &&
+      authorizer.group('discovery.k8s.io').resource('endpointslices').check('watch').allowed()
+    message: a door reads the endpoints of what it serves, only who may list and watch them in every namespace may run one
+    reason: Forbidden

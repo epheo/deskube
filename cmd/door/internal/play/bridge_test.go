@@ -114,12 +114,6 @@ func TestBridges(t *testing.T) {
 	if _, err := b.Target(ctx, v); !errors.Is(err, ErrNoBridge) {
 		t.Fatalf("a desktop with no status.bridge has a bridge: %v", err)
 	}
-	if got := ServiceAddress(&vdiv1alpha1.VdiInstance{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "design"},
-		Status:     vdiv1alpha1.VdiInstanceStatus{Bridge: "design-alice-bridge"},
-	}); got != "design-alice-bridge.design.svc:8090" {
-		t.Errorf("ServiceAddress = %s", got)
-	}
 	v.Status.Bridge = "design-alice-bridge"
 
 	if paired, err := b.Paired(ctx, v); err != nil || paired {

@@ -30,16 +30,21 @@ import (
 	"strconv"
 	"sync"
 
+	discoveryv1 "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 )
 
-// Bridges reaches each desktop's web bridge, moonlight-web-stream, on
-// the Service its status.bridge names, as the desktop's owner: the
-// bridge keeps hosts and pairings per user, named by its user header.
+// Bridges reaches each desktop's web bridge, moonlight-web-stream, as
+// the desktop's owner: the bridge keeps hosts and pairings per user,
+// named by its user header.
 type Bridges struct {
 	Client *http.Client
+	// Slices reads an EndpointSlice by namespace and name, from the
+	// door's cache.
+	Slices func(ctx context.Context, ns, name string) (*discoveryv1.EndpointSlice, bool)
 	// Address is the bridge's host:port; tests point it elsewhere.
 	Address func(v *vdiv1alpha1.VdiInstance) string
 
@@ -47,22 +52,64 @@ type Bridges struct {
 	locks map[types.NamespacedName]*refLock
 }
 
-// ServiceAddress is the bridge's Service, read from the status and
-// never computed: a long desktop name is cut and hashed.
-func ServiceAddress(v *vdiv1alpha1.VdiInstance) string {
-	return net.JoinHostPort(v.Status.Bridge+"."+v.Namespace+".svc", strconv.Itoa(int(vdiv1alpha1.BridgePort)))
+// The bridge Service's slice, as the manager writes it.
+const (
+	sliceManager   = "deskube.desku.be"
+	errNoEndpoints = bridgeError("the bridge's EndpointSlice names no ready pod of the desktop's")
+)
+
+type bridgeError string
+
+func (e bridgeError) Error() string { return string(e) }
+
+// Address is where the bridge listens: an endpoint of the slice the
+// manager wrote for the Service status.bridge names, and the desktop
+// controls. Not the Service's DNS name: whoever may edit the Service in
+// the namespace could turn it into an ExternalName, and the door would
+// carry its people's sessions there.
+func Address(slice *discoveryv1.EndpointSlice, v *vdiv1alpha1.VdiInstance) (string, error) {
+	ref := metav1.GetControllerOf(slice)
+	if ref == nil || ref.Kind != "VdiInstance" || ref.UID != v.UID ||
+		slice.Labels[discoveryv1.LabelServiceName] != v.Status.Bridge ||
+		slice.Labels[discoveryv1.LabelManagedBy] != sliceManager {
+		return "", errNoEndpoints
+	}
+	port := int32(0)
+	for _, p := range slice.Ports {
+		if p.Port != nil && (*p.Port == vdiv1alpha1.BridgePort || len(slice.Ports) == 1) {
+			port = *p.Port
+		}
+	}
+	if port == 0 {
+		return "", errNoEndpoints
+	}
+	for _, e := range slice.Endpoints {
+		if (e.Conditions.Ready == nil || *e.Conditions.Ready) && len(e.Addresses) > 0 {
+			return net.JoinHostPort(e.Addresses[0], strconv.Itoa(int(port))), nil
+		}
+	}
+	return "", errNoEndpoints
 }
 
 // Target is the bridge's base, under its fixed path prefix.
-func (b *Bridges) Target(_ context.Context, v *vdiv1alpha1.VdiInstance) (*url.URL, error) {
+func (b *Bridges) Target(ctx context.Context, v *vdiv1alpha1.VdiInstance) (*url.URL, error) {
 	if v.Status.Bridge == "" {
 		return nil, ErrNoBridge
 	}
-	addr := ServiceAddress
+	var addr string
 	if b.Address != nil {
-		addr = b.Address
+		addr = b.Address(v)
+	} else {
+		slice, ok := b.Slices(ctx, v.Namespace, v.Status.Bridge)
+		if !ok {
+			return nil, errNoEndpoints
+		}
+		var err error
+		if addr, err = Address(slice, v); err != nil {
+			return nil, err
+		}
 	}
-	return &url.URL{Scheme: "http", Host: addr(v), Path: vdiv1alpha1.BridgePathPrefix}, nil
+	return &url.URL{Scheme: "http", Host: addr, Path: vdiv1alpha1.BridgePathPrefix}, nil
 }
 
 func (b *Bridges) call(

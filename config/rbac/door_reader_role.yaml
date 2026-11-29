@@ -1,7 +1,9 @@
 # What the door reads as its own ServiceAccount, bound by a RoleBinding
 # in each namespace it serves: one cache of pools, claims and desktops,
-# which it filters per person. list and watch fill the cache; it serves
-# every read, so no get.
+# which it filters per person, and of the EndpointSlices the manager
+# writes, the bridges' addresses, which it dials in place of a Service
+# name anyone with edit could repoint. list and watch fill the cache;
+# it serves every read, so no get.
 # Nothing else, here or cluster wide: who a token is, every right
 # asked, every write and every pairing go with the person's own token.
 # Not aggregated: no namespace role holds it.
@@ -20,6 +22,13 @@ rules:
   - vdiclaims
   - vdiinstances
   - vdipools
+  verbs:
+  - list
+  - watch
+- apiGroups:
+  - discovery.k8s.io
+  resources:
+  - endpointslices
   verbs:
   - list
   - watch

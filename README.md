@@ -1013,7 +1013,11 @@ Every call made for the person presents it.
   them the oldest link or session ends, and says why.
 - A link names its session by a hash, never the id the door keys it
   by. A `.` or `..` segment in its path is refused, escaped or not.
-- The door dials the Service `status.bridge` names, port 8090, and
+- The door dials a ready endpoint of the EndpointSlice the manager
+  wrote for the Service `status.bridge` names, controlled by the
+  desktop, port 8090: the desktop's own pod. Not the Service's DNS
+  name: whoever may edit Services in the namespace could repoint it,
+  an ExternalName say, and the door would carry sessions there. It
   maps its `/play/<link>/` to the bridge's `/play/`. No `status.bridge`,
   no Open.
 - It names the link's person to the bridge in `X-Deskube-User`, the
@@ -1031,7 +1035,9 @@ Every call made for the person presents it.
 The door's account reads:
 
 - list and watch on vdipools, vdiclaims and vdiinstances, in each
-  namespace it serves: one cache, which serves every read, so no get.
+  namespace it serves: one cache, which serves every read, so no get;
+- list and watch on endpointslices there, the cache holding only those
+  the manager marks: the bridges' addresses.
 
 Nothing else, and nothing cluster wide. Not tokenreviews: a token says
 who it is, by SelfSubjectReview, as its person. Not

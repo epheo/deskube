@@ -1739,9 +1739,16 @@ bridge listens, whether it is paired, a pairing begun, and the page
 that plays. `Bridges` speaks moonlight-web-stream's API, as
 deskube-images' `hack/bridge-e2e.sh` drives it.
 
-- The Service `status.bridge` names, `<name>.<namespace>.svc:8090`,
-  never computed: a long desktop name is cut and hashed. Empty, the
-  desktop offers no Open.
+- The door dials an endpoint of the bridge Service's EndpointSlice:
+  named as the Service, labeled with its name and
+  `endpointslice.kubernetes.io/managed-by: deskube.desku.be`, and
+  controlled by the desktop, by uid. The manager writes it from the
+  desktop's own pod alone. The Service's DNS name would take whatever
+  the Service's editor made it, an ExternalName to elsewhere included.
+  The name comes from `status.bridge`, never computed: a long desktop
+  name is cut and hashed. Empty, the desktop offers no Open.
+- The door's cache holds only the slices the manager marks, by a label
+  selector: not every Service's of the namespaces served.
 - `/play/<link>/...` is the bridge's `/play/...`, its fixed prefix.
 - The bridge keeps hosts and pairings per user, by `X-Deskube-User`,
   which it believes from any caller. The door sets the desktop's owner,
