@@ -519,6 +519,14 @@ Given another owner, a desktop's first pass takes both bindings from
 the former one, even a pass a missing class ends. It drops
 `status.pairing` too: the former owner's last pairing is theirs.
 
+An owner reads no other desktop, and no pending PIN, their own
+included.
+Whoever may read VdiPairings in the namespace, an admin or a holder
+of `deskube-vdipairing-viewer-role`, reads every pending PIN, and can
+pair a client of their own with it before the owner's Moonlight does.
+A desktop carries no PIN: whoever reads it, in Argo CD's UI too, reads
+none.
+
 ### A new owner gets no former owner's clients
 
 Sunshine keeps the clients it paired in the home, and the home stays
@@ -532,6 +540,9 @@ another than `spec.owner`, or `spec.owner` is removed:
   Sunshine;
 - once Sunshine answers, the operator closes the app, which ends every
   stream, unpairs every client, and lists them to check none is left;
+- still closed, it changes Sunshine's admin password, which the former
+  owner may have read with the web UI on: no restart, and their Role
+  is gone by then;
 - then `status.clientsOf` takes `spec.owner`, and the desktop reopens;
 - meanwhile Ready is False, and the condition UnpairPending says why;
 - the new owner's VdiPairing waits, saying the former owner's clients
@@ -539,17 +550,24 @@ another than `spec.owner`, or `spec.owner` is removed:
 - a failure retries, the desktop closed;
 - a stopped desktop stays closed until it runs and the unpair is done.
 
-An empty `status.clientsOf` takes `spec.owner` as is: a warm desktop's
-first holder neither waits nor restarts. A pool never moves a desktop
-from one person to another: it gives the desktop back, home included.
+The new password goes to the admin Secret first, under `pending`,
+then to Sunshine, then becomes `password`, the old one dropped in the
+same write. A crash in between leaves both in the Secret; a pass that
+finds Sunshine refusing `password` tries `pending`, and the Secret
+takes it.
 
-An owner reads no other desktop, and no pending PIN, their own
-included.
-Whoever may read VdiPairings in the namespace, an admin or a holder
-of `deskube-vdipairing-viewer-role`, reads every pending PIN, and can
-pair a client of their own with it before the owner's Moonlight does.
-A desktop carries no PIN: whoever reads it, in Argo CD's UI too, reads
-none.
+A first owner, on a desktop no owner had, a warm one say, gets
+Sunshine's client list first: an admin may have paired clients by
+hand, through the web UI.
+
+- None: `status.clientsOf` takes the owner at once, and the desktop
+  never closes. A warm desktop's bind stays instant.
+- Any: the desktop closes, and they go as a former owner's would.
+- Sunshine away: closed until it runs and the list is read.
+
+A new desktop, whose Sunshine never ran, takes its owner as is.
+A pool never moves a desktop from one person to another: it gives the
+desktop back, home included.
 
 ### Who may name an owner
 
@@ -791,9 +809,12 @@ address that arrives later.
 
 ## Upgrading to clientsOf
 
-Each desktop takes its current owner into `status.clientsOf` on its
-first pass, unpairing nothing. An owner changed before the upgrade is
-not unpaired by it: the former owner's clients stay paired.
+Each desktop with an owner takes it into `status.clientsOf` on its
+first pass, unpairing nothing: its clients are taken for its owner's.
+An owner changed before the upgrade is not unpaired by it: the former
+owner's clients stay paired, and the admin password stays one they may
+have read.
+A desktop with no owner at upgrade lists its clients when it gets one.
 An admin unpairs every client of such a desktop by hand. It closes the
 running app too, ending its session:
 
@@ -802,6 +823,8 @@ running app too, ending its session:
         "https://127.0.0.1:$((DESKUBE_PORT + 1))/api/clients/unpair-all"'
 
 It answers `{"status":true}`. Its owner then pairs again.
+Changing its owner again, to another person, unpairs it the operator's
+way and changes the password too.
 
 ## Upgrading to claims on declared desktops
 
@@ -882,10 +905,11 @@ cluster: the deskube-images README.
 - A private registry needs a pull secret in every namespace that runs
   desktops, linked to its default service account or named in
   `spec.imagePullSecrets` of the desktop or its class.
-- A former owner who read the admin password, while `expose.webUI`
-  was on, still knows it after the owner changes: the operator does
-  not rotate it. With the web UI published, they can pair a client
-  of their own once the desktop reopens.
+- After an admin password change, desk-session's idle close still
+  logs in with the password it read at start, and fails until the pod
+  restarts: an app a client left running stays open, and the desktop
+  busy, so the idle stop waits. deskube-images is to read the password
+  file at each use: the kubelet refreshes it.
 - A PIN approves the first waiting client Sunshine accepts it for.
   Whoever can read it can race the owner's Moonlight: see Pairing.
 - Pools are proven in envtest only, on no cluster yet.
