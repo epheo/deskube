@@ -430,7 +430,10 @@ claim editor role grants.
 the pool editor carries `use`, the claim editor `assign`.
 The viewer roles of pools, claims and desktops are aggregated into
 `view`, so into `edit` and `admin` too. A desktop holds no PIN and no
-client address. Not the pairing viewer: a pending request carries its
+client address.
+Every viewer of the namespace reads `status.pairing.clientName`: name
+a client without your own name in it if that matters.
+Not the pairing viewer: a pending request carries its
 PIN, and whoever reads it may pair first.
 No role that writes is: who runs desktops, and of which class, is a
 grant made per namespace.

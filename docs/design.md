@@ -296,6 +296,7 @@ no secret, only the names of pull secrets.
 The pool, claim and desktop viewer roles are aggregated, into `view`.
 A desktop holds no PIN and no client address: `status.pairing` names
 the request, the client's name and the outcome.
+The client's name is the owner's choice, and every viewer reads it.
 Its address may name a node's external IP, which `view` does not read
 on Node objects: what every client dials, not a secret.
 Not the pairing viewer: it would hand every viewer each pending PIN.
