@@ -1257,11 +1257,20 @@ Measured with podman, 1920x1080 at 60 fps over the WebSocket: 1.7 to
     VdiDoor spec, cluster scoped:
       namespace:   deskube-door               where its pods run
       namespaces:  [design]                   whose desktops it serves
+      publicURL:   https://desks.example.com  where browsers reach it; a sign-in flow needs it
+      title:       Studio                     its pages' name
+      oauth:       {clientID, clientSecret, scopes, ca, label}           OpenShift's OAuth server
+      oidc:        {issuer, clientID, clientSecret, scopes, ca, label}   an issuer the apiserver trusts
+      pasteToken:  true                       a pasted token; on when unset
+
+    VdiDoor status:
+      service:     door                       the Service to expose
+      conditions:  Ready, False with NoImage, NameTaken, Failed or Starting
 
 A door's pods reach desktops of other namespaces: VdiDoor is a
 platform admin's. Its viewer and editor roles are aggregated nowhere,
-and `TestOnlyReadIsAggregated` holds that. The door controller comes
-later; the type is what it builds on.
+and `TestOnlyReadIsAggregated` holds that. The door controller runs
+each one: see The door.
 
 - The desktop's own policy admits each door that serves its namespace
   to the bridge port: a peer per door, its namespace by
@@ -1705,21 +1714,78 @@ none. RBAC and the policies of `config/policy` decide, as for `oc`.
   connection, which HTTP/2 has not.
 - An ended link keeps its reason 10 minutes, for the player to say.
 
-### Pairing
+### The bridge
 
-Behind the `Bridge` interface of `cmd/door/internal/play`, which the
-operator side fills: where the bridge listens, whether it is paired,
-and a pairing begun, which returns the PIN Sunshine waits for.
+Behind the `Bridge` interface of `cmd/door/internal/play`: where the
+bridge listens, whether it is paired, a pairing begun, and the page
+that plays. `Bridges` speaks moonlight-web-stream's API, as
+deskube-images' `hack/bridge-e2e.sh` drives it.
+
+- The Service `status.bridge` names, `<name>.<namespace>.svc:8090`,
+  never computed: a long desktop name is cut and hashed. Empty, the
+  desktop offers no Open.
+- `/play/<link>/...` is the bridge's `/play/...`, its fixed prefix.
+- The bridge keeps hosts and pairings per user, by `X-Deskube-User`,
+  which it believes from any caller. The door sets the desktop's owner,
+  the link's person, and drops the frame's copy.
+- One host per owner: Sunshine on 127.0.0.1 at the desktop's base port.
+  Listed first, added when none: two adds make two hosts.
+- The player loads the bridge's `stream.html` for the app titled
+  Desktop, `dataTransport=websocket`.
+
+### Pairing
 
 - On Open, when the bridge is not paired, the door begins a pairing,
   from its own pod, and makes the VdiPairing as the person: the
   requester policy refuses any other name. Client name `browser`: every
   viewer of the namespace reads it.
+- The bridge's answer streams the PIN, then the outcome. The door
+  reads the PIN and holds the answer open until the pairing ends: a
+  caller that leaves may take the pairing with it.
 - It never reads the request back: the person may not. It waits for the
   bridge to say paired, or the desktop's `status.pairing` to name the
   request Failed, and gives up after 2 minutes.
 - One pairing per desktop at a time: a second request would supersede
   the first, which would fail.
+
+### The door controller
+
+Each VdiDoor gets, in `spec.namespace`, a Deployment, a Service, a
+ServiceAccount and a session Secret, all named after it, and bindings
+of the account: `deskube-door-<door>`, the reader role in each
+namespace served, the auth role cluster wide.
+
+- The pod carries `vdi.desku.be/door: <door>`: the desktops' policies
+  admit exactly that, in exactly that namespace.
+- One replica, Recreate: sessions and links live in its memory. Two pods
+  would split them, and a rolling update would run both.
+- The session key is made once and kept: a new one signs everyone out,
+  and ends every link.
+- Client secrets and CAs reach the pod as files, never as arguments.
+- Read-only root, no capability, no privilege escalation. No CPU limit:
+  every stream goes through it.
+- Exposure is the admin's: TLS, a name and a router are theirs to
+  choose. `status.service` names what to expose.
+- The manager binds the auth role, whose tokenreviews it does not hold:
+  bind on both door roles by name. clusterrolebindings take create on
+  all: RBAC knows no name before it exists. `TestDoorRoleNames` holds the
+  names to config/default's prefix and the manager's bind.
+- An object of the door's name it does not control is refused,
+  `NameTaken`: otherwise a VdiDoor would take over an admin's
+  Deployment. Read past the cache, which holds only what DeskuBe made.
+- A namespace dropped from the list loses its binding; a door moved to
+  another namespace leaves nothing in the former one.
+- Deleted, its children go by their owner reference to it, cluster
+  scoped.
+- `--door-image`, pinned by digest, as the bridge's. No default yet:
+  CI publishes the door's image only once this is on main. Without one
+  no door runs, and each says `NoImage`.
+- Status writes bump no generation, and the controller watches
+  generations: no loop.
+- The specs run the controller in a manager with config/rbac's
+  rights, its cache included, and ask the API server what the door's
+  account may do: the served namespaces' list and watch, TokenReview,
+  nothing else.
 
 ## Order of work
 
@@ -1753,6 +1819,6 @@ and a pairing begun, which returns the PIN Sunshine waits for.
    Proven in envtest only, on no cluster yet.
 7. Browser play: the web bridge beside each desktop, and the doors'
    way in. Proven in envtest, the bridge with podman; the door to come.
-8. The door: sign in, your desktops, the player. Its reads, writes,
-   sessions and links are done, in envtest. To come: the web bridge
-   beside each desktop, VdiDoor and the operator deploying the door.
+8. The door: sign in, your desktops, the player, and the operator
+   running it for each VdiDoor. Proven in envtest, against a fake of
+   the bridge's API; on no cluster yet.

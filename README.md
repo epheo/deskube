@@ -25,7 +25,8 @@ behalf.
     VdiPool            --> Role + RoleBindings for its subjects, when it names any
     VdiClaim           --> start and stop of its owner's VdiInstance, by desktopName
     VdiPairing         --> its owner's Moonlight client approved on the VdiInstance, then deleted
-    VdiDoor            --> its pods let into the web bridge of the desktops it serves
+    VdiDoor            --> the door: Deployment, Service, ServiceAccount, session Secret, bindings
+                       --> its pods let into the web bridge of the desktops it serves
 
 The PIN in a VdiPairing goes to Sunshine's admin API on the pod IP.
 
@@ -775,8 +776,8 @@ approves the waiting client through Sunshine's admin API.
 
 Each desktop runs the web bridge beside it: moonlight-web-stream, a
 Moonlight client that hands the stream to a browser.
-A door, DeskuBe's portal, carries it to people over HTTPS. The door
-itself is to come.
+A door, DeskuBe's portal, carries it to people over HTTPS: see The
+door.
 
 - On unless `expose.browser: false`, on a class or on one desktop.
   A class's false holds whatever its desktops set: a platform admin who
@@ -836,7 +837,7 @@ It is cluster scoped, and a platform admin's:
   could label one as the door.
 - `config/rbac` has viewer and editor ClusterRoles, aggregated
   nowhere.
-- The operator makes no door's pods yet.
+- The operator runs the door's pods: see The door.
 
 ### The bridge's pairing
 
@@ -867,38 +868,75 @@ A person signs in, claims a desktop from a pool, starts, stops,
 restarts and gives it back, and opens it in the browser.
 Nothing to install, no address to type, no PIN.
 
-Until the operator runs a web bridge beside each desktop, Open says
-browser play is not set up; every other act works.
-The operator does not deploy the door yet. Run it by hand:
+A VdiDoor runs one, see Doors:
+
+    apiVersion: vdi.desku.be/v1alpha1
+    kind: VdiDoor
+    metadata:
+      name: door
+    spec:
+      namespace: deskube-door
+      namespaces: [design]
+      publicURL: https://desks.example.com
+      oauth:
+        clientID: deskube-door
+        clientSecret: {name: deskube-door-oauth, key: secret}
+
+In `spec.namespace` the operator makes, each named after the door:
+
+- a Deployment of one pod, labeled `vdi.desku.be/door: <door>`, which
+  the desktops' policies admit to their bridges. Recreate: sessions and
+  links live in the pod's memory, and two pods would each hold half;
+- a ClusterIP Service, port 8080 named `door`, in `status.service`. Exposing
+  it at `publicURL`, by Route, HTTPRoute or Ingress, with TLS, is the
+  admin's;
+- a ServiceAccount, bound to `deskube-door-reader-role` in each
+  namespace served and to `deskube-door-auth-role` cluster wide, both
+  `deskube-door-<door>`. See Rights;
+- a Secret `<door>-session`, a random key for the cookie, CSRF tokens
+  and links, kept: a new one signs everyone out.
+
+- `--door-image` names the image, pinned by digest. CI publishes
+  `ghcr.io/epheo/deskube-door` for each commit on main and prints its
+  digest. Without it no door runs, and each says so: Ready False,
+  `NoImage`.
+- An object of a door's name it did not make is left alone: Ready
+  False, `NameTaken`.
+- A namespace no longer served loses the door's binding; a door moved
+  leaves nothing behind.
+- Ready once its pod is. Per door: 50m CPU and 64Mi requested, 512Mi
+  of memory at most, no CPU limit: it relays every stream, and a
+  throttled stream stutters.
+
+By hand, for development:
 
     go run ./cmd/door --namespaces=team-a,team-b --public-url=https://desks.example.com
 
-- `--namespaces` names the namespaces whose pools and desktops it
-  serves.
-- It runs as its own account, with two roles of `config/rbac`:
-  `deskube-door-reader-role`, bound in each namespace it serves, and
-  `deskube-door-auth-role`, bound cluster wide. See Rights.
+- Plain HTTP on `--listen`, `:8080`, behind TLS, or HTTPS with
+  `--tls-cert-file` and `--tls-key-file`. HTTP/1.1 only.
 - `--secret-file` keys its cookie, CSRF tokens and links: 32 bytes or
   more. Random when unset.
-- Plain HTTP on `--listen`, `:8080`, behind a TLS route, or HTTPS with
-  `--tls-cert-file` and `--tls-key-file`. HTTP/1.1 only.
-- One replica: sessions and links live in its memory.
 - `make build-door`, `make docker-build-door DOOR_IMG=<image>`.
 
 ### Signing in
 
-Any of three ways, each on by its flags:
+Any of three ways, each on by its fields of the VdiDoor, or by the
+door's flags:
 
-- OpenShift: an OAuthClient whose redirect URI is
-  `<public-url>/auth/callback`, named by `--oauth-client-id`, its secret
-  in `--oauth-client-secret-file`. The door finds the OAuth server in
-  the apiserver's `/.well-known/oauth-authorization-server`.
-  `--oauth-ca-file` trusts the oauth route's signer.
-- OIDC: an issuer the apiserver trusts, with the door's client as
-  audience: `--oidc-issuer`, `--oidc-client-id`. The ID token is the
-  bearer. With a refresh token the door renews it, server side.
+- OpenShift, `oauth`: an OAuthClient whose redirect URI is
+  `<publicURL>/auth/callback`, its `clientID`, and its secret as
+  `clientSecret`, a key of a Secret in the door's namespace. The door
+  finds the OAuth server in the apiserver's
+  `/.well-known/oauth-authorization-server`. `ca`, a key of a ConfigMap
+  there, trusts the oauth route's signer. Scopes `user:full`.
+- OIDC, `oidc`: an issuer the apiserver trusts, with the door's client
+  as audience, `issuer` and `clientID`; `clientSecret` unless the client
+  is public. The ID token is the bearer. With a refresh token,
+  `offline_access`, the door renews it, server side.
 - A pasted token, `oc whoami -t`, for admins and tests.
-  `--paste-token=false` turns it off.
+  `pasteToken: false` turns it off.
+
+A flow needs `publicURL`: it comes back there.
 
 The cluster says who a token is, by TokenReview: the door reads no
 name out of a token. Every call made for the person presents it.
@@ -956,8 +994,16 @@ name out of a token. Every call made for the person presents it.
   every 30 seconds, `--recheck`, finds the person may no longer get the
   desktop, and at once when the desktop is deleted or made again. The
   player says why and offers to open it again.
+- The door dials the Service `status.bridge` names, port 8090, and
+  maps its `/play/<link>/` to the bridge's `/play/`. No `status.bridge`,
+  no Open.
+- It names the link's person to the bridge in `X-Deskube-User`, the
+  frame's own copy dropped: the bridge believes the header.
+- It tells the bridge Sunshine is on 127.0.0.1, at the desktop's base
+  port, and plays its Desktop app, the video over the WebSocket.
 - The first Open pairs the bridge: the door asks it, from its own pod,
-  for the PIN, and makes the VdiPairing in the person's name.
+  for the PIN, and makes the VdiPairing in the person's name. The
+  operator approves it, see The bridge's pairing.
 - Every route but `/play` refuses an Origin of null or of another site,
   and a write that names none. Forms and calls carry a CSRF token.
 
@@ -974,6 +1020,17 @@ them, by SelfSubjectAccessReview, which every signed-in user may make.
 Not vdipairings: a request is made in the person's name, as the policy
 asks. People need what they need with `oc`: a pool's subjects hold
 `use` and the claim verbs, an owner their owner Role.
+
+The manager, to run doors, gains:
+
+- every verb on clusterrolebindings, to bind each door's account to
+  TokenReview;
+- bind on the two door roles, by name: it holds no tokenreviews, and
+  RBAC lets it grant only what it holds or may bind;
+- update on the status and finalizers of vdidoors.
+
+Whoever may create a VdiDoor has the manager grant a door read in any
+namespace it names: VdiDoor is a platform admin's.
 
 ### Load
 
@@ -1339,8 +1396,10 @@ cluster: the deskube-images README.
   to 10 seconds: its ReplicaSet starts the next one while the old one
   terminates, and on one node both mount the ReadWriteOnce home.
   Restart with `vdi.desku.be/restart` instead.
-- The door plays nothing yet: the operator runs no web bridge, and does
-  not deploy the door. Proven in envtest only.
+- The door ran on no cluster yet: proven in envtest, and against a
+  fake of the bridge's API as deskube-images' bridge-e2e.sh drives the
+  real one.
+- `--door-image` has no default until CI has published the door once.
 - The door runs one replica: two would each hold their own sessions.
 - A proxy in front of the door that logs paths logs the player's
   links. OpenShift's router logs none by default.
