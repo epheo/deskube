@@ -14,6 +14,7 @@ behalf.
     VdiInstance --> Deployment (one desktop pod, or none when stopped)
                 --> PersistentVolumeClaim (the home)
                 --> Service (6 ports, 7 with the web UI; NodePort or LoadBalancer)
+                --> Service <name>-bridge (the web bridge; ClusterIP)
                 --> NetworkPolicy (the pod takes nothing else)
                 --> Secret (Sunshine admin password, a read-only file in the pod)
                 --> Role + RoleBinding for the owner
@@ -23,6 +24,7 @@ behalf.
     VdiPool            --> Role + RoleBindings for its subjects, when it names any
     VdiClaim           --> start and stop of its owner's VdiInstance, by desktopName
     VdiPairing         --> its owner's Moonlight client approved on the VdiInstance, then deleted
+    VdiDoor            --> its pods let into the web bridge of the desktops it serves
 
 The PIN in a VdiPairing goes to Sunshine's admin API on the pod IP.
 
@@ -181,8 +183,8 @@ admins aside.
 A VdiClass is a kind of desktop an admin offers, as a StorageClass is
 a kind of volume. It is cluster scoped and holds `image`,
 `imagePullPolicy`, `imagePullSecrets`, `resources`, `home`,
-`idleTimeout`, `expose` (`type`, `webUI`), `stream`, `nestedSandboxes`
-and `placement`.
+`idleTimeout`, `expose` (`type`, `webUI`, `browser`), `stream`,
+`nestedSandboxes` and `placement`.
 
     apiVersion: vdi.desku.be/v1alpha1
     kind: VdiClass
@@ -209,7 +211,7 @@ and `placement`.
 - `resources` come whole from one side, not merged per resource: a
   limit from one under a request from the other is refused.
 - `webUI: false` or `nestedSandboxes: false` on an instance turns off
-  what its class turns on.
+  what its class turns on, and `browser: true` what it turns off.
 - `imagePullSecrets` name Secrets in the desktop's namespace.
 
 A class change reaches every desktop naming it.
@@ -761,6 +763,83 @@ approves the waiting client through Sunshine's admin API.
   nowhere. Whoever holds them reads every pending PIN of the
   namespace.
 
+## Browser play
+
+Each desktop runs the web bridge beside it: moonlight-web-stream, a
+Moonlight client that hands the stream to a browser.
+A door, DeskuBe's portal, carries it to people over HTTPS. The door
+itself is to come.
+
+- On unless `expose.browser: false`, on a class or on one desktop.
+  Changing it restarts the desktop.
+- The bridge reaches Sunshine on localhost: no Sunshine port changes.
+  The video rides its WebSocket, no UDP.
+- Its own container in the pod: no capability, no privilege
+  escalation, a read-only root, no home and no admin password.
+- Its state, the private key of its pairing among it, is an emptyDir:
+  a new pod pairs again, in seconds.
+- Service `<desktop>-bridge`, ClusterIP, port 8090, paths under
+  `/play`. `status.bridge` names it, empty while the bridge is off. A
+  desktop name too long for it is cut, and ends in a hash.
+- The bridge believes the user its header `X-Deskube-User` names, from
+  any caller. Only the doors' pods reach it, see Doors. The desktop's
+  own programs reach it on localhost, as they reach Sunshine.
+- `--bridge-image` names its image, pinned by digest. The default is
+  `ghcr.io/epheo/deskube-bridge` as deskube-images builds it: its
+  config keeps `ice_servers` empty and `first_login_create_admin` off,
+  and another image must too. A new image restarts every desktop, each
+  once its session ends.
+
+Per desktop: 25m CPU and 32Mi requested, 128Mi of memory at most, an
+emptyDir of 16Mi at most, and one ClusterIP.
+Measured with podman, streaming 1920x1080 at 60 fps: 1.7 to 2.2 % of
+one CPU, 18 MiB resident at most.
+The image is 38 MB, pulled once per node.
+
+### Doors
+
+A VdiDoor says where a door runs and whose desktops it serves.
+It is cluster scoped, and a platform admin's:
+
+    apiVersion: vdi.desku.be/v1alpha1
+    kind: VdiDoor
+    metadata:
+      name: door
+    spec:
+      namespace: deskube-door
+      namespaces:
+      - design
+
+- Pods of `deskube-door` labeled `vdi.desku.be/door: door` reach port
+  8090 of every desktop of `design`, and nothing more.
+- By the door's name, not a label all doors share: another door in
+  that namespace may serve other namespaces.
+- No door reaches a closed desktop: a refused home, an unpair, a
+  desktop with no window yet.
+- A door changed reaches the policies of the desktops it serves, and
+  of those it served, in seconds.
+- Whoever may create pods in the door's namespace can label one so:
+  keep that namespace to platform admins.
+- `config/rbac` has viewer and editor ClusterRoles, aggregated
+  nowhere.
+- The operator makes no door's pods yet.
+
+### The bridge's pairing
+
+The bridge pairs as any client: a VdiPairing in the owner's name hands
+its PIN over, see Pairing.
+
+- The operator tells it by its address: the bridge reaches Sunshine
+  from inside the pod, on loopback, and no Moonlight does. Not by its
+  name: a person may name a client anything.
+- Paired, its client's uuid goes to `status.bridgeClient`, and the
+  bridge client recorded before is unpaired: pod restarts do not pile
+  up certificates.
+- `status.pairing` reads as for any client. No address reaches the
+  desktop.
+- A Moonlight through `oc port-forward` also comes from loopback: it
+  passes for the bridge, and the next bridge pairing unpairs it.
+
 ## Limits per desktop
 
 - CPU and memory: `spec.resources`, enforced by the kubelet. Request
@@ -812,6 +891,9 @@ claim holds.
 client, Pending, Paired or Failed, why, and when it was requested.
 Never its PIN, nor the client's address.
 `status.restart` is the last restart request rolled out.
+`status.bridge` names the web bridge's Service, while the desktop runs
+one.
+`status.bridgeClient` is the uuid of the web bridge's paired client.
 `status.clientsOf` marks the owner whose clients Sunshine holds
 paired, by a keyed hash, never the name, or is `before-owner`.
 
@@ -840,6 +922,8 @@ Each desktop has a NetworkPolicy:
   probe is on one of them, base.
 - The web UI port, base+1, takes only the manager's pods, by namespace
   and pod label, unless the web UI is published.
+- The web bridge's port, 8090, takes only the pods of the doors that
+  serve the namespace, see Doors.
 - Nothing else reaches the pod. Egress stays open: a desktop browses
   the internet.
 
@@ -869,6 +953,15 @@ address that arrives later.
 - The account a GitOps tool names owners with needs create on
   vdipairings, see Who may name an owner.
 - The CRD and `config/policy` go together: `make deploy` applies both.
+
+## Upgrading to the web bridge
+
+Every desktop gets the web bridge: its pod template changes once, and
+it restarts when its session ends. Meanwhile `UpdatePending` says
+`waiting for the session to end: bridge, volumes`.
+To keep a class's desktops as they are, set `expose.browser: false` on
+it first.
+Each desktop gets one Service more, `<desktop>-bridge`.
 
 ## Upgrading to clientsOf
 
@@ -1006,6 +1099,14 @@ cluster: the deskube-images README.
   not run on a cluster yet.
 - A desktop deleted and made again under its name reports `HomeApply`
   until garbage collection has removed the old home.
+- The web bridge ran with podman only, on no cluster yet.
+- The web bridge listens on IPv4 only: an IPv6 only cluster's doors
+  reach none.
+- A web bridge that does not run leaves its pod not Ready, and the
+  desktop with it: a pod is Ready once all its containers are.
+- Desktops named `<name>` and `<name>-bridge` in one namespace take one
+  Service name, the first's bridge and the second's own: the one made
+  last fails on its Service.
 - Deleting a desktop's pod by hand can run two pods on one home for up
   to 10 seconds: its ReplicaSet starts the next one while the old one
   terminates, and on one node both mount the ReadWriteOnce home.

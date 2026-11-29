@@ -48,7 +48,7 @@ One desktop for one owner.
       owner:       alice                         Kubernetes user, gets RBAC on this object
       running:     true                          declared power state; a claim stops it on top
       idleTimeout: 30m                           optional
-      expose:      {type: NodePort | LoadBalancer, basePort, host, webUI}
+      expose:      {type: NodePort | LoadBalancer, basePort, host, webUI, browser}
       stream:      {encoder: software | vaapi | nvenc, keyboardLayout}
       nestedSandboxes: false                    let Steam, Flatpak, podman sandbox themselves
       placement:   {nodeSelector, tolerations, affinity, priorityClassName, runtimeClassName}
@@ -64,6 +64,8 @@ One desktop for one owner.
       idleStopped:  time                         the idle stop of a desktop no claim holds
       pairing:      {request, clientName, phase: Pending | Paired | Failed, message, requestedAt, pairedAt}
       restart:      2026-11-28T10:00:00Z         the last vdi.desku.be/restart rolled out
+      bridge:       alice-desk-bridge            the web bridge's Service, empty while off
+      bridgeClient: <uuid>                       the web bridge's paired client
       conditions:   PodReady, StreamingReady, NetworkReady, Ready, SeccompFiltered, UpdatePending
 
 The controller owns, per instance:
@@ -73,6 +75,8 @@ The controller owns, per instance:
 - a Deployment with one replica, zero when stopped, strategy Recreate
   because the home and the ports belong to one pod at a time,
 - a Service with six ports, the web UI port only with `expose.webUI`,
+- a ClusterIP Service for the web bridge, unless `expose.browser` is
+  false: see Browser play below,
 - a NetworkPolicy on the pod, ingress only: see Network below,
 - a Role and RoleBinding for the owner: get, update and patch this
   one, by name, get the admin Secret while `expose.webUI` is on, and
@@ -240,7 +244,7 @@ A kind of desktop an admin offers, cluster scoped, like a StorageClass.
       resources:       {requests, limits}
       home:            {size, storageClassName}
       idleTimeout:     1h
-      expose:          {type, webUI}            basePort and host belong to one desktop
+      expose:          {type, webUI, browser}   basePort and host belong to one desktop
       stream:          {encoder, keyboardLayout}
       nestedSandboxes: false
       placement:       {nodeSelector, tolerations, affinity, priorityClassName, runtimeClassName}
@@ -257,8 +261,8 @@ basePort, host, owner and running exist on the instance only.
   other is a pod the API server refuses.
 - A placement field comes whole too: two nodeSelectors merged by key
   are a choice nobody made.
-- webUI and nestedSandboxes are pointers, so false on an instance
-  overrides a class's true.
+- webUI, browser and nestedSandboxes are pointers, so false on an
+  instance overrides a class's true, and true a class's false.
 - expose.type and home.size have no CRD default: a default reads as
   set on the instance and would beat the class. The operator applies
   NodePort and 20Gi.
@@ -1189,6 +1193,116 @@ a LoadBalancer IP. Sunshine only accepts web UI changes from origins it
 was started with, so the web UI behind a LoadBalancer needs
 `expose.host`.
 
+## Browser play
+
+The web bridge, moonlight-web-stream as deskube-images builds it, runs
+in each desktop's pod as a second container. A door carries its page
+and its WebSocket to a browser; the door is to come.
+
+- In the pod: it reaches Sunshine on localhost, so no Sunshine port
+  changes, and nothing between the two crosses the network.
+- `expose.browser`, a pointer as webUI is: on when unset, resolved
+  like the rest.
+- Drop ALL, no privilege escalation, a read-only root, as proven with
+  podman. No CPU limit: a throttled stream stutters.
+- Its state, `/moonlight-web/server`, is an emptyDir. `data.json`
+  there holds the private key of its pairing: in the home, the
+  desktop's programs would read it, and could stream from wherever the
+  node ports reach. A new pod pairs again, in seconds.
+- No admin Secret: the bridge pairs through its owner's request, as
+  any client.
+- No probe of its own. A container without one is ready once it runs:
+  a bridge that does not run leaves the pod not Ready, the desktop
+  with it.
+- BIND_ADDRESS `0.0.0.0:8090`, IPv4 as proven; the image's own port is
+  8080. FORWARDED_HEADER `X-Deskube-User`, PATH_PREFIX `/play`. The
+  image's config, outside its state volume, keeps ice_servers empty
+  and first_login_create_admin off; the environment overrides neither.
+  The values a door needs are constants of the API package.
+- `--bridge-image`, its default pinned by digest: a restart never
+  waits on the registry, and a moving tag goes stale. A new one is a
+  pod change, held while a session runs.
+- templateChanges names the desktop container's fields, and another
+  container by its name: an upgrade waits on `bridge, volumes`.
+
+Its Service, `<desktop>-bridge`:
+
+- ClusterIP, the one port. Not a port of the desktop's Service: every
+  port there is reached from outside the cluster, a NodePort one would
+  take a node port out of the windows, and the bridge believes its
+  header from any caller.
+- A Service name is a DNS label of 63 characters at most. A desktop
+  name over 56, as a pool's may be, is cut and ends in 8 hex digits of
+  its SHA-256.
+- `status.bridge` names it. Neither owners nor doors read classes, so
+  they cannot resolve browser themselves: status.webUI is read so too.
+- Desktops named `<name>` and `<name>-bridge` take one Service name:
+  the second pass to reach it fails, and its message names the other.
+
+Cost per desktop: 25m CPU and 32Mi requested, 128Mi of memory at most,
+an emptyDir of 16Mi at most, a ClusterIP and its EndpointSlice.
+Measured with podman, 1920x1080 at 60 fps over the WebSocket: 1.7 to
+2.2 % of one CPU, 18 MiB resident at most. The image is 38 MB.
+
+### Doors
+
+    VdiDoor spec, cluster scoped:
+      namespace:   deskube-door               where its pods run
+      namespaces:  [design]                   whose desktops it serves
+
+A door's pods reach desktops of other namespaces: VdiDoor is a
+platform admin's. Its viewer and editor roles are aggregated nowhere,
+and `TestOnlyReadIsAggregated` holds that. The door controller comes
+later; the type is what it builds on.
+
+- The desktop's own policy admits each door that serves its namespace
+  to the bridge port: a peer per door, its namespace by
+  `kubernetes.io/metadata.name`, which the API server sets, and its
+  pods by `vdi.desku.be/door: <door>`.
+- The door's name, not a label all doors share: two doors in one
+  namespace, serving different namespaces, would reach each other's.
+  So its name is a DNS label.
+- In the desktop's policy, in the same write. A second policy would
+  stay open while this one closes: policies only add. The closed
+  policy admits no door: a refused home, an unpair, no window yet.
+- No door, no rule: an ingress rule with no peer admits every source.
+- The pass lists every door from the cache and keeps those naming the
+  namespace: a list is no selectable field, and doors are few.
+- A door event wakes the desktops of the namespaces it serves, old
+  object and new: a namespace it stops serving loses its rule. On a
+  new generation only: a status a door controller writes later wakes
+  nobody.
+- Cost: list and watch on vdidoors, for the manager. No get: it reads
+  them from the cache.
+- Whoever may create pods in a door's namespace can label one: that
+  namespace is a platform admin's.
+
+### The bridge's pairing
+
+- The door, as the user, has the bridge ask to pair, reads its PIN,
+  and makes the VdiPairing in the user's name. The operator approves
+  it as any client's.
+- Sunshine's pending request carries its address, normalized, no
+  port. The bridge's is loopback, and a Moonlight's never is: it comes
+  through a node port, a load balancer, or the pod network. Not by the
+  client's name: a person may name a client anything. A client through
+  `oc port-forward` lands on loopback too, and passes for the bridge.
+- Sunshine gives a new client a random uuid, not the request's id.
+  `POST /api/pin` returns once the pairing is done, so the bridge's
+  client is the one the list lacked before, under the name given. A
+  loopback request costs two lists more.
+- That uuid goes to `status.bridgeClient`, and the one recorded before
+  is unpaired, `POST /api/clients/unpair`: its key went with its pod.
+  After the approval: Sunshine closes the app once it holds no client.
+- Nothing there fails the pairing Sunshine accepted. A list or an
+  unpair that fails is logged, and that certificate stays, of no use
+  without its key.
+- The unpair of every client clears `status.bridgeClient` too.
+- A uuid Sunshine made: no address, no name reaches the desktop.
+- A desktop made again for its owner takes the home, and Sunshine's
+  clients with it, not the former status: the former bridge's client
+  stays paired, its key gone.
+
 ## Network
 
 Without a policy any pod in the cluster reached any desktop on its pod
@@ -1203,6 +1317,8 @@ Each desktop has a NetworkPolicy on its pod, ingress only:
   in the manager's namespace.
 - The web port from any source with `expose.webUI`, or for a manager
   run with --probe-external, which comes in through a node port.
+- The bridge port, 8090, from the pods of the doors that serve the
+  namespace: see Doors.
 
 kustomize prefixes the manager's namespace, so the manager reads it
 from `POD_NAMESPACE`, set through the downward API.
@@ -1331,3 +1447,5 @@ An annotation, not a spec field:
    controller, a frame cap per desktop.
 6. Done: pools, VdiPool and VdiClaim. Templates are classes, item 2.
    Proven in envtest only, on no cluster yet.
+7. Browser play: the web bridge beside each desktop, and the doors'
+   way in. Proven in envtest, the bridge with podman; the door to come.
