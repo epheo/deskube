@@ -272,16 +272,13 @@ var _ = Describe("Owner grants policy", Ordered, func() {
 		Expect(stored("shared").Spec.Owner).To(BeEmpty())
 	})
 
-	It("lets whoever holds it all set, change and remove the owner", func() {
-		Expect(patch(writers["nothing"], "shared", owner("ann"))).To(Succeed())
-		Expect(patch(writers["nothing"], "shared", owner("bea"))).To(Succeed())
+	It("lets whoever holds it all set the owner", func() {
+		Expect(k8sClient.Create(ctx, desk("first", ""))).To(Succeed())
+		Expect(patch(writers["editor"], "first", owner("ann"))).To(byPolicy("only who may create RoleBindings"))
+		Expect(patch(writers["nothing"], "first", owner("ann"))).To(Succeed())
 		// The rest of a desktop whose owner stays takes no more than RBAC asks.
-		Expect(patch(writers["editor"], "shared", map[string]any{"spec": map[string]any{"image": "registry.example/desktop:2"}})).
+		Expect(patch(writers["editor"], "first", map[string]any{"spec": map[string]any{"image": "registry.example/desktop:2"}})).
 			To(Succeed())
-		// Emptied, it grants nothing.
-		Expect(patch(writers["editor"], "shared", owner(""))).To(Succeed())
-		Expect(stored("shared").Spec.Owner).To(BeEmpty())
-		Expect(patch(writers["editor"], "shared", owner("ann"))).To(byPolicy("only who may create RoleBindings"))
 
 		// On create too.
 		Expect(writers["editor"].Create(ctx, desk("made", "ann"))).To(byPolicy("only who may create RoleBindings"))
@@ -293,7 +290,8 @@ var _ = Describe("Owner grants policy", Ordered, func() {
 	It("asks no claim verb for a pool's desktop, where none is granted", func() {
 		lacks := writers["all claims"]
 		Expect(lacks.Create(ctx, pooled(desk("design-ann", "ann")))).To(Succeed())
-		Expect(patch(lacks, "design-ann", owner("bea"))).To(Succeed())
+		Expect(lacks.Create(ctx, pooled(desk("design-eve", "")))).To(Succeed())
+		Expect(patch(lacks, "design-eve", owner("eve"))).To(Succeed())
 		// Out of its pool, the desktop's owner would get them.
 		Expect(patch(lacks, "design-ann", map[string]any{"metadata": map[string]any{"ownerReferences": nil}})).
 			To(byPolicy("spec.owner of a desktop no pool controls grants create on claims"))

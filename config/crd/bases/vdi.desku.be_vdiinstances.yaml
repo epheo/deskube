@@ -162,7 +162,9 @@ spec:
               owner:
                 description: |-
                   Owner is the Kubernetes user allowed to read this instance and, with
-                  a VdiPairing, pair clients.
+                  a VdiPairing, pair clients. Once set it never changes, cluster
+                  admins and the operator included: the home keeps what its owner
+                  left there. Another person gets a new desktop, with a fresh home.
                 type: string
               placement:
                 description: Placement is an admin's one-off for this desktop, over
@@ -1231,6 +1233,9 @@ spec:
             x-kubernetes-validations:
             - message: needs image or className
               rule: has(self.image) || has(self.className)
+            - message: 'spec.owner is set once: hand a desktop over as a new one'
+              rule: '!has(oldSelf.owner) || size(oldSelf.owner) == 0 || (has(self.owner)
+                && self.owner == oldSelf.owner)'
           status:
             description: VdiInstanceStatus reports what a client needs to connect.
             properties:

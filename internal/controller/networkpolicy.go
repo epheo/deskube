@@ -39,7 +39,7 @@ const (
 )
 
 // ensureNetworkPolicy closes the desktop pod to the rest of the cluster,
-// and to every client while a former owner's are unpaired.
+// and to every client while those its owner did not pair are unpaired.
 // Egress stays open: a desktop browses the internet.
 func (r *VdiInstanceReconciler) ensureNetworkPolicy(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, mark string,

@@ -231,10 +231,10 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		poolPass("one")
 		Expect(claimStatus("mallory").Phase).To(Equal(vdiv1alpha1.ClaimWaiting))
 
-		// The owner grants policy refuses her the owner, and so does this
-		// one. The labels are what the pool reads it from.
+		// The owner is set once, for anyone. The labels are what the pool
+		// reads it from.
 		Expect(patch(mallory, "one-pf-alice", spec(map[string]any{"owner": "pf-mallory"}))).
-			To(WithTransform(apierrors.IsForbidden, BeTrue()))
+			To(MatchError(ContainSubstring("spec.owner is set once")))
 		Expect(patch(mallory, "one-pf-alice", labels(map[string]any{labelClaim: "mallory", labelClaimUID: string(mc.UID)}))).
 			To(relabel)
 		// Dropped, the next in line would get it.

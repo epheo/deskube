@@ -109,6 +109,7 @@ type Placement struct {
 // wins over its class's; expose, stream, home and placement merge field
 // by field.
 // +kubebuilder:validation:XValidation:rule="has(self.image) || has(self.className)",message="needs image or className"
+// +kubebuilder:validation:XValidation:rule="!has(oldSelf.owner) || size(oldSelf.owner) == 0 || (has(self.owner) && self.owner == oldSelf.owner)",message="spec.owner is set once: hand a desktop over as a new one"
 type VdiInstanceSpec struct {
 	// ClassName names the VdiClass this desktop takes what it leaves
 	// unset from. While the class does not exist the desktop waits. A
@@ -132,7 +133,9 @@ type VdiInstanceSpec struct {
 	// +optional
 	Home HomeSpec `json:"home,omitempty"`
 	// Owner is the Kubernetes user allowed to read this instance and, with
-	// a VdiPairing, pair clients.
+	// a VdiPairing, pair clients. Once set it never changes, cluster
+	// admins and the operator included: the home keeps what its owner
+	// left there. Another person gets a new desktop, with a fresh home.
 	// +optional
 	Owner string `json:"owner,omitempty"`
 	// Running is the power state declared. A stopped desktop keeps its

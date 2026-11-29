@@ -38,23 +38,23 @@ import (
 	"github.com/epheo/deskube/internal/sunshine"
 )
 
-// Sunshine keeps the clients it paired in the home, which stays with
-// the desktop when its owner changes: unremoved, the former owner's
-// laptop streams and controls the new owner's sessions.
+// Sunshine keeps the clients it paired in the home: unremoved, they
+// stream and control the owner's sessions. spec.owner is set once, so
+// a home holds clients its owner did not pair in two cases alone: a
+// first owner, on a desktop someone paired clients on by hand, and a
+// desktop made again on the home one of its name, deleted with
+// orphans, left.
 
 // unpairing says whether the desktop is closed to clients: Sunshine may
-// hold another's than the owner's. mark is the owner's, clientsMark.
-// A first owner's are listed before they are theirs: closed once a list
-// found some, or could not be read.
-// Once closed it stays closed until the unpair is done, an owner set
-// back to clientsOf included: whoever owned it in between was owner.
+// hold others than the owner's. mark is the owner's, clientsMark.
+// A first owner's desktop, once closed, stays closed until its list is
+// read: those it finds are marked clientsBeforeOwner.
 func unpairing(vdi *vdiv1alpha1.VdiInstance, mark string) bool {
 	st := vdi.Status
 	if st.ClientsOf != "" && st.ClientsOf != mark {
 		return true
 	}
-	return (vdi.Spec.Owner != "" || st.ClientsOf != "") &&
-		meta.IsStatusConditionTrue(st.Conditions, ConditionUnpairPending)
+	return firstOwner(vdi) && meta.IsStatusConditionTrue(st.Conditions, ConditionUnpairPending)
 }
 
 // settled says Sunshine holds the owner's clients alone, the desktop open.

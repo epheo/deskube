@@ -303,7 +303,9 @@ var _ = Describe("Owner policy", Ordered, func() {
 	It("keeps every other field and the finalizers to admins", func() {
 		Expect(patch(owner, "alice-desk", spec(map[string]any{"image": "evil.example/x:1"}))).To(byPolicy("spec.image"))
 		Expect(patch(owner, "alice-desk", spec(map[string]any{"nestedSandboxes": true}))).To(byPolicy("spec.nestedSandboxes"))
-		Expect(patch(owner, "alice-desk", spec(map[string]any{"owner": "mallory"}))).To(byPolicy("spec.owner"))
+		// Refused to anyone, before any policy.
+		Expect(patch(owner, "alice-desk", spec(map[string]any{"owner": "mallory"}))).
+			To(MatchError(ContainSubstring("spec.owner is set once")))
 		// A class carries an image and sandboxes of its own.
 		Expect(patch(owner, "alice-desk", spec(map[string]any{"className": "steam"}))).To(byPolicy("spec.className"))
 		// Placement could move a desktop onto nodes kept for others, or preempt their pods.
