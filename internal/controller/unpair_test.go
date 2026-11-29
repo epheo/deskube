@@ -737,6 +737,46 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		pair("lockout", "ua-cal")
 	})
 
+	It("unpairs, rotates and restarts a desktop whose admin Secret was deleted, then opens", func() {
+		watched = "remade"
+		ready("remade", "ua-fen")
+		pair("remade", "ua-fen")
+		pass("remade")
+		fake.password = string(adminSecret("remade").Data[adminPasswordKey])
+		generation := deployment("remade").Generation
+		Expect(k8sClient.Delete(ctx, adminSecret("remade"))).To(Succeed())
+
+		// A new password and key: whose clients Sunshine holds is unknown,
+		// and it refuses the new password.
+		fake.calls = nil
+		pass("remade")
+		Expect(closed("remade")).To(BeTrue())
+		Expect(fake.calls).To(BeEmpty())
+		Expect(unpairCondition("remade").Reason).To(Equal(reasonLoginRestart))
+		pass("remade")
+		Expect(deployment("remade").Generation).To(Equal(generation + 1))
+
+		// The pod restarted for it still refuses: no second restart.
+		newPod("remade")
+		scale("remade", 1)
+		pass("remade")
+		Expect(closed("remade")).To(BeTrue())
+		Expect(unpairCondition("remade").Reason).To(Equal(reasonAdminAPIFailed))
+		Expect(deployment("remade").Generation).To(Equal(generation + 1))
+
+		// It takes the current one: the unpair starts over on it.
+		fake.password = string(adminSecret("remade").Data[adminPasswordKey])
+		fake.calls = nil
+		pass("remade")
+		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
+		Expect(fake.paired).To(BeEmpty())
+		finish("remade")
+		Expect(deployment("remade").Generation).To(Equal(generation + 2))
+		Expect(fake.password).To(Equal(string(adminSecret("remade").Data[adminPasswordKey])))
+		Expect(holds("remade", "ua-fen")).To(BeTrue())
+		Expect(opened("remade")).To(BeTrue())
+	})
+
 	It("refuses a home a desktop deleted with orphans left for another owner, until an admin deletes it", func() {
 		watched = "orph"
 		ready("orph", "ua-ann")
