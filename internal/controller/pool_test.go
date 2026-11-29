@@ -524,6 +524,8 @@ var _ = Describe("Desktop pools", Ordered, func() {
 				}
 				return probe, nil
 			},
+			// A warm desktop's first holder: Sunshine lists no client.
+			AdminClient: func(string, int32, string, string) PairingClient { return &fakeSunshine{} },
 		}
 		// RBAC takes effect a moment after it is created.
 		Eventually(func() error {
