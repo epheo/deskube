@@ -950,6 +950,17 @@ Each desktop has a NetworkPolicy:
 - Nothing else reaches the pod. Egress stays open: a desktop browses
   the internet.
 
+Sunshine's admin web UI, on base+1, stays off the Service by default.
+The operator reaches Sunshine on the pod IP and needs no port for it.
+`spec.expose.webUI: true` publishes the web UI and lets it answer any
+address; without it, private addresses only.
+`status.webUI` then holds its URL, `https://<address host>:<base+1>`.
+Changing `webUI` restarts the desktop.
+Behind a LoadBalancer the web UI also needs `spec.expose.host`, set to
+the address browsers use: Sunshine refuses changes from an origin it
+was not started with, and the operator never restarts a desktop for an
+address that arrives later.
+
 ### Endpoints
 
 The desktop's Services select no pod.
@@ -975,22 +986,40 @@ in the desktop's namespace.
 - On OpenShift the manager needs create on `endpointslices/restricted`:
   RestrictedEndpointsAdmission refuses it an address in the pod
   network otherwise. Tenants do not hold it.
+- A Deployment the desktop does not control serves nothing: a label
+  says it is a former desktop's, and whoever may write Deployments can
+  set one. The pass that takes a former desktop's Deployment writes
+  its template, then names its pod: a session on it goes on.
 - Whoever may write EndpointSlices or Endpoints in the namespace can
   still add an address: Kubernetes mirrors Endpoints into slices for a
   Service with no selector. Kubernetes' `edit` and `admin` roles grant
   neither since 1.22, on a cluster made since; OpenShift refuses
   tenants any address in the pod network. Grant them to no tenant.
 
-Sunshine's admin web UI, on base+1, stays off the Service by default.
-The operator reaches Sunshine on the pod IP and needs no port for it.
-`spec.expose.webUI: true` publishes the web UI and lets it answer any
-address; without it, private addresses only.
-`status.webUI` then holds its URL, `https://<address host>:<base+1>`.
-Changing `webUI` restarts the desktop.
-Behind a LoadBalancer the web UI also needs `spec.expose.host`, set to
-the address browsers use: Sunshine refuses changes from an origin it
-was not started with, and the operator never restarts a desktop for an
-address that arrives later.
+A policy from `config/policy`, `pod-instance-label`, keeps a desktop's
+pod to the ReplicaSet that made it. On a pod labeled
+`vdi.desku.be/instance`, for everyone, cluster admins included:
+
+- only the ReplicaSet controller creates one, its controller reference
+  with it;
+- an update adds or changes no controller reference: no ReplicaSet
+  adopts one. Removing one stays free: the garbage collector orphans;
+- an update adds, changes or removes no such label;
+- an update changes no spec: an image changed in place would run what
+  no ReplicaSet made. Change the desktop instead.
+
+So neither a pod made by hand, nor one with a forged controller
+reference, nor one another ReplicaSet made and left orphaned, gets
+under the desktop's ReplicaSet. The policy and the owner chain close
+the way to the desktop's clients together; the manager keeps checking
+the chain. `kubectl debug --copy-to --keep-labels` of a desktop's pod
+is refused too.
+The ReplicaSet controller is
+`system:serviceaccount:kube-system:replicaset-controller` where
+kube-controller-manager runs with `--use-service-account-credentials`,
+as OpenShift and kubeadm do, and `system:kube-controller-manager`
+where it does not. MicroShift's is still to check.
+
 
 ## Upgrading to VdiPairing
 
@@ -1024,6 +1053,9 @@ The Endpoints object Kubernetes kept stays, stale: kube-proxy,
 OVN-Kubernetes and CoreDNS read slices, not it.
 Deploy `config/rbac` with the manager: it lists ReplicaSets, writes
 EndpointSlices, and on OpenShift creates `endpointslices/restricted`.
+`make deploy` installs `config/policy` too, the pod policy with it. Pods
+already running stay; from then on their label, controller and spec
+are kept.
 
 ## Upgrading to clientsOf
 
@@ -1162,13 +1194,12 @@ cluster: the deskube-images README.
 - A desktop deleted and made again under its name reports `HomeApply`
   until garbage collection has removed the old home.
 - The web bridge ran with podman only, on no cluster yet.
-- A pod made with the labels of a desktop's ReplicaSet,
-  `pod-template-hash` included, is adopted by it: it then passes for
-  the desktop's own, the slices name it and the manager talks to it.
-  With a higher `controller.kubernetes.io/pod-deletion-cost` the
-  ReplicaSet deletes the desktop's pod instead. Whoever may create pods
-  in the namespace can make one. An admission policy keeping
-  `vdi.desku.be/instance` to the ReplicaSet controller would close it.
+- Without the pod policy, a pod made with the labels of a desktop's
+  ReplicaSet, `pod-template-hash` included, is adopted by it, and passes
+  for the desktop's own: see Endpoints.
+- MicroShift's ReplicaSet controller name is not checked yet: were it
+  neither of the two, the pod policy would refuse every desktop's pod
+  there.
 - The web bridge listens on IPv4 only: an IPv6 only cluster's doors
   reach none.
 - A web bridge that does not run leaves its pod not Ready, and the
