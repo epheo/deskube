@@ -22,7 +22,9 @@ import (
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/client-go/kubernetes/scheme"
 )
 
 // seat on a pool lets its holder write the labels, owner reference and
@@ -157,6 +159,39 @@ func TestManagerPairingVerbs(t *testing.T) {
 		slices.Sort(got[resource])
 		if !slices.Equal(got[resource], verbs) {
 			t.Errorf("the manager holds %v on %s, want %v", got[resource], resource, verbs)
+		}
+	}
+}
+
+// A desktop made again under a former one's name takes the children it
+// left, deleted with orphans, by setting itself as their controller.
+// OpenShift's OwnerReferencesPermissionEnforcement refuses an owner
+// reference change to whoever may not delete the object: without delete
+// the pass fails there, before it closes the former pod's policy.
+func TestManagerDeletesWhatItAdopts(t *testing.T) {
+	role := &rbacv1.ClusterRole{}
+	if err := readManifest(filepath.Join("..", "..", "config", "rbac", "role.yaml"), role); err != nil {
+		t.Fatal(err)
+	}
+	for obj := range CacheByObject() {
+		if _, ok := obj.(*corev1.Pod); ok {
+			continue // made by the Deployment, never adopted
+		}
+		gvks, _, err := scheme.Scheme.ObjectKinds(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kind := strings.ToLower(gvks[0].Kind)
+		resource := kind + "s"
+		if strings.HasSuffix(kind, "y") {
+			resource = strings.TrimSuffix(kind, "y") + "ies"
+		}
+		deletes := slices.ContainsFunc(role.Rules, func(r rbacv1.PolicyRule) bool {
+			return slices.Contains(r.APIGroups, gvks[0].Group) && slices.Contains(r.Resources, resource) &&
+				len(r.ResourceNames) == 0 && (slices.Contains(r.Verbs, "delete") || slices.Contains(r.Verbs, "*"))
+		})
+		if !deletes {
+			t.Errorf("the manager may not delete %s.%s: it cannot adopt one a former desktop left", resource, gvks[0].Group)
 		}
 	}
 }
