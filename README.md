@@ -15,6 +15,7 @@ behalf.
                 --> PersistentVolumeClaim (the home)
                 --> Service (6 ports, 7 with the web UI; NodePort or LoadBalancer)
                 --> Service <name>-bridge (the web bridge; ClusterIP)
+                --> EndpointSlices (the desktop's own pod, for both Services)
                 --> NetworkPolicy (the pod takes nothing else)
                 --> Secret (Sunshine admin password, a read-only file in the pod)
                 --> Role + RoleBinding for the owner
@@ -211,7 +212,8 @@ a kind of volume. It is cluster scoped and holds `image`,
 - `resources` come whole from one side, not merged per resource: a
   limit from one under a request from the other is refused.
 - `webUI: false` or `nestedSandboxes: false` on an instance turns off
-  what its class turns on, and `browser: true` what it turns off.
+  what its class turns on. A class's `browser: false` holds whatever
+  its desktops set.
 - `imagePullSecrets` name Secrets in the desktop's namespace.
 
 A class change reaches every desktop naming it.
@@ -633,6 +635,12 @@ Whoever may read the admin Secret and patch volumes in a namespace can
 write any owner's mark on a home, and could already plant a client in
 it: give no tenant `edit` in a namespace that holds others' desktops.
 
+Kubernetes' `edit` and `admin` roles grant create on pods,
+`pods/exec`, `pods/portforward` and get on Secrets, the admin Secret
+included: whoever holds them in a namespace holds its desktops
+already, their sessions and homes. The web bridge adds nothing to
+that. A provider decides who holds those roles.
+
 ### Who may name an owner
 
 Whoever sets `spec.owner` has the operator make those RoleBindings
@@ -771,16 +779,20 @@ A door, DeskuBe's portal, carries it to people over HTTPS. The door
 itself is to come.
 
 - On unless `expose.browser: false`, on a class or on one desktop.
+  A class's false holds whatever its desktops set: a platform admin who
+  turns browser play off is not overridden from a tenant's repository.
   Changing it restarts the desktop.
 - The bridge reaches Sunshine on localhost: no Sunshine port changes.
   The video rides its WebSocket, no UDP.
 - Its own container in the pod: no capability, no privilege
-  escalation, a read-only root, no home and no admin password.
+  escalation, a read-only root, no home and no admin password. The
+  runtime's seccomp filter, on a sandbox desktop too.
 - Its state, the private key of its pairing among it, is an emptyDir:
   a new pod pairs again, in seconds.
 - Service `<desktop>-bridge`, ClusterIP, port 8090, paths under
   `/play`. `status.bridge` names it, empty while the bridge is off. A
-  desktop name too long for it is cut, and ends in a hash.
+  desktop name too long for it is cut, and ends in a hash. It selects
+  no pod, see Endpoints.
 - The bridge believes the user its header `X-Deskube-User` names, from
   any caller. Only the doors' pods reach it, see Doors. The desktop's
   own programs reach it on localhost, as they reach Sunshine.
@@ -791,7 +803,7 @@ itself is to come.
   once its session ends.
 
 Per desktop: 25m CPU and 32Mi requested, 128Mi of memory at most, an
-emptyDir of 16Mi at most, and one ClusterIP.
+emptyDir of 16Mi at most, one ClusterIP and its EndpointSlice.
 Measured with podman, streaming 1920x1080 at 60 fps: 1.7 to 2.2 % of
 one CPU, 18 MiB resident at most.
 The image is 38 MB, pulled once per node.
@@ -820,6 +832,8 @@ It is cluster scoped, and a platform admin's:
   of those it served, in seconds.
 - Whoever may create pods in the door's namespace can label one so:
   keep that namespace to platform admins.
+- A door serves no namespace it runs in: whoever creates pods there
+  could label one as the door.
 - `config/rbac` has viewer and editor ClusterRoles, aggregated
   nowhere.
 - The operator makes no door's pods yet.
@@ -832,9 +846,14 @@ its PIN over, see Pairing.
 - The operator tells it by its address: the bridge reaches Sunshine
   from inside the pod, on loopback, and no Moonlight does. Not by its
   name: a person may name a client anything.
-- Paired, its client's uuid goes to `status.bridgeClient`, and the
-  bridge client recorded before is unpaired: pod restarts do not pile
-  up certificates.
+- Sunshine knows the bridge's client as `deskube-bridge-` and the
+  first 8 characters of its pod's uid, whatever the request's
+  `clientName`. The operator finds it by that name, records its uuid
+  in `status.bridgeClient`, and unpairs the bridge client recorded
+  before: pod restarts do not pile up certificates.
+- Until both are done, condition BridgeClient is False and says why,
+  the former client stays recorded and paired, and each pass tries
+  again.
 - `status.pairing` reads as for any client. No address reaches the
   desktop.
 - A Moonlight through `oc port-forward` also comes from loopback: it
@@ -881,6 +900,10 @@ Conditions: PodReady, NetworkReady, StreamingReady, Ready. PodReady
 carries the kubelet's reason when a desktop does not start.
 UnpairPending is True while clients not known to be the owner's are
 removed.
+Ready is False, reason `EndpointsPending`, until the Services'
+endpoints name the desktop's pod.
+BridgeClient is False while the web bridge's new client is not
+recorded, or its former one not unpaired.
 `status.sessionState` is `free` or `busy`, read from Sunshine.
 `status.webUI` is the URL of Sunshine's web UI while it is published,
 empty otherwise.
@@ -927,6 +950,37 @@ Each desktop has a NetworkPolicy:
 - Nothing else reaches the pod. Egress stays open: a desktop browses
   the internet.
 
+### Endpoints
+
+The desktop's Services select no pod.
+Whoever may create pods in the namespace may give one the desktop's
+label: selected, it would take a share of the desktop's clients,
+Moonlight's and a door's sessions, keystrokes and all.
+The operator writes their EndpointSlices from the desktop's own pod
+alone: one a ReplicaSet controls, which the desktop's Deployment
+controls, running the Deployment's template, Ready, not terminating,
+in the desktop's namespace.
+
+- A restart moves the endpoint to the new pod once it is Ready: the
+  manager follows the desktop's pods.
+- Until the slices name the pod, the desktop is not Ready.
+- The manager talks to Sunshine on that pod alone too: it hands it the
+  admin password.
+- Each slice is named after its Service, and labeled
+  `kubernetes.io/service-name` and
+  `endpointslice.kubernetes.io/managed-by: deskube.desku.be`: the
+  endpointslice controller neither adopts nor prunes it.
+- A slice another wrote for these Services, that the manager's cache
+  sees, is deleted.
+- On OpenShift the manager needs create on `endpointslices/restricted`:
+  RestrictedEndpointsAdmission refuses it an address in the pod
+  network otherwise. Tenants do not hold it.
+- Whoever may write EndpointSlices or Endpoints in the namespace can
+  still add an address: Kubernetes mirrors Endpoints into slices for a
+  Service with no selector. Kubernetes' `edit` and `admin` roles grant
+  neither since 1.22, on a cluster made since; OpenShift refuses
+  tenants any address in the pod network. Grant them to no tenant.
+
 Sunshine's admin web UI, on base+1, stays off the Service by default.
 The operator reaches Sunshine on the pod IP and needs no port for it.
 `spec.expose.webUI: true` publishes the web UI and lets it answer any
@@ -962,6 +1016,14 @@ it restarts when its session ends. Meanwhile `UpdatePending` says
 To keep a class's desktops as they are, set `expose.browser: false` on
 it first.
 Each desktop gets one Service more, `<desktop>-bridge`.
+
+The desktop's Services lose their selector, and the slices Kubernetes
+kept for it go. The manager writes its own first, in the same pass:
+no session breaks.
+The Endpoints object Kubernetes kept stays, stale: kube-proxy,
+OVN-Kubernetes and CoreDNS read slices, not it.
+Deploy `config/rbac` with the manager: it lists ReplicaSets, writes
+EndpointSlices, and on OpenShift creates `endpointslices/restricted`.
 
 ## Upgrading to clientsOf
 
@@ -1100,6 +1162,13 @@ cluster: the deskube-images README.
 - A desktop deleted and made again under its name reports `HomeApply`
   until garbage collection has removed the old home.
 - The web bridge ran with podman only, on no cluster yet.
+- A pod made with the labels of a desktop's ReplicaSet,
+  `pod-template-hash` included, is adopted by it: it then passes for
+  the desktop's own, the slices name it and the manager talks to it.
+  With a higher `controller.kubernetes.io/pod-deletion-cost` the
+  ReplicaSet deletes the desktop's pod instead. Whoever may create pods
+  in the namespace can make one. An admission policy keeping
+  `vdi.desku.be/instance` to the ReplicaSet controller would close it.
 - The web bridge listens on IPv4 only: an IPv6 only cluster's doors
   reach none.
 - A web bridge that does not run leaves its pod not Ready, and the
