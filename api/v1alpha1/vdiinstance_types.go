@@ -55,6 +55,11 @@ type ClassExposeSpec struct {
 	// host: it refuses changes from an address it was not started with.
 	// +optional
 	WebUI *bool `json:"webUI,omitempty"`
+	// Browser runs the web bridge beside the desktop, for a VdiDoor to
+	// stream it to a browser. On when unset. Changing it restarts the
+	// desktop.
+	// +optional
+	Browser *bool `json:"browser,omitempty"`
 }
 
 // ExposeSpec controls the Service in front of the desktop.
@@ -261,6 +266,16 @@ type VdiInstanceStatus struct {
 	// Pairing reports the owner's last VdiPairing.
 	// +optional
 	Pairing *PairingStatus `json:"pairing,omitempty"`
+	// Bridge names the Service a VdiDoor reaches the web bridge through,
+	// empty while expose.browser is off. A door offers browser play from
+	// it: neither owners nor doors read classes.
+	// +optional
+	Bridge string `json:"bridge,omitempty"`
+	// BridgeClient is the uuid Sunshine gave the web bridge's pairing.
+	// The bridge keeps its key in its pod alone: the next bridge pairing
+	// unpairs this one.
+	// +optional
+	BridgeClient string `json:"bridgeClient,omitempty"`
 	// Restart is the last vdi.desku.be/restart annotation the operator
 	// rolled out, once the Deployment's pod template carries it. While
 	// the annotation holds another value, its restart is still to come.

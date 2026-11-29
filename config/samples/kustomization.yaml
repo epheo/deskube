@@ -5,4 +5,5 @@ resources:
 - vdi_v1alpha1_vdipool.yaml
 - vdi_v1alpha1_vdiclaim.yaml
 - vdi_v1alpha1_vdiclaim_desktop.yaml
+- vdi_v1alpha1_vdidoor.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

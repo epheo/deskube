@@ -1,0 +1,23 @@
+# permissions for platform admins to edit vdidoors.
+# Not aggregated: its pods reach the web bridge of every desktop in the
+# namespaces it names, and the bridge believes whoever they say is signed in.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: deskube
+    app.kubernetes.io/managed-by: kustomize
+  name: vdidoor-editor-role
+rules:
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdidoors
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
