@@ -1350,10 +1350,16 @@ of the template.
 The slices are written at the start of each pass, after the former
 owner's revoke and the close to former clients: a pod gone leaves its
 address to whatever pod the network gives it next, and a pass that
-ends early, at a missing class say, must not leave it named. A
-Deployment and Services a former desktop of this name left count: the
-pass takes them, and their pod serves on meanwhile. A refused home
-ends the pass before.
+ends early, at a missing class say, must not leave it named. And again
+after the Deployment.
+Only a Deployment and Services the desktop controls serve. A label
+alone would say one is a former desktop's, and whoever may write
+Deployments can set it: made ahead of a desktop, with a step before the
+Deployment made to fail, a conflicting home say, it was served from the
+first pass, and for good. One a former desktop of this name really
+left serves from the pass that takes it and writes its template, after
+the Deployment: the same template keeps the pod, and the session on
+it. Until then the former slices stay as they were.
 
 The desktop is not Ready, reason EndpointsPending, until the slices
 name the pod findPod reads: before, no client reaches it.
@@ -1396,15 +1402,51 @@ Rights, in config/rbac:
 - replicasets: get, list, watch, to tell the desktop's own pod. A
   direct read, as the specs make with the manager's role, needs get.
 
+The chain alone does not hold. runsTemplate reads the ReplicaSet's
+template, never the pod's, so any way a foreign pod gets under the
+desktop's ReplicaSet passes it:
+
+- a pod made by hand with the ReplicaSet's labels, pod-template-hash
+  included, both readable: the ReplicaSet adopts it, and with a higher
+  `controller.kubernetes.io/pod-deletion-cost` deletes the desktop's
+  pod instead;
+- a pod a tenant's own ReplicaSet made, with the desktop's labels and
+  hash, free on a ReplicaSet made directly, then deleted with
+  --cascade=orphan: the desktop's ReplicaSet adopts the orphan by an
+  update that only adds an owner reference;
+- a pod whose image is changed in place, which a pod's spec allows.
+
+The pod policy, `config/policy/pod_instance_label.yaml`, matches pods
+labeled `vdi.desku.be/instance` by objectSelector, which an update
+meets on the old pod or the new. For everyone, cluster admins
+included:
+
+- create by the ReplicaSet controller alone. That refuses a hand-made
+  pod, a forged controller reference with it;
+- an update adds or changes no controller reference, by uid. Removing
+  one stays free: the garbage collector orphans;
+- an update adds, changes or removes no such label. Removed, it would
+  orphan a pod still on the home;
+- an update changes no spec. Not asked by the review: an image changed
+  in place ran what no ReplicaSet made;
+- pods/status too: its strategy keeps the spec and the owner
+  references, not the labels.
+
+Then a desktop's pod is the one its ReplicaSet made, from that
+ReplicaSet's template, and the chain checks that template against the
+Deployment's. The two together close the hole; the manager keeps
+checking the chain, as the policy may be missing.
+The ReplicaSet controller's name:
+`system:serviceaccount:kube-system:replicaset-controller` with
+`--use-service-account-credentials`, as OpenShift and kubeadm run it,
+measured on hetznet; `system:kube-controller-manager` without,
+upstream's default, as the garbage collector carve-out notes.
+MicroShift's is still to check, on da2.
+envtest runs no controller manager: the specs make desktop pods under
+the ReplicaSet controller's name, which its bootstrap binding grants.
+
 What it leaves:
 
-- A pod made with the labels of the desktop's ReplicaSet,
-  pod-template-hash included, both readable, is adopted by that
-  ReplicaSet: it then passes the chain, its spec what its maker chose.
-  With a higher `controller.kubernetes.io/pod-deletion-cost` the
-  ReplicaSet deletes the desktop's pod instead. An admission policy
-  that keeps `vdi.desku.be/instance` on pods to the ReplicaSet
-  controller would close it, and make the label proof. Not done.
 - Whoever may write Endpoints in the namespace can add an address:
   Kubernetes mirrors Endpoints into slices for a Service with no
   selector, and the cache does not see one without the desktop's
