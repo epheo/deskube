@@ -428,11 +428,10 @@ on the desktop, and `assign` on every pool of the namespace, as the
 claim editor role grants.
 `config/rbac` has viewer and editor ClusterRoles for pools and claims;
 the pool editor carries `use`, the claim editor `assign`.
-The viewer roles of pools and claims are aggregated into `view`, so
-into `edit` and `admin` too. Not the desktop viewer: it stayed out for
-the PIN a desktop no longer carries, until joining is decided. Nor the
-pairing viewer: a pending request carries its PIN, and whoever reads
-it may pair first.
+The viewer roles of pools, claims and desktops are aggregated into
+`view`, so into `edit` and `admin` too. A desktop holds no PIN and no
+client address. Not the pairing viewer: a pending request carries its
+PIN, and whoever reads it may pair first.
 No role that writes is: who runs desktops, and of which class, is a
 grant made per namespace.
 

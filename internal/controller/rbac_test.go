@@ -111,14 +111,12 @@ func TestOnlyReadIsAggregated(t *testing.T) {
 	}
 	// A project repo that declares one of these kinds is read whole only
 	// by whoever may list it: viewers would lose the repo, not the kind.
-	for _, want := range []string{"vdipool-viewer-role", "vdiclaim-viewer-role"} {
+	// A desktop holds no PIN and no client address: those stay in the
+	// request, which no viewer reads.
+	for _, want := range []string{"vdipool-viewer-role", "vdiclaim-viewer-role", "vdiinstance-viewer-role"} {
 		if !viewers[want] {
 			t.Errorf("%s is not aggregated into view", want)
 		}
-	}
-	// Its reason, a pending PIN, left with VdiPairing: kept out until joining view is decided.
-	if viewers["vdiinstance-viewer-role"] {
-		t.Error("vdiinstance-viewer-role is aggregated into view, which nobody has decided")
 	}
 	// A pending request's PIN pairs the first Moonlight that presents it:
 	// every viewer of the namespace could take the desktop.
