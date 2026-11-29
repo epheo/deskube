@@ -80,6 +80,29 @@ rules:
   - watch
 - apiGroups:
   - rbac.authorization.k8s.io
+  resources:
+  - clusterrolebindings
+  - rolebindings
+  - roles
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - rbac.authorization.k8s.io
+  resourceNames:
+  - deskube-door-auth-role
+  - deskube-door-reader-role
+  resources:
+  - clusterroles
+  verbs:
+  - bind
+- apiGroups:
+  - rbac.authorization.k8s.io
   resourceNames:
   - deskube-vdiclaim-user-role
   resources:
@@ -95,19 +118,6 @@ rules:
   verbs:
   - bind
   - get
-- apiGroups:
-  - rbac.authorization.k8s.io
-  resources:
-  - rolebindings
-  - roles
-  verbs:
-  - create
-  - delete
-  - get
-  - list
-  - patch
-  - update
-  - watch
 - apiGroups:
   - security-profiles-operator.x-k8s.io
   resources:
@@ -153,6 +163,22 @@ rules:
 - apiGroups:
   - vdi.desku.be
   resources:
+  - vdidoors/finalizers
+  - vdiinstances/finalizers
+  - vdipairings/status
+  - vdipools/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdidoors/status
+  verbs:
+  - patch
+  - update
+- apiGroups:
+  - vdi.desku.be
+  resources:
   - vdiinstances
   verbs:
   - create
@@ -162,14 +188,6 @@ rules:
   - patch
   - update
   - watch
-- apiGroups:
-  - vdi.desku.be
-  resources:
-  - vdiinstances/finalizers
-  - vdipairings/status
-  - vdipools/finalizers
-  verbs:
-  - update
 - apiGroups:
   - vdi.desku.be
   resources:
