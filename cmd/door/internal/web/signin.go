@@ -179,7 +179,7 @@ func (s *Server) signedIn(
 		}
 		sess = s.cfg.Store.Start(user, method, g)
 	}
-	s.cfg.Store.SetCookie(w, sess, g.Token)
+	s.cfg.Store.SetCookie(w, sess)
 	log.Printf("door: %s signed in", user)
 	// A page, not a redirect: the issuer's cross-site redirect would
 	// carry no SameSite=Strict cookie to the next one.

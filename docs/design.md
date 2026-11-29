@@ -1661,8 +1661,11 @@ none. RBAC and the policies of `config/policy` decide, as for `oc`.
   ClusterRoleBinding to make. A refused token answers 401. GA since
   Kubernetes 1.28; every authenticated user may create one, on
   OpenShift too.
-- The session lives in memory; the cookie seals its id and the token
-  it was made with. A cookie of another token opens nothing.
+- The session lives in memory; the cookie seals its id and a random
+  nonce of its last sign-in. A cookie of an earlier sign-in opens
+  nothing. The token stays in memory: in the cookie, a group-heavy ID
+  token passed 4096 bytes, the browser dropped it and the sign-in
+  looped, and a cookie taken was a live bearer.
 - Memory only: a restart ends every session. Kept on disk or in the
   cookie alone, a sign-out would be forgotten, and the cookie work
   again. The door's account may write nothing to keep it in.
