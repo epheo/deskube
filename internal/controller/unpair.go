@@ -108,8 +108,10 @@ func (r *VdiInstanceReconciler) closeToFormerClients(
 const (
 	closedToClients      = "closed to clients until every paired one is unpaired"
 	restartingToClients  = closedToClients + ": restarting the desktop, programs a client left end with its pod"
+	restartingForLogin   = closedToClients + ": restarting the desktop on the current admin password"
 	reasonAdminAPIFailed = "AdminAPIFailed"
 	reasonRestarting     = "Restarting"
+	reasonLoginRestart   = "RestartingForLogin"
 	reasonHomeRefused    = "HomeRefused"
 	annotationUnpaired   = "vdi.desku.be/unpaired"
 )
@@ -177,7 +179,13 @@ func (r *VdiInstanceReconciler) unpair(
 	mark string,
 ) (reason, message string, again time.Duration, err error) {
 	if stamp := unpairStamp(vdi); stamp != "" {
-		return r.restarted(ctx, vdi, stamp, log)
+		if c := meta.FindStatusCondition(vdi.Status.Conditions, ConditionUnpairPending); c.Reason == reasonRestarting {
+			return r.restarted(ctx, vdi, stamp, log)
+		}
+		// Restarted for the current password: the unpair starts over on the new pod.
+		if up, err := r.runs(ctx, vdi, stamp); err != nil || !up {
+			return reasonLoginRestart, restartingForLogin, 0, err
+		}
 	}
 	if !meta.IsStatusConditionTrue(vdi.Status.Conditions, ConditionStreamingReady) {
 		// A stopped desktop stays closed: its next pod starts closed.
@@ -190,6 +198,9 @@ func (r *VdiInstanceReconciler) unpair(
 	}
 	if firstOwner(vdi) {
 		clients, err := api.PairedClients(ctx)
+		if errors.Is(err, sunshine.ErrUnauthorized) {
+			return r.loginRefused(ctx, vdi, log)
+		}
 		if err != nil {
 			log.Info("cannot list the clients before a first owner", "cause", err.Error())
 			return reasonAdminAPIFailed, closedToClients + ": listing clients failed, retrying", requeueStarting, nil
@@ -216,7 +227,11 @@ func (r *VdiInstanceReconciler) unpair(
 		{"closing the app", api.CloseApp},
 		{"unpairing", api.UnpairAll},
 	} {
-		if err := step.do(ctx); err != nil {
+		err := step.do(ctx)
+		if errors.Is(err, sunshine.ErrUnauthorized) {
+			return r.loginRefused(ctx, vdi, log)
+		}
+		if err != nil {
 			log.Info("cannot unpair Sunshine's clients", "step", step.what, "cause", err.Error())
 			return reasonAdminAPIFailed, closedToClients + ": " + step.what + " failed, retrying", requeueStarting, nil
 		}
@@ -248,6 +263,37 @@ func unpairedAll(ctx context.Context, api PairingClient, log logr.Logger) (reaso
 	return "", ""
 }
 
+// loginRefused restarts the pod when Sunshine refuses the Secret's
+// password, no pending one to try: the Secret was made again, a new
+// password in it, and the pod mounts the old one, never refreshed. Once
+// per unpair: the pod restarted for it refusing too, it only retries.
+func (r *VdiInstanceReconciler) loginRefused(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, log logr.Logger,
+) (reason, message string, again time.Duration, err error) {
+	pod, err := r.findPod(ctx, vdi)
+	if err != nil {
+		return "", "", 0, err
+	}
+	c := meta.FindStatusCondition(vdi.Status.Conditions, ConditionUnpairPending)
+	if pod != nil && c != nil && c.Status == metav1.ConditionTrue && pod.Annotations[annotationUnpaired] == loginStamp(c) {
+		log.Info("the desktop restarted for the admin password refuses it")
+		return reasonAdminAPIFailed, closedToClients + ": Sunshine refuses the admin password, retrying", requeueStarting, nil
+	}
+	log.Info("Sunshine refuses the admin password, restarting the desktop on the current one")
+	return reasonLoginRestart, restartingForLogin, time.Second, nil
+}
+
+// runs says whether the desktop's pod is the one stamp restarted, and
+// its Sunshine answers.
+func (r *VdiInstanceReconciler) runs(ctx context.Context, vdi *vdiv1alpha1.VdiInstance, stamp string) (bool, error) {
+	pod, err := r.findPod(ctx, vdi)
+	if err != nil {
+		return false, err
+	}
+	return pod != nil && pod.DeletionTimestamp.IsZero() && pod.Annotations[annotationUnpaired] == stamp &&
+		meta.IsStatusConditionTrue(vdi.Status.Conditions, ConditionStreamingReady), nil
+}
+
 // restarted waits for the pod the unpair restarted: its own, Ready, and
 // its Sunshine on the new password. A client a program of the old pod
 // paired meanwhile, through 127.0.0.1, goes too. Every reason here is
@@ -255,13 +301,8 @@ func unpairedAll(ctx context.Context, api PairingClient, log logr.Logger) (reaso
 func (r *VdiInstanceReconciler) restarted(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, stamp string, log logr.Logger,
 ) (reason, message string, again time.Duration, err error) {
-	pod, err := r.findPod(ctx, vdi)
-	if err != nil {
-		return "", "", 0, err
-	}
-	if pod == nil || !pod.DeletionTimestamp.IsZero() || pod.Annotations[annotationUnpaired] != stamp ||
-		!meta.IsStatusConditionTrue(vdi.Status.Conditions, ConditionStreamingReady) {
-		return reasonRestarting, restartingToClients, 0, nil
+	if up, err := r.runs(ctx, vdi, stamp); err != nil || !up {
+		return reasonRestarting, restartingToClients, 0, err
 	}
 	api, why, detail := r.adminAPI(ctx, vdi)
 	if api == nil {
@@ -290,14 +331,27 @@ func (r *VdiInstanceReconciler) restarted(
 	return "", "", 0, nil
 }
 
-// unpairStamp names the restart of the unpair under way, once the
-// password changed: when the desktop closed. Empty before.
+// unpairStamp names the restart under way, empty with none: when the
+// desktop closed, once the password changed.
 func unpairStamp(vdi *vdiv1alpha1.VdiInstance) string {
 	c := meta.FindStatusCondition(vdi.Status.Conditions, ConditionUnpairPending)
-	if c == nil || c.Status != metav1.ConditionTrue || c.Reason != reasonRestarting {
+	switch {
+	case c == nil || c.Status != metav1.ConditionTrue:
 		return ""
+	case c.Reason == reasonRestarting:
+		return c.LastTransitionTime.UTC().Format(time.RFC3339)
+	case c.Reason == reasonLoginRestart:
+		return loginStamp(c)
 	}
-	return c.LastTransitionTime.UTC().Format(time.RFC3339)
+	return ""
+}
+
+// loginStamp names a restart for the current password. The closing
+// time stays while the desktop stays closed, and the rotation's restart
+// comes after in the same unpair: without the suffix the template would
+// not change, and that restart would never happen.
+func loginStamp(c *metav1.Condition) string {
+	return c.LastTransitionTime.UTC().Format(time.RFC3339) + "-login"
 }
 
 // stampUnpair carries the unpair's restart into the pod template, and
