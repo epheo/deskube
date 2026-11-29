@@ -1,0 +1,11 @@
+{{template "head-start" .}}<title>Signed in - {{.Title}}</title>
+{{template "head-end" .}}
+<body data-page="continue" data-to="{{.To}}" data-popup="{{.Popup}}">
+<main class="center">
+  <section class="panel">
+    <p>Signed in as {{.User}}.</p>
+    <a class="button primary block" href="{{.To}}">Continue</a>
+  </section>
+</main>
+</body>
+</html>

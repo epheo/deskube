@@ -1,0 +1,26 @@
+{{define "head-start"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+{{if .CSRF}}<meta name="door-csrf" content="{{.CSRF}}">{{end}}
+{{end}}
+
+{{define "head-end"}}<link rel="stylesheet" href="/static/door.css">
+<script src="/static/door.js" defer></script>
+</head>
+{{end}}
+
+{{define "bar"}}<header class="bar">
+  <a class="brand" href="/"><span class="mark" aria-hidden="true"></span>{{.Title}}</a>
+  <span class="dim">desktops</span>
+  <span class="grow"></span>
+  {{if .User}}<span class="user">{{.User}}</span>
+  <form method="post" action="/signout">
+    <input type="hidden" name="csrf" value="{{.CSRF}}">
+    <button class="quiet small" type="submit">Sign out</button>
+  </form>{{end}}
+</header>
+{{if .SignInEnds}}<div class="banner warn" role="status">Your sign-in ends {{.SignInEnds}}. <a href="/signin?again=1&amp;return=/">Sign in again</a></div>{{end}}
+{{end}}

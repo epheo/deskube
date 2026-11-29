@@ -1,0 +1,12 @@
+{{template "head-start" .}}<title>Not done - {{.Title}}</title>
+{{template "head-end" .}}
+<body data-page="problem">
+{{template "bar" .}}
+<main class="center">
+  <section class="panel">
+    <p class="said warn" role="alert">{{.Message}}</p>
+    <a class="button primary block" href="/">Your desktops</a>
+  </section>
+</main>
+</body>
+</html>
