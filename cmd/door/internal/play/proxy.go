@@ -73,6 +73,10 @@ func (h *Hub) Handler(origin func(*http.Request) string) http.Handler {
 		}
 		escaped := strings.TrimPrefix(r.URL.EscapedPath(), Prefix)
 		token, rest, _ := strings.Cut(escaped, "/")
+		if dotSegment(rest) {
+			refuse(http.StatusBadRequest, "No dot segment in a link's path.")
+			return
+		}
 		g, err := h.admit(token)
 		if err != nil {
 			refuse(http.StatusForbidden, "This link to the desktop no longer works. Open it again from your desktops.")
@@ -95,6 +99,14 @@ func (h *Hub) Handler(origin func(*http.Request) string) http.Handler {
 		// the bridge's side of a WebSocket, and with it the browser's.
 		stop := context.AfterFunc(g.ctx, cancel)
 		defer stop()
+		if websocket(r) {
+			code, ok := h.socket(g)
+			if !ok {
+				refuse(code, "This desktop is already open, or you have too many open.")
+				return
+			}
+			defer h.unsocket(g)
+		}
 		h.track(g, 1)
 		defer h.track(g, -1)
 		// ReverseProxy adds the bridge's headers to these: the response
@@ -104,6 +116,21 @@ func (h *Hub) Handler(origin func(*http.Request) string) http.Handler {
 		}
 		proxy(target, rest, g).ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// dotSegment reports a . or .. segment, escaped or not: the bridge
+// would read it as a step up its tree, past the prefix it was given.
+func dotSegment(rest string) bool {
+	for _, seg := range strings.Split(rest, "/") {
+		if s, err := url.PathUnescape(seg); err != nil || s == "." || s == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func websocket(r *http.Request) bool {
+	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 }
 
 func proxy(target *url.URL, rest string, g *grant) *httputil.ReverseProxy {

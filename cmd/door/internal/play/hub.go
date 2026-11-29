@@ -19,9 +19,13 @@ package play
 import (
 	"context"
 	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
 	"log"
+	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -112,7 +116,23 @@ const (
 	whyLeft      = "You left the desktop."
 	whyPairSlow  = "Pairing with the desktop took too long. Open it again."
 	whyPairStart = "The desktop's player does not answer yet. Open it again."
+	whyCrowded   = "You opened too many desktops at once: this one closed."
 )
+
+// Bounds per person and per pass: one person's links, streams or
+// re-checks cannot crowd out everyone else's.
+const (
+	maxGrantsPerUser  = 8
+	maxStreamsPerUser = 4
+	rechecksAtOnce    = 16
+)
+
+// sessionHash names a session in a link: the link lands in proxies'
+// access logs, and the session id keys the door's memory.
+func sessionHash(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
 
 // Config sets a hub up.
 type Config struct {
@@ -139,7 +159,13 @@ type Hub struct {
 
 	mu      sync.Mutex
 	grants  map[string]*grant
-	pairing map[types.NamespacedName]*sync.Mutex
+	pairing map[types.NamespacedName]*refLock
+}
+
+// refLock is a lock its users count, so the map holding it shrinks.
+type refLock struct {
+	sync.Mutex
+	users int
 }
 
 type grant struct {
@@ -158,7 +184,11 @@ type grant struct {
 	deadline time.Time
 	lastOK   time.Time
 	endedAt  time.Time
+	opened   time.Time
 	streams  int
+	// sockets counts its WebSockets: one at a time, so a link copied out
+	// of the page cannot open a second stream beside its person's.
+	sockets int
 }
 
 func (g *grant) key() types.NamespacedName {
@@ -167,9 +197,9 @@ func (g *grant) key() types.NamespacedName {
 
 // NewHub builds a hub and ends the links of each session that ends.
 func NewHub(cfg Config) *Hub {
-	h := &Hub{cfg: cfg, now: time.Now, grants: map[string]*grant{}, pairing: map[types.NamespacedName]*sync.Mutex{}}
+	h := &Hub{cfg: cfg, now: time.Now, grants: map[string]*grant{}, pairing: map[types.NamespacedName]*refLock{}}
 	cfg.Store.OnEnd(func(s *auth.Session, why auth.Reason) {
-		h.endWhere(func(g *grant) bool { return g.cap.Session == s.ID }, sessionWords(why))
+		h.endWhere(func(g *grant) bool { return g.sess == s }, sessionWords(why))
 	})
 	return h
 }
@@ -222,19 +252,20 @@ func (h *Hub) Open(ctx context.Context, s *auth.Session, ns, name string) (strin
 	}
 	now := h.now()
 	c := Capability{
-		ID: randomID(), Session: s.ID, User: s.User, Namespace: ns, Desktop: name, UID: v.UID,
+		ID: randomID(), Session: sessionHash(s.ID), User: s.User, Namespace: ns, Desktop: name, UID: v.UID,
 		Expiry: now.Add(h.cfg.Ceiling).Unix(),
 	}
 	gctx, cancel := context.WithCancel(context.Background())
 	g := &grant{
 		cap: c, token: Sign(h.cfg.Key, c), entry: entry, sess: s, ctx: gctx, cancel: cancel,
-		state: StateReady, deadline: now.Add(h.cfg.TTL), lastOK: now,
+		state: StateReady, deadline: now.Add(h.cfg.TTL), lastOK: now, opened: now,
 	}
 	if !paired {
 		g.state = StatePairing
 	}
 	h.mu.Lock()
 	h.grants[c.ID] = g
+	h.crowdLocked(s.User)
 	h.mu.Unlock()
 	if !paired {
 		go h.pair(g, v)
@@ -250,12 +281,20 @@ func (h *Hub) pair(g *grant, v *vdiv1alpha1.VdiInstance) {
 	h.mu.Lock()
 	lock := h.pairing[g.key()]
 	if lock == nil {
-		lock = &sync.Mutex{}
+		lock = &refLock{}
 		h.pairing[g.key()] = lock
 	}
+	lock.users++
 	h.mu.Unlock()
 	lock.Lock()
-	defer lock.Unlock()
+	defer func() {
+		lock.Unlock()
+		h.mu.Lock()
+		if lock.users--; lock.users == 0 {
+			delete(h.pairing, g.key())
+		}
+		h.mu.Unlock()
+	}()
 
 	if ok, err := h.cfg.Bridge.Paired(ctx, v); err == nil && ok {
 		h.ready(ctx, g, v)
@@ -348,10 +387,54 @@ func (h *Hub) status(g *grant) Status {
 
 func (h *Hub) mine(s *auth.Session, id string) (*grant, error) {
 	g := h.grants[id]
-	if g == nil || g.cap.Session != s.ID {
+	if g == nil || g.sess != s {
 		return nil, ErrNoGrant
 	}
 	return g, nil
+}
+
+// crowdLocked ends a person's oldest live links past their bound.
+func (h *Hub) crowdLocked(user string) {
+	var live []*grant
+	for _, g := range h.grants {
+		if g.state != StateEnded && g.cap.User == user {
+			live = append(live, g)
+		}
+	}
+	if len(live) <= maxGrantsPerUser {
+		return
+	}
+	slices.SortFunc(live, func(a, b *grant) int { return a.opened.Compare(b.opened) })
+	for _, g := range live[:len(live)-maxGrantsPerUser] {
+		h.endLocked(g, whyCrowded)
+	}
+}
+
+// socket counts a WebSocket on g, refusing a second on one link, and
+// more than a person's bound in all.
+func (h *Hub) socket(g *grant) (int, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if g.sockets > 0 {
+		return http.StatusConflict, false
+	}
+	n := 0
+	for _, o := range h.grants {
+		if o.cap.User == g.cap.User {
+			n += o.sockets
+		}
+	}
+	if n >= maxStreamsPerUser {
+		return http.StatusTooManyRequests, false
+	}
+	g.sockets++
+	return 0, true
+}
+
+func (h *Hub) unsocket(g *grant) {
+	h.mu.Lock()
+	g.sockets--
+	h.mu.Unlock()
 }
 
 // Status is the caller's link id as it stands.
@@ -414,24 +497,42 @@ func (h *Hub) DesktopChanged(key types.NamespacedName, v *vdiv1alpha1.VdiInstanc
 const keepEnded = 10 * time.Minute
 
 // Run re-checks every live link each Recheck until ctx ends.
+// Lapses and ceilings are swept each second, apart from the re-checks:
+// a slow apiserver delays no lapse.
 func (h *Hub) Run(ctx context.Context) {
-	tick := time.NewTicker(h.cfg.Recheck)
-	defer tick.Stop()
+	sweep := time.NewTicker(time.Second)
+	defer sweep.Stop()
+	go func() {
+		tick := time.NewTicker(h.cfg.Recheck)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				h.Recheck(ctx)
+			}
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-tick.C:
-			h.Recheck(ctx)
+		case <-sweep.C:
+			h.Sweep()
 		}
 	}
 }
 
-// Recheck asks again, as each link's person, whether they may get its
-// desktop, and ends the links that lapsed or no longer hold.
-func (h *Hub) Recheck(ctx context.Context) {
+// Sweep ends the links that lapsed or reached their ceiling, and drops
+// those ended long enough ago.
+func (h *Hub) Sweep() { h.sweep() }
+
+// sweep is Sweep, and the links left live.
+func (h *Hub) sweep() []*grant {
 	now := h.now()
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	var live []*grant
 	for id, g := range h.grants {
 		switch {
@@ -445,10 +546,26 @@ func (h *Hub) Recheck(ctx context.Context) {
 			live = append(live, g)
 		}
 	}
-	h.mu.Unlock()
-	for _, g := range live {
-		h.recheck(ctx, g, now)
+	return live
+}
+
+// Recheck asks again, as each link's person, whether they may get its
+// desktop, rechecksAtOnce at a time, and ends the links that no longer
+// hold.
+func (h *Hub) Recheck(ctx context.Context) {
+	now := h.now()
+	sem := make(chan struct{}, rechecksAtOnce)
+	var wg sync.WaitGroup
+	for _, g := range h.sweep() {
+		sem <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-sem }()
+			h.recheck(ctx, g, now)
+		}()
 	}
+	wg.Wait()
 }
 
 func (h *Hub) recheck(ctx context.Context, g *grant, now time.Time) {
@@ -488,7 +605,8 @@ func (h *Hub) admit(token string) (*grant, error) {
 	defer h.mu.Unlock()
 	g := h.grants[c.ID]
 	if g == nil || g.state != StateReady || !hmac.Equal([]byte(g.token), []byte(token)) ||
-		!h.now().Before(g.deadline) || g.sess.Ended() != "" || g.sess.User != c.User {
+		!h.now().Before(g.deadline) || g.sess.Ended() != "" || g.sess.User != c.User ||
+		c.Session != sessionHash(g.sess.ID) {
 		return nil, ErrBadCapability
 	}
 	return g, nil

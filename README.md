@@ -1006,6 +1006,13 @@ Every call made for the person presents it.
   every 30 seconds, `--recheck`, finds the person may no longer get the
   desktop, and at once when the desktop is deleted or made again. The
   player says why and offers to open it again.
+- Lapses are swept each second, apart from the re-checks, which run 16
+  at a time: a slow apiserver delays no lapse.
+- One WebSocket per link: a copy of it opens no stream beside its
+  person's. Per person at most 4 streams, 8 links and 10 sessions; past
+  them the oldest link or session ends, and says why.
+- A link names its session by a hash, never the id the door keys it
+  by. A `.` or `..` segment in its path is refused, escaped or not.
 - The door dials the Service `status.bridge` names, port 8090, and
   maps its `/play/<link>/` to the bridge's `/play/`. No `status.bridge`,
   no Open.
@@ -1428,7 +1435,9 @@ cluster: the deskube-images README.
 - `--door-image` has no default until CI has published the door once.
 - The door runs one replica: two would each hold their own sessions.
 - A proxy in front of the door that logs paths logs the player's
-  links. OpenShift's router logs none by default.
+  links: who opened which desktop. A link opens one stream at a time,
+  and dies 3 minutes after its page closes. OpenShift's router logs
+  none by default.
 - The player's sandbox allows no pointer lock: a game that captures
   the mouse does not get it.
 

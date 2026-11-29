@@ -80,6 +80,7 @@ type Server struct {
 	cfg  Config
 	tmpl *template.Template
 	mux  *http.ServeMux
+	play http.Handler
 }
 
 // keyWhy is where a script's answer says what went wrong.
@@ -106,7 +107,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	m := s.mux
 	m.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
-	m.Handle(play.Prefix, cfg.Hub.Handler(s.origin))
+	// Past the mux: its path cleaning answers a redirect of its own,
+	// without /play's headers, and the hub refuses dot segments itself.
+	s.play = cfg.Hub.Handler(s.origin)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
 
 	m.HandleFunc("GET /{$}", s.page(s.desktops))
@@ -129,6 +132,8 @@ func New(cfg Config) (*Server, error) {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasPrefix(r.URL.Path, play.Prefix):
+		s.play.ServeHTTP(w, r)
+		return
 	case strings.HasPrefix(r.URL.Path, "/static/"):
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 	default:
