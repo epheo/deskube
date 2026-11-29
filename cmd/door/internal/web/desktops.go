@@ -17,7 +17,6 @@ limitations under the License.
 package web
 
 import (
-	"fmt"
 	"net/http"
 	"net/url"
 
@@ -132,14 +131,14 @@ func (s *Server) manyNamespaces(v *desks.View) bool {
 	return len(seen) > 1
 }
 
-// saids are what the page says after an act: fixed words, so a link
-// cannot make the door say anything else.
+// saids are what the page says after an act: fixed words, and no name
+// a link could choose.
 var saids = map[string]string{
-	actClaim:    "You asked pool %s for a desktop.",
-	actStart:    "Start requested for %s.",
-	actStop:     "Stop requested for %s.",
-	actRestart:  "Restart requested for %s.",
-	actGiveBack: "Given back: %s.",
+	actClaim:    "You asked a pool for a desktop.",
+	actStart:    "Start requested.",
+	actStop:     "Stop requested.",
+	actRestart:  "Restart requested.",
+	actGiveBack: "Given back.",
 }
 
 // Acts, as their routes and confirm pages name them.
@@ -158,9 +157,7 @@ func (s *Server) desktops(w http.ResponseWriter, r *http.Request, sess *auth.Ses
 	if !ok {
 		return
 	}
-	if f, ok := saids[r.URL.Query().Get("said")]; ok {
-		p.Said = fmt.Sprintf(f, r.URL.Query().Get("name"))
-	}
+	p.Said = saids[r.URL.Query().Get("said")]
 	s.render(w, http.StatusOK, "desktops.html", p)
 }
 
@@ -214,7 +211,9 @@ func (s *Server) confirm(w http.ResponseWriter, r *http.Request, sess *auth.Sess
 		cp.Lines = []consequence{
 			session, {Tone: desks.ToneInfo, Text: "A new pod starts. The home, and the files in it, stay."},
 		}
-	case c.UID == "":
+	// What the claim holds, as the manager wrote it: a desktop the page
+	// does not show is deleted all the same.
+	case c.Claim.DesktopName == "":
 		cp.Verb, cp.Heading = verbGive, "Give back your claim on pool "+c.Pool+"?"
 		cp.Lines = []consequence{{Tone: desks.ToneInfo, Text: "It holds no desktop: nothing is deleted."}}
 	case c.Assignment == vdiv1alpha1.AssignmentShared:
@@ -238,12 +237,10 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request, sess *auth.Session)
 	ns, name := r.PostFormValue("ns"), r.PostFormValue("name")
 	uid := types.UID(r.PostFormValue("uid"))
 	claim, claimUID := r.PostFormValue("claim"), types.UID(r.PostFormValue("claimuid"))
-	said := name
 	var err error
 	switch act := r.PathValue("act"); act {
 	case actClaim:
-		said = r.PostFormValue("pool")
-		err = s.cfg.Desks.Claim(ctx, sess, ns, said)
+		err = s.cfg.Desks.Claim(ctx, sess, ns, r.PostFormValue("pool"))
 	case actStart, actStop:
 		running := act == actStart
 		if claim != "" {
@@ -254,9 +251,6 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request, sess *auth.Session)
 	case actRestart:
 		err = s.cfg.Desks.Restart(ctx, sess, ns, name, uid)
 	case actGiveBack:
-		if said == "" {
-			said = "your claim"
-		}
 		err = s.cfg.Desks.GiveBack(ctx, sess, ns, claim, claimUID)
 	case actOpen:
 		var id string
@@ -272,5 +266,5 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request, sess *auth.Session)
 		s.fail(w, r, sess, err)
 		return
 	}
-	http.Redirect(w, r, "/?"+url.Values{"said": {r.PathValue("act")}, "name": {said}}.Encode(), http.StatusSeeOther)
+	http.Redirect(w, r, "/?"+url.Values{"said": {r.PathValue("act")}}.Encode(), http.StatusSeeOther)
 }

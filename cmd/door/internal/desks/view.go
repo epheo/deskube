@@ -63,6 +63,8 @@ type Claim struct {
 	Running  bool
 	Position int32
 	Message  string
+	// DesktopName is the desktop the claim holds, as its status says.
+	DesktopName string
 }
 
 // Row is one desktop of the caller's, or one claim of theirs that holds
@@ -169,7 +171,7 @@ func sessionOf(v *vdiv1alpha1.VdiInstance) string {
 func claimOf(c *vdiv1alpha1.VdiClaim) *Claim {
 	return &Claim{
 		Name: c.Name, UID: c.UID, Phase: c.Status.Phase, Running: c.Spec.Running == nil || *c.Spec.Running,
-		Position: c.Status.Position, Message: c.Status.Message,
+		Position: c.Status.Position, Message: c.Status.Message, DesktopName: c.Status.DesktopName,
 	}
 }
 

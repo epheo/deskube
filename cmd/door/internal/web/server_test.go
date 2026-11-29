@@ -286,7 +286,7 @@ func TestPagesStayOutOfFrames(t *testing.T) {
 func TestGiveBackOnAPoolOnly(t *testing.T) {
 	r := newRig(t)
 	_, c := r.signedIn(t)
-	claim := &desks.Claim{Name: "design-x", UID: "cu", Phase: vdiv1alpha1.ClaimBound, Running: true}
+	claim := &desks.Claim{Name: "design-x", UID: "cu", Phase: vdiv1alpha1.ClaimBound, Running: true, DesktopName: "design-alice"}
 	r.desks.view.Rows = []desks.Row{
 		{Namespace: "ns", Name: "design-alice", UID: "du", Pool: "design", Assignment: vdiv1alpha1.AssignmentPersonal,
 			Claim: claim, GiveBack: true, Stop: true, State: desks.State{Label: "Ready"}},
