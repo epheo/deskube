@@ -1200,7 +1200,7 @@ was started with, so the web UI behind a LoadBalancer needs
 
 The web bridge, moonlight-web-stream as deskube-images builds it, runs
 in each desktop's pod as a second container. A door carries its page
-and its WebSocket to a browser; the door is to come.
+and its WebSocket to a browser: see The door.
 
 - In the pod: it reaches Sunshine on localhost, so no Sunshine port
   changes, and nothing between the two crosses the network.
@@ -1863,7 +1863,7 @@ of the account to the reader role in each namespace served,
 6. Done: pools, VdiPool and VdiClaim. Templates are classes, item 2.
    Proven in envtest only, on no cluster yet.
 7. Browser play: the web bridge beside each desktop, and the doors'
-   way in. Proven in envtest, the bridge with podman; the door to come.
+   way in. Proven in envtest, the bridge with podman; the door, item 8.
 8. The door: sign in, your desktops, the player, and the operator
    running it for each VdiDoor. Proven in envtest, against a fake of
    the bridge's API; on no cluster yet.
