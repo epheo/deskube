@@ -121,13 +121,7 @@ var _ = Describe("Declared desktops", Ordered, func() {
 	}
 	startPod := func(name string) {
 		GinkgoHelper()
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: ns, Labels: map[string]string{labelInstance: name}},
-			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: containerName, Image: testImage}}},
-		}
-		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
-		pod.Status.PodIP = "10.128.0.11"
-		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		desktopPod(ns, name, name+"-0", "10.128.0.11", true)
 		scaled(name, 1)
 		probe = &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}
 		pass(name)

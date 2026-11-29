@@ -428,13 +428,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		d.Spec.Expose.Host = "desk.example.org"
 		Expect(k8sClient.Update(ctx, d)).To(Succeed())
 		instance(name)
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: ns, Labels: map[string]string{labelInstance: name}},
-			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: containerName, Image: testImage}}},
-		}
-		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
-		pod.Status.PodIP = "10.128.0.9"
-		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		desktopPod(ns, name, name+"-0", "10.128.0.9", true)
 		dep := &appsv1.Deployment{}
 		Expect(k8sClient.Get(ctx, key(name), dep)).To(Succeed())
 		dep.Status.Replicas, dep.Status.ReadyReplicas = 1, 1

@@ -22,6 +22,7 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -189,7 +190,8 @@ func TestManagerDeletesWhatItAdopts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for obj := range CacheByObject() {
-		if _, ok := obj.(*corev1.Pod); ok {
+		switch obj.(type) {
+		case *corev1.Pod, *appsv1.ReplicaSet:
 			continue // made by the Deployment, never adopted
 		}
 		gvks, _, err := scheme.Scheme.ObjectKinds(obj)

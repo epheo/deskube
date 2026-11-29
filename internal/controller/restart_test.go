@@ -104,13 +104,7 @@ var _ = Describe("Restart requests", Ordered, func() {
 	inSession := func(name string) {
 		GinkgoHelper()
 		declare(name, true)
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: ns, Labels: map[string]string{labelInstance: name}},
-			Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: containerName, Image: testImage}}},
-		}
-		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
-		pod.Status.PodIP = "10.128.0.21"
-		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		desktopPod(ns, name, name+"-0", "10.128.0.21", true)
 		dep := deployment(name)
 		dep.Status.Replicas, dep.Status.ReadyReplicas = 1, 1
 		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())

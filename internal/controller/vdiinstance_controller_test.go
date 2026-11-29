@@ -75,16 +75,7 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 	}
 	// envtest runs no kubelet and no deployment controller: the test plays both.
 	startPod := func(name string) {
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: name + "-0", Namespace: testNS, Labels: map[string]string{labelInstance: name}},
-			Spec: corev1.PodSpec{
-				NodeName:   "node-a",
-				Containers: []corev1.Container{{Name: containerName, Image: testImage}},
-			},
-		}
-		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
-		pod.Status.PodIP = podIP
-		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+		desktopPod(testNS, name, name+"-0", podIP, true, func(p *corev1.Pod) { p.Spec.NodeName = "node-a" })
 		dep := &appsv1.Deployment{}
 		get(name, dep)
 		dep.Status.Replicas, dep.Status.ReadyReplicas = 1, 1
@@ -224,7 +215,8 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		svc := &corev1.Service{}
 		get("alice", svc)
 		Expect(svc.Spec.Type).To(Equal(corev1.ServiceTypeNodePort))
-		Expect(svc.Spec.Selector).To(HaveKeyWithValue(labelInstance, "alice"))
+		// The manager writes its endpoints, see the Endpoints specs.
+		Expect(svc.Spec.Selector).To(BeNil())
 		Expect(svc.Spec.Ports).To(HaveLen(6))
 		for _, p := range svc.Spec.Ports {
 			Expect(p.NodePort).To(Equal(p.Port))
@@ -470,14 +462,7 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 	})
 
 	It("says why a desktop does not start", func() {
-		pod := &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "bob-0", Namespace: testNS, Labels: map[string]string{labelInstance: "bob"}},
-			Spec: corev1.PodSpec{
-				NodeName:   "node-a",
-				Containers: []corev1.Container{{Name: containerName, Image: testImage}},
-			},
-		}
-		Expect(k8sClient.Create(ctx, pod)).To(Succeed())
+		pod := desktopPod(testNS, "bob", "bob-0", "", false, func(p *corev1.Pod) { p.Spec.NodeName = "node-a" })
 		pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
 			Name:  containerName,
 			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff", Message: "pull access denied"}},
