@@ -841,6 +841,25 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		Expect(deployment("own").Generation).To(Equal(dep.Generation))
 	})
 
+	It("gives a desktop made again before its former one's children are collected a new admin password", func() {
+		watched = "reborn"
+		ready("reborn", "ua-gil")
+		former := adminSecret("reborn").Data
+		// In the background, as by default: envtest runs no garbage
+		// collector, so the children stay under the former desktop.
+		Expect(k8sClient.Delete(ctx, desktop("reborn"))).To(Succeed())
+		Eventually(func() bool {
+			return apierrors.IsNotFound(k8sClient.Get(ctx, key("reborn"), &vdiv1alpha1.VdiInstance{}))
+		}, "10s", "100ms").Should(BeTrue())
+		Expect(k8sClient.Create(ctx, newDesktop("reborn", "ua-hana"))).To(Succeed())
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("reborn")})
+		Expect(err).To(MatchError(ContainSubstring("still belongs to a deleted desktop")))
+		now := adminSecret("reborn")
+		Expect(metav1.IsControlledBy(now, desktop("reborn"))).To(BeTrue())
+		Expect(now.Data[adminPasswordKey]).NotTo(Equal(former[adminPasswordKey]))
+		Expect(now.Data[clientsKeyKey]).NotTo(Equal(former[clientsKeyKey]))
+	})
+
 	It("refuses a marked home whose key is gone", func() {
 		watched = "keyless"
 		ready("keyless", "ua-dov")
