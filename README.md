@@ -523,7 +523,9 @@ another person gets a new desktop, under another name in git, with a
 fresh home.
 A desktop made again under the name of one deleted with orphans takes
 both bindings from the former owner on its first pass, even a pass a
-missing class ends.
+missing class ends. Bindings a manager before 2026-11-08 left
+unlabeled included: until its first full pass, a desktop reads both
+names past the cache.
 
 An owner reads no other desktop, and no pending PIN, their own
 included.

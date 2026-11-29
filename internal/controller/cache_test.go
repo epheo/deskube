@@ -199,7 +199,9 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		Expect(*dep.Spec.Replicas).To(BeZero())
 	})
 
-	It("reads no binding past the cache on the passes of a desktop without an owner", func() {
+	// Its first pass reads both owner binding names once: a desktop of
+	// its name, deleted with orphans, may have left them unlabeled.
+	It("reads no binding past the cache on a desktop without an owner, after its first pass", func() {
 		var gets int
 		counted, err := client.NewWithWatch(cfg, client.Options{Scheme: scheme.Scheme})
 		Expect(err).NotTo(HaveOccurred())
@@ -221,6 +223,15 @@ var _ = Describe("The manager's cache", Ordered, func() {
 			},
 		})).To(Succeed())
 		Eventually(func() error { return cached.Get(ctx, key("kim"), &vdiv1alpha1.VdiInstance{}) }).Should(Succeed())
+		_, err = counting.Reconcile(ctx, ctrl.Request{NamespacedName: key("kim")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(gets).To(Equal(2))
+		Eventually(func(g Gomega) {
+			kim := &vdiv1alpha1.VdiInstance{}
+			g.Expect(cached.Get(ctx, key("kim"), kim)).To(Succeed())
+			g.Expect(kim.Status.ObservedGeneration).NotTo(BeZero())
+		}).Should(Succeed())
+		gets = 0
 		for range 5 {
 			_, err := counting.Reconcile(ctx, ctrl.Request{NamespacedName: key("kim")})
 			Expect(err).NotTo(HaveOccurred())
@@ -496,6 +507,53 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		Eventually(func() bool { return gone(identity(cached)) }).Should(BeTrue())
 		pass()
 		Expect(calls()).To(BeEmpty())
+	})
+
+	It("takes from a desktop made again under its name the unlabeled binding an older manager left", func() {
+		lb := vdiv1alpha1.ExposeSpec{ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer}}
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "ivy", Namespace: ns},
+			// No node port window: other specs count on the first ones.
+			Spec: vdiv1alpha1.VdiInstanceSpec{Image: testImage, Owner: "ian", Expose: lb},
+		})).To(Succeed())
+		older := *r
+		older.Client = k8sClient
+		_, err := older.Reconcile(ctx, ctrl.Request{NamespacedName: key("ivy")})
+		Expect(err).NotTo(HaveOccurred())
+		deleteWithOrphans(ns, "ivy")
+		// As a manager before labels left it: the cache never holds it.
+		left := &rbacv1.RoleBinding{}
+		Expect(k8sClient.Get(ctx, key("ivy-owner"), left)).To(Succeed())
+		left.SetLabels(nil)
+		Expect(k8sClient.Update(ctx, left)).To(Succeed())
+		Eventually(func() bool { return apierrors.IsNotFound(cached.Get(ctx, key("ivy-owner"), &rbacv1.RoleBinding{})) }).
+			Should(BeTrue())
+		// An admin's binding of the other name, to another role, is not the former owner's.
+		Expect(k8sClient.Delete(ctx, &rbacv1.RoleBinding{ObjectMeta: metav1.ObjectMeta{Name: "ivy-owner-claim", Namespace: ns}})).
+			To(Succeed())
+		theirs := &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "ivy-owner-claim", Namespace: ns},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "ian"}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "view"},
+		}
+		Expect(k8sClient.Create(ctx, theirs)).To(Succeed())
+
+		// Made again with no owner, on a class that does not exist: its
+		// passes end early, and never bind an owner over the left one.
+		again := &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "ivy", Namespace: ns},
+			Spec:       vdiv1alpha1.VdiInstanceSpec{ClassName: "cache-none", Expose: lb},
+		}
+		Expect(k8sClient.Create(ctx, again)).To(Succeed())
+		Eventually(func(g Gomega) {
+			seen := &vdiv1alpha1.VdiInstance{}
+			g.Expect(cached.Get(ctx, key("ivy"), seen)).To(Succeed())
+			g.Expect(seen.UID).To(Equal(again.UID))
+		}).Should(Succeed())
+		_, err = r.Reconcile(ctx, ctrl.Request{NamespacedName: key("ivy")})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("ivy-owner"), &rbacv1.RoleBinding{}))).To(BeTrue())
+		Expect(k8sClient.Get(ctx, key("ivy-owner-claim"), theirs)).To(Succeed())
 	})
 })
 
