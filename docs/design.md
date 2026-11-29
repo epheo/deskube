@@ -79,11 +79,12 @@ The controller owns, per instance:
   create on VdiPairings.
   A pass first deletes the bindings that name a former owner: those a
   desktop of this name, deleted with orphans, left, and those of an
-  owner changed in place before spec.owner was set once. A missing
-  class, or a child that fails, ends a pass before the rest, and the
-  former owner would read and restart the new one's desktop. It reads
-  the cache alone. It drops `status.pairing` with them: the former
-  owner's last pairing is theirs;
+  owner changed in place before spec.owner was set once. A refused
+  home, a missing class, or a child that fails, ends a pass before the
+  rest, and the former owner would read and restart the new one's
+  desktop. It runs before the admin Secret, as it needs no key. It
+  drops `status.pairing` with them: the former owner's last pairing is
+  theirs;
 - for a desktop no pool controls, a RoleBinding of the owner to the
   claim user role.
 
@@ -939,49 +940,46 @@ desktop, under another name in git: a fresh home. The rule tests ""
 with size(): gofmt turns two apostrophes in a doc comment into a
 smart quote.
 
-A home still holds clients its owner did not pair in two cases:
-
-- a first owner, on a desktop where an admin paired clients by hand;
-- a desktop made again under the name of one deleted with orphans,
-  which adopts its home, below.
+A home a desktop deleted with orphans left goes to its own owner
+alone, below. So one case is left of clients the owner did not pair:
+a first owner, on a desktop where an admin paired clients by hand. A
+mark that changed with the admin Secret's key is another, below:
+whose clients they are is then unknown.
 
 `status.clientsOf` is whose clients Sunshine holds, as a mark: the
 first 128 bits of an HMAC-SHA256 of the owner's name, keyed by
-`clients-key` in the admin Secret. Never the name: the owner of a
-desktop that adopts a home reads the former mark during the unpair,
-and Argo CD shows a declared one past RBAC. The admin Secret is made
-first in a pass, as every comparison needs the key. The key changes
-in the rotation's last write, so that owner, who gets the Secret once
-the desktop opens, cannot test names against the mark they saw. Every
-comparison is between marks; no condition or message names a former
-owner. `before-owner`, which no hex mark equals, marks the clients a
+`clients-key` in the admin Secret. Never the name: the namespace's
+viewers read the desktop, and Argo CD shows a declared one past RBAC.
+The admin Secret is made before the first comparison, which needs the
+key. Every comparison is between marks; no condition or message names
+anyone. `before-owner`, which no hex mark equals, marks the clients a
 first owner's list found. While clientsOf is set and differs from
 `spec.owner`'s mark:
 
-- the pass's first step, beside the revoke of the former owner's
-  bindings, writes a NetworkPolicy that admits the manager alone, on
-  the HTTP port for serverinfo and the web port for the admin API. A
-  manager run with --probe-external comes from node addresses: for it
-  those two stay open to any source, in development only;
+- before any step that may end the pass, right after the revoke of
+  a former owner's bindings, a NetworkPolicy admits the manager alone,
+  on the HTTP port for serverinfo and the web port for the admin API.
+  A manager run with --probe-external comes from node addresses: for
+  it those two stay open to any source, in development only;
 - once StreamingReady, the operator calls `POST /api/apps/close`,
   which ends every stream, `POST /api/clients/unpair-all`, then
   `GET /api/clients/list`, and goes on only on an empty list. The
   three are in the pinned Sunshine, v2026.1107.185223, at f787dcf;
 - still closed, the operator changes Sunshine's admin password with
-  `POST /api/password`, which stores and reloads it, no restart: the
-  former owner may have read it with the web UI on. The new one goes
-  to the admin Secret under `pending` first, then to Sunshine, then
-  becomes `password` in one write that drops the old one. A crash
-  before Sunshine has it leaves `pending`, which the next pass reuses.
-  One after leaves Sunshine refusing `password`: on any pass while
-  `pending` is there, a refused login tries it, and the Secret takes
-  it; with no unpair under way, a `pending` Sunshine never got goes.
-  The pod mounts `password` alone;
+  `POST /api/password`, which stores and reloads it, no restart:
+  whoever paired those clients may have read it with the web UI on.
+  The new one goes to the admin Secret under `pending` first, then to
+  Sunshine, then becomes `password` in one write that drops the old
+  one. A crash before Sunshine has it leaves `pending`, which the next
+  pass reuses. One after leaves Sunshine refusing `password`: on any
+  pass while `pending` is there, a refused login tries it, and the
+  Secret takes it; with no unpair under way, a `pending` Sunshine
+  never got goes. The pod mounts `password` alone;
 - then the condition reads Restarting, and the next pass stamps the
   pod template with `vdi.desku.be/unpaired`, the time the desktop
   closed: whoever may read pods reads it, so no name. Recreate replaces
   the pod, session or not, once per unpair. Closing the app ends the
-  stream, not the former owner's programs: they could watch the next
+  stream, not the programs a client started: they could watch the next
   screen, pair a client through the admin API on 127.0.0.1, which no
   NetworkPolicy covers, rewrite the app list, or kill Sunshine. Until
   the new pod nothing asks the old pod's Sunshine anything: one whose
@@ -991,16 +989,22 @@ first owner's list found. While clientsOf is set and differs from
   new password, and it lists no client, one a program of the old pod
   paired in between unpaired, the unpair is done. Every reason on the
   way is Restarting: another would start the unpair over;
+- a login Sunshine refuses, with no `pending` to try, restarts the pod
+  once per unpair, reason RestartingForLogin: the new pod mounts the
+  current password, and the unpair starts over on it. Its stamp is the
+  closing time with `-login`: that time stays while the desktop stays
+  closed, and the rotation's restart, later in the same unpair, would
+  otherwise change nothing;
 - then clientsOf takes `spec.owner` in a version checked write, and
   only after it the NetworkPolicy reopens: reopened first, a lost
-  write would close the app again, the new owner's session in it;
+  write would close the app again, the owner's session in it;
 - Ready is False with reason UnpairPending, and the condition
   UnpairPending carries a fixed phrase: an error's text may hold the
   pod IP, and goes to the log;
 - the served VdiPairing waits;
 - the owner Role grants get on the admin Secret only once clientsOf is
   `spec.owner` and the desktop is open: bound in the pass that closes
-  it, the new owner read the password the unpair still had to change;
+  it, the owner read the password the unpair still had to change;
 - the condition True keeps a first owner's desktop closed until its
   list is read.
 
@@ -1008,26 +1012,48 @@ The admin password mounts by subPath, one file the kubelet never
 refreshes: a rotated password reaches no running program, and the
 restarted pod mounts it fresh.
 
-A desktop deleted with orphans leaves its home, Sunshine's state with
-it, to a desktop of the same name, which adopts it in ensureHome. The
-manager writes on the home `vdi.desku.be/clients-of` the same mark as
-clientsOf, while the desktop is open: a name would show to whoever may
-read volumes, view included. On a desktop's first pass, a home it does
-not control:
+Deleting the admin Secret changes the key, so the mark, and Sunshine
+keeps the old password: every login is refused. The restart above
+gives the pod the new one, and the unpair runs: the owner pairs again.
 
-- marked with the owner's mark: clientsOf takes it;
-- marked otherwise, or the key gone: clientsOf takes the mark itself,
-  opaque, which differs from the owner, and the full path runs;
-- unmarked, with an owner: listed first, as a first owner's.
+A desktop deleted with orphans leaves its home to a desktop of the
+same name: Sunshine's state, and the former owner's files, autostart
+entries, dotfiles and user units, which would run in the next owner's
+session. The unpair cleans no home. The manager writes on the home
+`vdi.desku.be/clients-of` the same mark as clientsOf, while the
+desktop is open: a name would show to whoever may read volumes, view
+included. A home under its name the desktop does not control, read
+past the cache until its first full pass:
 
-The same case showed two holes. A desktop with no window yet left the
-orphaned pod under its old open policy: closing before a window
-admits nothing. And revokeFormerOwner kept a binding no desktop
-controlled: one with the managed-by label and no controller is a
-former desktop's, and goes too.
+- marked with the owner's mark, made with the current key: taken,
+  clientsOf the owner's, no unpair, no restart;
+- marked otherwise, the key gone with the admin Secret, or any mark
+  to a desktop with no owner: refused, failing closed. The pass
+  revokes the former owner's bindings, settles the claims, writes a
+  closed NetworkPolicy, which admits nothing before a window, a
+  former pod still on the home included, and ends there: no
+  Deployment made or taken, the home and the admin Secret untouched,
+  clientsOf not read from the home. PodReady, reason HomeRefused, and
+  Phase Failed tell an admin to delete the home, and the Deployment
+  that still mounts it, for a fresh one, or to make the desktop again
+  for its owner. Every pass while refused ends there; an orphaned
+  home's deletion wakes no desktop, so it looks again every 30
+  seconds;
+- unmarked, from a desktop with no owner or from before marks: taken,
+  and listed first when the desktop has an owner, as a first owner's.
 
-clientsOf moves at a home's adoption, at the unpair's end, or from
-empty.
+An admin who knows a home is its owner's, its key lost, removes the
+`vdi.desku.be/clients-of` annotation: unmarked, it is taken, its
+clients listed first, and unpaired when there are any.
+A taken home gets the desktop as controller, and goes with it.
+The admin Secret a former desktop left keeps its password and key
+only with the home taken along. With a fresh home it gets new ones:
+its owner may have read them, and the new Sunshine would start on
+them. So does one a deleted desktop still controls:
+SetControllerReference matches the name, not the UID, and would hand
+it over.
+
+clientsOf moves from empty, or at the unpair's end.
 Empty, with an owner, it is a first owner, and an admin may have
 paired clients by hand. Sunshine's list comes first: none, clientsOf
 takes the owner at once, the desktop never closed, so a warm
@@ -1039,8 +1065,9 @@ restart. While Sunshine does not answer, the first step closes it, a
 pass a missing class ends included, until it runs and is listed. The
 UnpairPending condition, True, keeps it closed across passes.
 A desktop no pass of this operator wrote UnpairPending on takes its
-owner as is, stored at once: a new one, whose Sunshine never ran, and
-one from before clientsOf, whose clients are taken for its owner's. A pool never
+owner as is, stored at once: a new one, whose Sunshine never ran, one
+on its owner's own home, and one from before clientsOf, whose clients
+are taken for its owner's. A pool never
 gives a held desktop to another person: release deletes it, home
 included.
 
