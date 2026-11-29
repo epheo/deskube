@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -61,6 +62,77 @@ type fakeSunshine struct {
 	onCall func(step string) string
 	// onPending runs while the pass waits on Sunshine's answer.
 	onPending func()
+	// password is Sunshine's admin password, any while empty; a login
+	// through as with another is refused.
+	password  string
+	changeErr error
+}
+
+func (f *fakeSunshine) ChangePassword(_ context.Context, next string) error {
+	f.record("password")
+	if f.changeErr != nil {
+		return f.changeErr
+	}
+	f.password = next
+	return nil
+}
+
+// as is the fake reached with one password, as Sunshine's authenticate
+// checks it on every call.
+func (f *fakeSunshine) as(password string) PairingClient { return &fakeLogin{f: f, password: password} }
+
+type fakeLogin struct {
+	f        *fakeSunshine
+	password string
+}
+
+func (l *fakeLogin) refused() error {
+	if l.f.password != "" && l.password != l.f.password {
+		return fmt.Errorf("GET /api/clients/list: %w", sunshine.ErrUnauthorized)
+	}
+	return nil
+}
+
+func (l *fakeLogin) PendingPairings(ctx context.Context) ([]sunshine.PendingPairing, error) {
+	if err := l.refused(); err != nil {
+		return nil, err
+	}
+	return l.f.PendingPairings(ctx)
+}
+
+func (l *fakeLogin) ApprovePairing(ctx context.Context, id, pin, name string) (bool, error) {
+	if err := l.refused(); err != nil {
+		return false, err
+	}
+	return l.f.ApprovePairing(ctx, id, pin, name)
+}
+
+func (l *fakeLogin) CloseApp(ctx context.Context) error {
+	if err := l.refused(); err != nil {
+		return err
+	}
+	return l.f.CloseApp(ctx)
+}
+
+func (l *fakeLogin) UnpairAll(ctx context.Context) error {
+	if err := l.refused(); err != nil {
+		return err
+	}
+	return l.f.UnpairAll(ctx)
+}
+
+func (l *fakeLogin) PairedClients(ctx context.Context) ([]sunshine.PairedClient, error) {
+	if err := l.refused(); err != nil {
+		return nil, err
+	}
+	return l.f.PairedClients(ctx)
+}
+
+func (l *fakeLogin) ChangePassword(ctx context.Context, next string) error {
+	if err := l.refused(); err != nil {
+		return err
+	}
+	return l.f.ChangePassword(ctx, next)
 }
 
 func (f *fakeSunshine) record(step string) {

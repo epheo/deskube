@@ -72,8 +72,8 @@ const (
 )
 
 // unpairFormerClients closes the app, which ends every stream, unpairs
-// every client, and checks none is left. Only then does clientsOf take
-// spec.owner, and the desktop open.
+// every client, checks none is left, and changes the admin password.
+// Only then does clientsOf take spec.owner, and the desktop open.
 func (r *VdiInstanceReconciler) unpairFormerClients(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, result ctrl.Result,
 ) (ctrl.Result, error) {
@@ -143,6 +143,12 @@ func (r *VdiInstanceReconciler) unpair(
 		log.Info("clients left after unpairing", "clients", len(clients))
 		return "ClientsRemain", closedToClients + ": Sunshine still lists paired clients, retrying", true
 	}
-	log.Info("unpaired the former owner's clients")
+	// Still closed: the former owner, who may have read the password with
+	// the web UI on, could pair a client through it once open.
+	if err := r.rotateAdminPassword(ctx, vdi, api); err != nil {
+		log.Info("cannot change the admin password", "cause", err.Error())
+		return reasonAdminAPIFailed, closedToClients + ": changing the admin password failed, retrying", true
+	}
+	log.Info("unpaired the former owner's clients, and changed the admin password")
 	return "", "", false
 }

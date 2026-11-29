@@ -21,7 +21,6 @@ import (
 	"context"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -50,6 +49,7 @@ type PairingClient interface {
 	CloseApp(ctx context.Context) error
 	UnpairAll(ctx context.Context) error
 	PairedClients(ctx context.Context) ([]sunshine.PairedClient, error)
+	ChangePassword(ctx context.Context, next string) error
 }
 
 // NewPairingClient builds the admin API client for one desktop.
@@ -309,32 +309,6 @@ func (r *VdiInstanceReconciler) approve(
 }
 
 const adminAPIFailed = "Sunshine's admin API did not answer"
-
-// adminAPI is the desktop's Sunshine admin API, nil when it cannot be
-// reached yet: message then says what for the desktop, detail why.
-func (r *VdiInstanceReconciler) adminAPI(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
-) (api PairingClient, message, detail string) {
-	pod, err := r.findPod(ctx, vdi)
-	if err != nil {
-		return nil, "the desktop pod cannot be read", err.Error()
-	}
-	host, err := r.sunshineHost(vdi, pod)
-	if err != nil {
-		return nil, "Sunshine cannot be reached yet", err.Error()
-	}
-	secret := &corev1.Secret{}
-	if err := r.Get(ctx, client.ObjectKey{Name: adminSecretName(vdi), Namespace: vdi.Namespace}, secret); err != nil {
-		return nil, "the admin secret cannot be read", "admin secret: " + err.Error()
-	}
-	newClient := r.AdminClient
-	if newClient == nil {
-		newClient = func(host string, basePort int32, username, password string) PairingClient {
-			return sunshine.NewClient(host, basePort, username, password)
-		}
-	}
-	return newClient(host, vdi.Status.BasePort, string(secret.Data["username"]), string(secret.Data["password"])), "", ""
-}
 
 // reportPairing shows an admin how a pending request stands.
 func (r *VdiInstanceReconciler) reportPairing(

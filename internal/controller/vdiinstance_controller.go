@@ -18,8 +18,6 @@ package controller
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -276,10 +274,22 @@ func (r *VdiInstanceReconciler) reconcile(
 		// This pass saw the session end; the next one changes the pod.
 		result.RequeueAfter = time.Second
 	}
+	return r.endPass(ctx, vdi, &settings, served, result)
+}
+
+// endPass talks to Sunshine's admin API, once the status says whether
+// it answers: the former owner's clients, the admin password, pairing.
+func (r *VdiInstanceReconciler) endPass(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
+	served *vdiv1alpha1.VdiPairing, result ctrl.Result,
+) (ctrl.Result, error) {
+	var err error
 	if unpairing(vdi) {
-		if result, err = r.unpairFormerClients(ctx, vdi, &settings, result); err != nil {
+		if result, err = r.unpairFormerClients(ctx, vdi, settings, result); err != nil {
 			return result, err
 		}
+	} else if err := r.settleAdminPassword(ctx, vdi); err != nil {
+		return ctrl.Result{}, err
 	}
 	return r.reconcilePairing(ctx, vdi, served, result)
 }
@@ -399,12 +409,12 @@ func (r *VdiInstanceReconciler) ensureAdminSecret(ctx context.Context, vdi *vdiv
 		if secret.Data == nil {
 			secret.Data = map[string][]byte{}
 		}
-		if len(secret.Data["password"]) == 0 {
-			raw := make([]byte, 16)
-			if _, err := rand.Read(raw); err != nil {
+		if len(secret.Data[adminPasswordKey]) == 0 {
+			password, err := newAdminPassword()
+			if err != nil {
 				return err
 			}
-			secret.Data["password"] = []byte(hex.EncodeToString(raw))
+			secret.Data[adminPasswordKey] = password
 		}
 		secret.Data["username"] = []byte(adminUser)
 		return controllerutil.SetControllerReference(vdi, secret, r.Scheme)

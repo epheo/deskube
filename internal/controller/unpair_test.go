@@ -27,6 +27,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -113,9 +114,9 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		Expect(k8sClient.Delete(ctx, pod, client.GracePeriodSeconds(0))).To(Succeed())
 		scale(name, 0)
 	}
-	ready := func(name, owner string) {
+	ready := func(name, owner string, more ...func(*vdiv1alpha1.VdiInstance)) {
 		GinkgoHelper()
-		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+		vdi := &vdiv1alpha1.VdiInstance{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
 			Spec: vdiv1alpha1.VdiInstanceSpec{
 				Image: testImage, Owner: owner,
@@ -125,11 +126,33 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 					Host:            "desk.example.org",
 				},
 			},
-		})).To(Succeed())
+		}
+		for _, change := range more {
+			change(vdi)
+		}
+		Expect(k8sClient.Create(ctx, vdi)).To(Succeed())
 		pass(name)
 		startPod(name)
 		pass(name)
 		Expect(desktop(name).Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
+	}
+	adminSecret := func(name string) *corev1.Secret {
+		GinkgoHelper()
+		secret := &corev1.Secret{}
+		Expect(k8sClient.Get(ctx, key(name+"-sunshine-admin"), secret)).To(Succeed())
+		return secret
+	}
+	// As a crash leaves the Secret: a pending password beside the current.
+	pendingLeft := func(name, password string) {
+		GinkgoHelper()
+		secret := adminSecret(name)
+		secret.Data[adminPendingKey] = []byte(password)
+		Expect(k8sClient.Update(ctx, secret)).To(Succeed())
+	}
+	refused := func(password string) {
+		GinkgoHelper()
+		_, err := fake.as(password).PairedClients(ctx)
+		Expect(errors.Is(err, sunshine.ErrUnauthorized)).To(BeTrue(), "Sunshine takes %q", password)
 	}
 	pair := func(name, owner string) {
 		GinkgoHelper()
@@ -146,7 +169,7 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
 				return &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}, nil
 			},
-			AdminClient: func(string, int32, string, string) PairingClient { return fake },
+			AdminClient: func(_ string, _ int32, _, password string) PairingClient { return fake.as(password) },
 		}
 	})
 	BeforeEach(func() {
@@ -171,7 +194,7 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		set("handover", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-bob" })
 		fake.calls = nil
 		result := pass("handover")
-		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed"}))
+		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
 		Expect(fake.paired).To(BeEmpty())
 		d := desktop("handover")
 		Expect(d.Status.ClientsOf).To(Equal("ua-bob"))
@@ -272,7 +295,7 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 		Expect(closed("parked")).To(BeTrue())
 		startPod("parked")
 		pass("parked")
-		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed"}))
+		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
 		Expect(opened("parked")).To(BeTrue())
 		Expect(desktop("parked").Status.ClientsOf).To(Equal("ua-gus"))
 	})
@@ -301,8 +324,105 @@ var _ = Describe("Unpairing on an owner change", Ordered, func() {
 
 		fake.calls = nil
 		pass("race")
-		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed"}))
+		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
 		Expect(fake.paired).To(BeEmpty())
 		Expect(desktop("race").Status.ClientsOf).To(Equal("ua-ivy"))
+	})
+
+	It("changes the admin password a former owner could read, before reopening", func() {
+		watched = "rotated"
+		// The web UI published: the owner Role reads the admin Secret.
+		ready("rotated", "ua-lou", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Expose.WebUI = ptr.To(true) })
+		old := string(adminSecret("rotated").Data[adminPasswordKey])
+		fake.password = old
+		lou := userClient("ua-lou")
+		Eventually(func() error {
+			return lou.Get(ctx, key("rotated-sunshine-admin"), &corev1.Secret{})
+		}, "20s", "200ms").Should(Succeed())
+
+		set("rotated", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-max" })
+		fake.calls = nil
+		pass("rotated")
+		Expect(fake.calls).To(Equal([]string{"close:closed", "unpair:closed", "list:closed", "password:closed"}))
+		secret := adminSecret("rotated")
+		now := string(secret.Data[adminPasswordKey])
+		Expect(now).NotTo(Equal(old))
+		Expect(secret.Data).NotTo(HaveKey(adminPendingKey))
+		Expect(fake.password).To(Equal(now))
+		refused(old)
+		Expect(desktop("rotated").Status.ClientsOf).To(Equal("ua-max"))
+		// Revoked with the change, before the new password existed.
+		Eventually(func() error {
+			return lou.Get(ctx, key("rotated-sunshine-admin"), &corev1.Secret{})
+		}, "20s", "200ms").Should(WithTransform(apierrors.IsForbidden, BeTrue()))
+	})
+
+	It("reuses a pending password Sunshine never got, after a crash", func() {
+		watched = "crash-before"
+		ready("crash-before", "ua-ned")
+		old := string(adminSecret("crash-before").Data[adminPasswordKey])
+		fake.password = old
+		set("crash-before", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-ola" })
+		// The pending password is stored, and Sunshine never gets it.
+		fake.changeErr = errors.New("connection reset")
+		pass("crash-before")
+		secret := adminSecret("crash-before")
+		Expect(string(secret.Data[adminPasswordKey])).To(Equal(old))
+		pending := string(secret.Data[adminPendingKey])
+		Expect(pending).NotTo(BeEmpty())
+		Expect(fake.password).To(Equal(old))
+		Expect(closed("crash-before")).To(BeTrue())
+		Expect(desktop("crash-before").Status.ClientsOf).To(Equal("ua-ned"))
+
+		fake.changeErr = nil
+		pass("crash-before")
+		secret = adminSecret("crash-before")
+		Expect(string(secret.Data[adminPasswordKey])).To(Equal(pending))
+		Expect(secret.Data).NotTo(HaveKey(adminPendingKey))
+		Expect(fake.password).To(Equal(pending))
+		refused(old)
+		Expect(desktop("crash-before").Status.ClientsOf).To(Equal("ua-ola"))
+		Expect(opened("crash-before")).To(BeTrue())
+	})
+
+	It("takes up a pending password Sunshine got before the Secret did, mid unpair", func() {
+		watched = "crash-after"
+		ready("crash-after", "ua-pia")
+		old := string(adminSecret("crash-after").Data[adminPasswordKey])
+		pendingLeft("crash-after", "sunshine-has-it")
+		fake.password = "sunshine-has-it"
+		set("crash-after", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-quinn" })
+		pass("crash-after")
+		secret := adminSecret("crash-after")
+		Expect(secret.Data).NotTo(HaveKey(adminPendingKey))
+		// Taken up, then changed again: the unpair goes on with it.
+		Expect(string(secret.Data[adminPasswordKey])).To(Equal(fake.password))
+		refused(old)
+		Expect(desktop("crash-after").Status.ClientsOf).To(Equal("ua-quinn"))
+		Expect(opened("crash-after")).To(BeTrue())
+	})
+
+	It("settles a pending password on a pass with no unpair", func() {
+		watched = "settled"
+		ready("settled", "ua-rex")
+		old := string(adminSecret("settled").Data[adminPasswordKey])
+		// Sunshine got it, the Secret did not: taken up.
+		pendingLeft("settled", "sunshine-has-it")
+		fake.password = "sunshine-has-it"
+		fake.calls = nil
+		pass("settled")
+		secret := adminSecret("settled")
+		Expect(string(secret.Data[adminPasswordKey])).To(Equal("sunshine-has-it"))
+		Expect(secret.Data).NotTo(HaveKey(adminPendingKey))
+		Expect(fake.calls).NotTo(ContainElement(HavePrefix("unpair")))
+
+		// Sunshine never got it, and no unpair wants it: dropped.
+		pendingLeft("settled", "never-sent")
+		pass("settled")
+		secret = adminSecret("settled")
+		Expect(string(secret.Data[adminPasswordKey])).To(Equal("sunshine-has-it"))
+		Expect(secret.Data).NotTo(HaveKey(adminPendingKey))
+		Expect(fake.password).To(Equal("sunshine-has-it"))
+		refused(old)
 	})
 })
