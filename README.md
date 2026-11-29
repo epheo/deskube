@@ -523,7 +523,7 @@ another person gets a new desktop, under another name in git, with a
 fresh home.
 A desktop made again under the name of one deleted with orphans takes
 both bindings from the former owner on its first pass, even a pass a
-missing class ends. Bindings a manager before 2026-11-08 left
+refused home or a missing class ends. Bindings a manager before 2026-11-08 left
 unlabeled included: until its first full pass, a desktop reads both
 names past the cache.
 
@@ -539,28 +539,32 @@ none.
 
 Sunshine keeps the clients it paired in the home. Unremoved, they
 stream and control the owner's sessions.
-An owner is set once, so a home holds clients its owner did not pair
-in two cases alone:
 
-- a first owner, on a desktop no owner had, a warm one say, where an
-  admin paired clients by hand, through the web UI;
-- a desktop made again under the name of one deleted with orphans,
-  which adopts its home, and the former owner's clients in it.
+A first owner, on a desktop no owner had, a warm one say, may find
+clients an admin paired by hand, through the web UI. Sunshine's client
+list comes first:
+
+- None: `status.clientsOf` takes the owner's mark at once, and the desktop
+  never closes. A warm desktop's bind stays instant.
+- Any: `status.clientsOf` takes `before-owner`, the desktop closes, and
+  they go as below.
+- Sunshine away: closed until it runs and the list is read.
+
+A new desktop, whose Sunshine never ran, takes its owner as is.
+A pool never moves a desktop from one person to another: it gives the
+desktop back, home included.
 
 `status.clientsOf` marks whose clients Sunshine holds: a hash keyed in
 the admin Secret, not the name, as the owner, every viewer of the
-namespace and Argo CD viewers read it. `before-owner` marks clients paired before a first owner. The key
-changes with the password, so an owner who noted a former mark cannot
-test names against it. No condition or message names the former owner
-either. While it marks another than `spec.owner`:
+namespace and Argo CD viewers read it. No condition or message names
+anyone. While it marks another than `spec.owner`:
 
 - from the pass that sees it, even one a missing class ends, the
   NetworkPolicy admits the manager alone: no client reaches Sunshine;
 - once Sunshine answers, the operator closes the app, which ends every
   stream, unpairs every client, and lists them to check none is left;
-- still closed, it changes Sunshine's admin password, which a former
-  owner may have read with the web UI on, and their Role is gone by
-  then;
+- still closed, it changes Sunshine's admin password, which whoever
+  paired them may have read with the web UI on;
 - then it restarts the pod, session or not, once per unpair: programs
   started through those clients run on as the desktop user until it
   goes. The new pod copies the app list again, writes Sunshine's
@@ -569,8 +573,8 @@ either. While it marks another than `spec.owner`:
   lists no client, `status.clientsOf` takes the owner's mark, and the
   desktop reopens;
 - meanwhile Ready is False, and the condition UnpairPending says why;
-- the owner's VdiPairing waits, saying the former owner's clients are
-  being removed;
+- the owner's VdiPairing waits, saying every paired client is being
+  removed;
 - the owner reads the admin Secret, web UI on, only once it reopens;
 - a failure retries, the desktop closed;
 - a stopped desktop stays closed until it runs and the unpair is done.
@@ -581,28 +585,37 @@ same write. A crash in between leaves both in the Secret; a pass that
 finds Sunshine refusing `password` tries `pending`, and the Secret
 takes it.
 
-A first owner gets Sunshine's client list first.
-
-- None: `status.clientsOf` takes the owner's mark at once, and the desktop
-  never closes. A warm desktop's bind stays instant.
-- Any: `status.clientsOf` takes `before-owner`, the desktop closes, and
-  they go as above, password and restart included.
-- Sunshine away: closed until it runs and the list is read.
-
-A new desktop, whose Sunshine never ran, takes its owner as is.
-A pool never moves a desktop from one person to another: it gives the
-desktop back, home included.
-
-A desktop deleted with orphans leaves its home, and Sunshine's state
-in it, to the next desktop of its name. The home carries the same
-mark: whoever may read the namespace's volumes reads it. The desktop
-that adopts it keeps it for the same owner, and unpairs as above for
-another, or when the key is gone. A home with no mark is listed first.
-Until it has a window, a desktop closing to former clients admits
-nothing at all: an orphaned pod may still run.
+Deleting the admin Secret unpairs the owner's clients: the operator
+makes a new one, with a new password and key, so the mark changes.
+Sunshine refuses the new password; the operator restarts the pod once,
+on it, and the unpair runs as above. The owner then pairs again.
 
 The admin password is mounted as one file, by subPath: the kubelet
 never refreshes it, so a changed password reaches no running program.
+
+### A desktop made again under its name
+
+A desktop deleted with orphans leaves its home to the next desktop of
+its name: Sunshine's state, and the former owner's files, autostart
+entries and user units, which would run in the next owner's session.
+The home carries the owner's mark: whoever may read the namespace's
+volumes reads it.
+
+- Made again for the same owner, the desktop takes the home back: no
+  unpair, no restart.
+- For anyone else, for no owner, or once the admin Secret, and the
+  mark's key with it, is gone: refused. The desktop stays closed,
+  admitting nothing, a former pod still on the home included. It
+  makes no Deployment, and leaves the home and the admin Secret as
+  they are. PodReady, reason HomeRefused, and Phase Failed say what
+  to do: delete the home, and the former desktop's Deployment if it
+  still mounts it, for a fresh home; or make the desktop again for its
+  owner.
+- Unmarked, from a desktop with no owner or from before marks: taken,
+  its clients listed first when the desktop has an owner.
+
+With a fresh home, the admin Secret a former desktop left gets a new
+password and key.
 
 ### Who may name an owner
 
@@ -773,7 +786,8 @@ container without capabilities by `hack/seccomp/flatten.py`.
 `status.phase` is Provisioning, Starting, Ready, Stopping, Stopped, or Failed.
 Conditions: PodReady, NetworkReady, StreamingReady, Ready. PodReady
 carries the kubelet's reason when a desktop does not start.
-UnpairPending is True while clients its owner did not pair are removed.
+UnpairPending is True while clients not known to be the owner's are
+removed.
 `status.sessionState` is `free` or `busy`, read from Sunshine.
 `status.webUI` is the URL of Sunshine's web UI while it is published,
 empty otherwise.
@@ -868,6 +882,14 @@ Desktops keep the owner they have.
 The API refuses to change or remove a set `spec.owner`, to anyone. A
 GitOps tool that applies another owner to a desktop gets that refusal:
 give the new owner a desktop under another name instead.
+A home a desktop deleted with orphans left before the upgrade has no
+mark: a desktop made again under its name takes it, and lists its
+clients first when it has an owner. Its files stay: if it was another
+person's, delete it first.
+A desktop with an owner that took such a home before the upgrade has
+it with no controller and no mark: at the upgrade it lists its
+clients, and unpairs them, password and restart included, when there
+are any. The files stay.
 
 ## Upgrading to claims on declared desktops
 
