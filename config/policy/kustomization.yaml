@@ -17,3 +17,5 @@ resources:
 - vdipairing_requester_binding.yaml
 - pod_instance_label.yaml
 - pod_instance_label_binding.yaml
+- vdidoor_author.yaml
+- vdidoor_author_binding.yaml

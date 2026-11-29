@@ -1,0 +1,101 @@
+# The manager runs each door with its own rights: a Deployment, a
+# ServiceAccount, a Secret and a Service in spec.namespace, the client
+# Secrets and CAs the spec names mounted there, and RoleBindings of the
+# door's reader role in every namespace it serves. Unchecked, the right
+# to write a VdiDoor was the right to have the manager do all that in
+# any namespace, kube-system included, and to post a Secret of that
+# namespace to an issuer of one's own: the manager as a confused deputy.
+# Whoever sets or changes a door's spec is asked what doing it by hand
+# would take.
+# The served namespaces are asked cluster wide, not one by one: CEL
+# allows two authorizer checks per expression, about thirty a policy.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vdidoor-author
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["vdi.desku.be"]
+      apiVersions: ["*"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["vdidoors"]
+  # The garbage collector takes its finalizer off a door deleted in the
+  # foreground, and holds none of this: only a spec written is asked.
+  matchConditions:
+  - name: spec-written
+    expression: request.operation == 'CREATE' || object.spec != oldObject.spec
+  variables:
+  - name: home
+    expression: object.spec.namespace
+  - name: oauthSecret
+    expression: object.spec.?oauth.?clientSecret.?name.orValue('')
+  - name: oauthCA
+    expression: object.spec.?oauth.?ca.?name.orValue('')
+  - name: oidcSecret
+    expression: object.spec.?oidc.?clientSecret.?name.orValue('')
+  - name: oidcCA
+    expression: object.spec.?oidc.?ca.?name.orValue('')
+  validations:
+  - expression: >-
+      authorizer.group('apps').resource('deployments').namespace(variables.home).check('create').allowed()
+    messageExpression: "'only who may create Deployments in ' + variables.home + ' may run a door there'"
+    reason: Forbidden
+  - expression: >-
+      authorizer.group('').resource('serviceaccounts').namespace(variables.home).check('create').allowed()
+    messageExpression: "'only who may create ServiceAccounts in ' + variables.home + ' may run a door there'"
+    reason: Forbidden
+  - expression: >-
+      authorizer.group('').resource('services').namespace(variables.home).check('create').allowed()
+    messageExpression: "'only who may create Services in ' + variables.home + ' may run a door there'"
+    reason: Forbidden
+  - expression: >-
+      authorizer.group('').resource('secrets').namespace(variables.home).check('create').allowed()
+    messageExpression: "'only who may create Secrets in ' + variables.home + ' may run a door there'"
+    reason: Forbidden
+  # Mounted in the door's pod, and the client secret posted to the
+  # issuer the spec names.
+  - expression: >-
+      variables.oauthSecret == '' || authorizer.group('').resource('secrets')
+      .namespace(variables.home).name(variables.oauthSecret).check('get').allowed()
+    messageExpression: "'only who may get Secret ' + variables.home + '/' + variables.oauthSecret + ' may name it'"
+    reason: Forbidden
+  - expression: >-
+      variables.oidcSecret == '' || authorizer.group('').resource('secrets')
+      .namespace(variables.home).name(variables.oidcSecret).check('get').allowed()
+    messageExpression: "'only who may get Secret ' + variables.home + '/' + variables.oidcSecret + ' may name it'"
+    reason: Forbidden
+  - expression: >-
+      variables.oauthCA == '' || authorizer.group('').resource('configmaps')
+      .namespace(variables.home).name(variables.oauthCA).check('get').allowed()
+    messageExpression: "'only who may get ConfigMap ' + variables.home + '/' + variables.oauthCA + ' may name it'"
+    reason: Forbidden
+  - expression: >-
+      variables.oidcCA == '' || authorizer.group('').resource('configmaps')
+      .namespace(variables.home).name(variables.oidcCA).check('get').allowed()
+    messageExpression: "'only who may get ConfigMap ' + variables.home + '/' + variables.oidcCA + ' may name it'"
+    reason: Forbidden
+  # The bindings in the served namespaces: what RBAC asks of whoever
+  # makes one, create on rolebindings and every rule of its role.
+  # One check per rule of config/rbac/door_reader_role.yaml.
+  # internal/controller/door_policy_test.go fails when the two differ.
+  - expression: >-
+      authorizer.group('rbac.authorization.k8s.io').resource('rolebindings').check('create').allowed()
+    message: only who may create RoleBindings in every namespace may name the namespaces a door serves
+    reason: Forbidden
+  - expression: >-
+      authorizer.group('vdi.desku.be').resource('vdipools').check('list').allowed() &&
+      authorizer.group('vdi.desku.be').resource('vdipools').check('watch').allowed()
+    message: a door reads every pool it serves, only who may list and watch them in every namespace may run one
+    reason: Forbidden
+  - expression: >-
+      authorizer.group('vdi.desku.be').resource('vdiclaims').check('list').allowed() &&
+      authorizer.group('vdi.desku.be').resource('vdiclaims').check('watch').allowed()
+    message: a door reads every claim it serves, only who may list and watch them in every namespace may run one
+    reason: Forbidden
+  - expression: >-
+      authorizer.group('vdi.desku.be').resource('vdiinstances').check('list').allowed() &&
+      authorizer.group('vdi.desku.be').resource('vdiinstances').check('watch').allowed()
+    message: a door reads every desktop it serves, only who may list and watch them in every namespace may run one
+    reason: Forbidden
