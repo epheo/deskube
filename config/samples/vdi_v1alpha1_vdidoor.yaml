@@ -13,10 +13,8 @@ spec:
   # there, with a Route, an HTTPRoute or an Ingress.
   publicURL: https://desks.example.com
   # OpenShift's sign-in: an OAuthClient deskube-door whose redirect URI
-  # is https://desks.example.com/auth/callback, its secret in a Secret
+  # is https://desks.example.com/auth/callback. It needs no secret: PKCE
+  # binds each code. With one, clientSecret names its key in a Secret
   # of deskube-door.
   oauth:
     clientID: deskube-door
-    clientSecret:
-      name: deskube-door-oauth
-      key: secret

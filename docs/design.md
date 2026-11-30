@@ -1779,6 +1779,26 @@ none. RBAC and the policies of `config/policy` decide, as for `oc`.
 - Token, OAuth code flow or OIDC code flow: only how the token is had
   differs. Each ends in a SelfSubjectReview, as the token, and a
   session.
+- A client with no secret is public: PKCE binds each code to the
+  sign-in that asked for it. On OpenShift the door's OAuthClient holds
+  none:
+
+      OAuthClient deskube-door, no secret field:
+        redirectURIs: [https://desks.example.com/auth/callback]
+        grantMethod:  auto
+
+- OpenShift's OAuth server, osin, takes no token request without
+  client authentication: `client_id` alone answered 400
+  `invalid_request` at every sign-in. A public OAuthClient presents an
+  empty secret in a Basic header, and osin matches it to the empty one
+  the client holds. `oc login --web` does the same.
+- Basic, not an empty `client_secret` field: osin reads the field only
+  with AllowClientSecretInParams, the header always.
+- An OIDC public client sends `client_id` alone, RFC 6749 2.3.1: an
+  issuer may refuse an empty secret.
+- A client with a secret sends it in Basic, either flow.
+- The style is set, never probed: a retry in the other style would
+  present a single-use code or refresh token twice.
 - SelfSubjectReview, not TokenReview: the token asks who it is, so the
   door's account needs nothing cluster wide, and its manager no
   ClusterRoleBinding to make. A refused token answers 401. GA since

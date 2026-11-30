@@ -957,7 +957,6 @@ A VdiDoor runs one, see Doors:
       publicURL: https://desks.example.com
       oauth:
         clientID: deskube-door
-        clientSecret: {name: deskube-door-oauth, key: secret}
 
 In `spec.namespace` the operator makes, each named after the door:
 
@@ -1005,8 +1004,7 @@ Any of three ways, each on by its fields of the VdiDoor, or by the
 door's flags:
 
 - OpenShift, `oauth`: an OAuthClient whose redirect URI is
-  `<publicURL>/auth/callback`, its `clientID`, and its secret as
-  `clientSecret`, a key of a Secret in the door's namespace. The door
+  `<publicURL>/auth/callback`, and its name as `clientID`. The door
   finds the OAuth server in the apiserver's
   `/.well-known/oauth-authorization-server`. `ca`, a key of a ConfigMap
   there, trusts the oauth route's signer. Scopes `user:full`.
@@ -1020,6 +1018,25 @@ door's flags:
   cheapest thing to spray.
 
 A flow needs `publicURL`: it comes back there.
+
+On OpenShift the door's OAuthClient needs no secret:
+
+    apiVersion: oauth.openshift.io/v1
+    kind: OAuthClient
+    metadata:
+      name: deskube-door
+    redirectURIs: [https://desks.example.com/auth/callback]
+    grantMethod: auto
+
+- A public client: PKCE binds each code to the browser that asked for
+  it.
+- The door presents the empty secret in a Basic header, as `oc login
+  --web` does: OpenShift's OAuth server answers a token request with no
+  client authentication 400 `invalid_request`.
+- A secret works too: the OAuthClient's `secret`, and `clientSecret`, a
+  key of a Secret in the door's namespace.
+- `grantMethod: prompt` asks each person to grant the door `user:full`
+  first.
 
 The cluster says who a token is: the token itself asks, by a
 SelfSubjectReview, which every signed-in user may make, and one the
