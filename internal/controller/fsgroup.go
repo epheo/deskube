@@ -183,8 +183,8 @@ func groupID(s string) (int64, error) {
 }
 
 // keepNamespaceGroups is the namespaces' cache transform: a cluster has
-// many, and the manager reads two annotations of each. Anything else
-// read from a cached namespace is missing.
+// many. Every label stays, as a selector may name any; of the
+// annotations, the groups alone.
 func keepNamespaceGroups(in any) (any, error) {
 	obj, err := meta.Accessor(in)
 	if err != nil {
@@ -197,7 +197,6 @@ func keepNamespaceGroups(in any) (any, error) {
 		}
 	}
 	obj.SetAnnotations(kept)
-	obj.SetLabels(nil)
 	obj.SetManagedFields(nil)
 	return in, nil
 }
