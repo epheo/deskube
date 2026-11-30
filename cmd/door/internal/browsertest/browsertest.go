@@ -137,14 +137,26 @@ func (b *Browser) read(from *os.File) {
 // Call sends method to the tab and decodes its answer into out.
 func (b *Browser) Call(t testing.TB, method string, params map[string]any, out any) {
 	t.Helper()
+	b.send(t, b.session, method, params, out)
+}
+
+// Root sends method to the browser itself, as Browser.grantPermissions
+// needs.
+func (b *Browser) Root(t testing.TB, method string, params map[string]any, out any) {
+	t.Helper()
+	b.send(t, "", method, params, out)
+}
+
+func (b *Browser) send(t testing.TB, session, method string, params map[string]any, out any) {
+	t.Helper()
 	b.mu.Lock()
 	b.next++
 	id := b.next
 	ch := make(chan json.RawMessage, 1)
 	b.waiting[id] = ch
 	msg := map[string]any{"id": id, "method": method, "params": params}
-	if b.session != "" {
-		msg["sessionId"] = b.session
+	if session != "" {
+		msg["sessionId"] = session
 	}
 	raw, _ := json.Marshal(msg)
 	_, err := b.w.Write(append(raw, 0))
@@ -167,13 +179,62 @@ func (b *Browser) Call(t testing.TB, method string, params map[string]any, out a
 // Eval runs script in the page, past its CSP: as a person's clicks are.
 func (b *Browser) Eval(t testing.TB, script string) string {
 	t.Helper()
+	return b.eval(t, script, false)
+}
+
+// Await is Eval of a script whose value is a promise, settled.
+func (b *Browser) Await(t testing.TB, script string) string {
+	t.Helper()
+	return b.eval(t, script, true)
+}
+
+func (b *Browser) eval(t testing.TB, script string, await bool) string {
+	t.Helper()
 	var res struct {
 		Result struct {
 			Value any `json:"value"`
 		} `json:"result"`
+		Exception *struct {
+			Text string `json:"text"`
+		} `json:"exceptionDetails"`
 	}
-	b.Call(t, "Runtime.evaluate", map[string]any{"expression": script, "returnByValue": true}, &res)
+	b.Call(t, "Runtime.evaluate", map[string]any{
+		"expression": script, "returnByValue": true, "awaitPromise": await,
+	}, &res)
+	if await && res.Exception != nil {
+		return "error: " + res.Exception.Text
+	}
 	return fmt.Sprint(res.Result.Value)
+}
+
+// Click presses and releases the mouse on the element selector names,
+// as a person does: the page gets a click it may act on as theirs.
+func (b *Browser) Click(t testing.TB, selector string) {
+	t.Helper()
+	var box struct {
+		Result struct {
+			Value []float64 `json:"value"`
+		} `json:"result"`
+	}
+	b.Call(t, "Runtime.evaluate", map[string]any{
+		"expression": `(() => { const e = document.querySelector(` + quote(selector) + `);
+			if (!e || e.hidden) { return []; }
+			const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`,
+		"returnByValue": true,
+	}, &box)
+	if len(box.Result.Value) != 2 {
+		t.Fatalf("no %s to click", selector)
+	}
+	for _, kind := range []string{"mousePressed", "mouseReleased"} {
+		b.Call(t, "Input.dispatchMouseEvent", map[string]any{
+			"type": kind, "x": box.Result.Value[0], "y": box.Result.Value[1], "button": "left", "clickCount": 1,
+		}, nil)
+	}
+}
+
+func quote(s string) string {
+	q, _ := json.Marshal(s)
+	return string(q)
 }
 
 // Until waits for the page's text to hold want, and returns it.

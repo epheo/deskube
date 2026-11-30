@@ -69,20 +69,34 @@ func (e bridgeError) Error() string { return string(e) }
 // the namespace could turn it into an ExternalName, and the door would
 // carry its people's sessions there.
 func Address(slice *discoveryv1.EndpointSlice, v *vdiv1alpha1.VdiInstance) (string, error) {
+	return endpoint(slice, v, vdiv1alpha1.BridgePortName, vdiv1alpha1.BridgePort)
+}
+
+// ClipboardAddress is where the desktop's clipboard agent listens: the
+// same slice's endpoint, at its port clipboard.
+func ClipboardAddress(slice *discoveryv1.EndpointSlice, v *vdiv1alpha1.VdiInstance) (string, error) {
+	return endpoint(slice, v, vdiv1alpha1.ClipboardPortName, vdiv1alpha1.ClipboardPort)
+}
+
+// endpoint is a ready address of the slice, at the port of that name and
+// number.
+func endpoint(slice *discoveryv1.EndpointSlice, v *vdiv1alpha1.VdiInstance, name string, want int32) (string, error) {
 	ref := metav1.GetControllerOf(slice)
 	if ref == nil || ref.Kind != "VdiInstance" || ref.UID != v.UID ||
 		slice.Labels[discoveryv1.LabelServiceName] != v.Status.Bridge ||
 		slice.Labels[discoveryv1.LabelManagedBy] != sliceManager {
 		return "", errNoEndpoints
 	}
-	// As the manager writes it: an address of the pod, and the bridge's
-	// one port, TCP. An FQDN endpoint would name anywhere.
+	// As the manager writes it: an address of the pod, and the port of
+	// its Service by name and number, TCP. An FQDN endpoint would name
+	// anywhere.
 	if slice.AddressType != discoveryv1.AddressTypeIPv4 && slice.AddressType != discoveryv1.AddressTypeIPv6 {
 		return "", errNoEndpoints
 	}
 	port := int32(0)
 	for _, p := range slice.Ports {
-		if p.Port != nil && *p.Port == vdiv1alpha1.BridgePort && (p.Protocol == nil || *p.Protocol == corev1.ProtocolTCP) {
+		if p.Name != nil && *p.Name == name && p.Port != nil && *p.Port == want &&
+			(p.Protocol == nil || *p.Protocol == corev1.ProtocolTCP) {
 			port = *p.Port
 		}
 	}

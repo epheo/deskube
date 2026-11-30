@@ -1,6 +1,6 @@
 {{template "head-start" .}}<title>{{.Status.Desktop}} - {{.Title}}</title>
 {{template "head-end" .}}
-<body data-page="player" data-grant="{{.ID}}" class="playing">
+<body data-page="player" data-grant="{{.ID}}" data-ns="{{.Status.Namespace}}" data-desktop="{{.Status.Desktop}}" class="playing">
 <header class="bar slim">
   <a class="brand" href="/"><span class="mark" aria-hidden="true"></span>{{.Title}}</a>
   <span class="dim">/</span>
@@ -9,6 +9,9 @@
   <strong>{{.Status.Desktop}}</strong>
   <span class="pill info" id="state">{{if eq .Status.State "pairing"}}Pairing{{else if eq .Status.State "ready"}}Ready{{else}}Ended{{end}}</span>
   <span class="grow"></span>
+  {{if .Card}}{{if .Card.Clipboard}}<span class="dim" id="clip-said" role="status"></span>
+  <button class="quiet small" type="button" id="paste">Paste into desktop</button>
+  <button class="quiet small" type="button" id="copy">Copy from desktop</button>{{end}}{{end}}
   <button class="quiet small" type="button" id="fullscreen">Full screen</button>
   <button class="quiet small" type="button" id="leave">Leave</button>
   {{if .Card}}{{if .Card.Stop}}<form method="post" action="/desktops/stop">

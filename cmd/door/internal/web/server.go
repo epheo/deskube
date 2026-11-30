@@ -84,6 +84,9 @@ type Server struct {
 	play http.Handler
 }
 
+// unreachable is what a failure the person cannot act on says.
+const unreachable = "The door could not reach the cluster. Try again in a moment."
+
 // keyWhy is where a script's answer says what went wrong.
 const keyWhy = "why"
 
@@ -119,6 +122,7 @@ func New(cfg Config) (*Server, error) {
 	m.HandleFunc("POST /desktops/{act}", s.form(s.act))
 	m.HandleFunc("GET /player/{id}", s.page(s.player))
 	m.HandleFunc("POST /api/play/{id}/{verb}", s.api(s.playAPI))
+	m.HandleFunc("POST "+clipboardPrefix+"{ns}/{name}/{verb}", s.api(s.clipboardAPI))
 	m.HandleFunc("POST /signout", s.form(s.signOut))
 
 	m.HandleFunc("GET /signin", s.signIn)
@@ -168,6 +172,11 @@ func (s *Server) readForm(w http.ResponseWriter, r *http.Request) bool {
 	if !auth.HasCookie(r) {
 		http.Error(w, "Sign in from the door's own page.", http.StatusForbidden)
 		return false
+	}
+	if strings.HasPrefix(r.URL.Path, clipboardPrefix) {
+		// Text, not a form: bounded as the clipboard is, and never parsed.
+		r.Body = http.MaxBytesReader(w, r.Body, play.MaxClipboard)
+		return true
 	}
 	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); strings.HasPrefix(mt, "multipart/") {
 		http.Error(w, "The door takes no multipart form.", http.StatusUnsupportedMediaType)
@@ -370,7 +379,7 @@ type problem struct {
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, sess *auth.Session, err error) {
 	var held desks.ErrHeld
 	var refusal desks.Refusal
-	code, msg := http.StatusInternalServerError, "The door could not reach the cluster. Try again in a moment."
+	code, msg := http.StatusInternalServerError, unreachable
 	switch {
 	case errors.Is(err, desks.ErrUnauthorized):
 		s.cfg.Store.End(sess, auth.Rejected)

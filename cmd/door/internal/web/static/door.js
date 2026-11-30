@@ -1,6 +1,7 @@
 // The door's only script: it refreshes the desktops list, keeps the
-// player's link alive, and says why a stream ended. Every page works
-// without it but the player.
+// player's link alive, says why a stream ended, and moves text between
+// the person's clipboard and their desktop's. Every page works without
+// it but the player.
 (function () {
   'use strict';
   var meta = document.querySelector('meta[name="door-csrf"]');
@@ -60,11 +61,19 @@
   var ends = document.getElementById('ends');
   var timer = null;
   var labels = { pairing: 'Pairing', ready: 'Ready', ended: 'Ended' };
+  var paste = document.getElementById('paste');
+  var copy = document.getElementById('copy');
+  var said = document.getElementById('clip-said');
 
   function ended(why, signIn) {
     clearInterval(timer);
     screen.removeAttribute('src');
     screen.hidden = true;
+    [paste, copy, said].forEach(function (el) {
+      if (el) {
+        el.hidden = true;
+      }
+    });
     note.hidden = false;
     noteText.textContent = why;
     acts.hidden = false;
@@ -151,5 +160,110 @@
       location.href = '/';
     });
   });
+
+  // The text goes between the person's clipboard and the door's API
+  // alone: never to the frame, by message or address.
+  var clipPath = '/api/clipboard/' + encodeURIComponent(body.dataset.ns) + '/' +
+    encodeURIComponent(body.dataset.desktop) + '/';
+  var words = {
+    door: 'The door does not answer. Try again.',
+    read: 'The browser did not let the door read your clipboard.',
+    write: 'The browser did not let the door write your clipboard.',
+    none: 'Your clipboard holds no text.',
+    empty: 'The desktop\'s clipboard is empty.'
+  };
+
+  function tell(text) {
+    said.textContent = text;
+  }
+
+  function clip(verb, text) {
+    var headers = { 'X-Door-CSRF': csrf };
+    var init = { method: 'POST', credentials: 'same-origin', headers: headers };
+    if (verb === 'set') {
+      headers['Content-Type'] = 'text/plain; charset=utf-8';
+      init.body = text;
+    }
+    return fetch(clipPath + verb, init);
+  }
+
+  function refusal(r) {
+    return r.json().then(function (j) {
+      return j.why || words.door;
+    }, function () {
+      return words.door;
+    });
+  }
+
+  if (paste) {
+    paste.addEventListener('click', function () {
+      tell('');
+      if (!navigator.clipboard || !navigator.clipboard.readText) {
+        tell(words.read);
+        return;
+      }
+      navigator.clipboard.readText().then(function (text) {
+        if (!text) {
+          tell(words.none);
+          return;
+        }
+        return clip('set', text).then(function (r) {
+          if (r.ok) {
+            tell('Sent to the desktop. Press Ctrl+V there to paste.');
+            return;
+          }
+          return refusal(r).then(tell);
+        }, function () {
+          tell(words.door);
+        });
+      }, function () {
+        tell(words.read);
+      });
+    });
+  }
+
+  if (copy) {
+    copy.addEventListener('click', function () {
+      tell('');
+      var text = clip('read').then(function (r) {
+        if (r.status === 204) {
+          throw words.empty;
+        }
+        if (!r.ok) {
+          return refusal(r).then(function (why) {
+            throw why;
+          });
+        }
+        return r.text();
+      }, function () {
+        throw words.door;
+      });
+      // Written within the click, the text to come: a browser lets a page
+      // write the clipboard only while the click is fresh.
+      var wrote;
+      if (window.ClipboardItem && navigator.clipboard && navigator.clipboard.write) {
+        wrote = navigator.clipboard.write([new ClipboardItem({
+          'text/plain': text.then(function (t) {
+            return new Blob([t], { type: 'text/plain' });
+          })
+        })]);
+      } else if (navigator.clipboard && navigator.clipboard.writeText) {
+        wrote = text.then(function (t) {
+          return navigator.clipboard.writeText(t);
+        });
+      } else {
+        wrote = Promise.reject(new Error('no clipboard'));
+      }
+      wrote.then(function () {
+        tell('Copied from the desktop.');
+      }, function () {
+        text.then(function () {
+          tell(words.write);
+        }, function (why) {
+          tell(typeof why === 'string' ? why : words.door);
+        });
+      });
+    });
+  }
   keep();
 })();
