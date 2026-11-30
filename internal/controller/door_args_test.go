@@ -114,7 +114,7 @@ func TestDoorOpenShiftTemplate(t *testing.T) {
 		"the OAuthClient":           {get(client, "metadata", "name"), door.Spec.OAuth.ClientID},
 		"the OAuthClient's grant":   {get(client, "grantMethod"), "auto"},
 		"the OAuthClient's secret":  {get(client, "secret"), nil},
-		"the door's selector label": {door.Spec.NamespaceSelector.MatchLabels[vdiv1alpha1.DoorLabel], door.Name},
+		"the door's selector label": {door.Spec.NamespaceSelector.MatchLabels[vdiv1alpha1.DesktopsLabel], vdiv1alpha1.DesktopsEnabled},
 	} {
 		if c.got != c.want {
 			t.Errorf("%s is %v; want %v", what, c.got, c.want)
