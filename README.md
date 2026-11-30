@@ -1062,7 +1062,11 @@ sets or changes a door's spec what doing that by hand would take:
 - get on each Secret and ConfigMap the spec names there;
 - create on RoleBindings, and list and watch on every kind the reader
   role grants, in every namespace: asked cluster wide, as CEL allows
-  two authorizer checks per expression.
+  two authorizer checks per expression;
+- create on NetworkPolicies in every namespace: each pod of
+  `spec.namespace` labeled with the door's name reaches the bridge of
+  every desktop served, which believes the user its header names. By
+  hand, letting pods in takes writing those policies.
 
 A change to anything but the spec, the garbage collector's included,
 is not asked. In practice VdiDoor is a platform admin's.

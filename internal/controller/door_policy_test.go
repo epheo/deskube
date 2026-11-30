@@ -61,7 +61,9 @@ func TestDoorPolicyAsksWhatTheReaderRoleGrants(t *testing.T) {
 	if err := readManifest(filepath.Join("..", "..", "config", "rbac", "door_reader_role.yaml"), role); err != nil {
 		t.Fatal(err)
 	}
-	granted := []string{"rbac.authorization.k8s.io/rolebindings/create"}
+	// The bindings, and the peer the desktops' policies grant the door's
+	// pods: neither is a rule of the role.
+	granted := []string{"rbac.authorization.k8s.io/rolebindings/create", "networking.k8s.io/networkpolicies/create"}
 	for _, rule := range role.Rules {
 		if len(rule.ResourceNames)+len(rule.NonResourceURLs) > 0 {
 			t.Errorf("the reader role has a rule the policy does not ask for: %+v", rule)
@@ -166,8 +168,15 @@ var _ = Describe("Door policy", Ordered, func() {
 		Eventually(func() error { return dry(door("plain", vdiv1alpha1.VdiDoorSpec{})) }, "10s").
 			Should(MatchError(ContainSubstring("only who may create RoleBindings in every namespace")))
 
-		grant("door-policy-everywhere", "", rbacv1.PolicyRule{
+		grant("door-policy-bindings", "", rbacv1.PolicyRule{
 			APIGroups: []string{"rbac.authorization.k8s.io"}, Resources: []string{"rolebindings"}, Verbs: []string{"create"},
+		})
+		// The label trick: pods of home reach every bridge served.
+		Eventually(func() error { return dry(door("plain", vdiv1alpha1.VdiDoorSpec{})) }, "10s").
+			Should(MatchError(ContainSubstring("only who may create NetworkPolicies in every namespace")))
+
+		grant("door-policy-everywhere", "", rbacv1.PolicyRule{
+			APIGroups: []string{"networking.k8s.io"}, Resources: []string{"networkpolicies"}, Verbs: []string{"create"},
 		}, rbacv1.PolicyRule{
 			APIGroups: []string{"vdi.desku.be"}, Resources: []string{"vdipools", "vdiclaims"}, Verbs: []string{"list", "watch"},
 		})
