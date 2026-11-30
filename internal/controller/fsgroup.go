@@ -24,7 +24,9 @@ import (
 	"strconv"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
@@ -50,7 +52,7 @@ const (
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch
 
 // groupsError is a namespace whose groups annotation does not parse:
-// the desktop reports it, and its pod stays as it is.
+// the desktop reports it, and its pod stays as it is, or stops.
 type groupsError struct{ msg string }
 
 func (e *groupsError) Error() string { return e.msg }
@@ -64,6 +66,25 @@ func (r *VdiInstanceReconciler) podFSGroup(
 		return desktopUID, nil
 	}
 	return r.desktopFSGroup(ctx, vdi.Namespace)
+}
+
+// scaleToZero stops the desktop's pod and changes nothing else of its
+// Deployment: the template it would write cannot be made.
+func (r *VdiInstanceReconciler) scaleToZero(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
+	dep := &appsv1.Deployment{}
+	err := r.Get(ctx, client.ObjectKey{Name: vdi.Name, Namespace: vdi.Namespace}, dep)
+	if apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !metav1.IsControlledBy(dep, vdi) || ptr.Deref(dep.Spec.Replicas, 1) == 0 {
+		return nil
+	}
+	before := dep.DeepCopy()
+	dep.Spec.Replicas = ptr.To(int32(0))
+	return r.Patch(ctx, dep, client.MergeFrom(before))
 }
 
 // deploymentReason tells a namespace's groups apart: an admin fixes them,

@@ -512,7 +512,7 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		Expect(*pod.SecurityContext.RunAsNonRoot).To(BeTrue())
 		Expect(*pod.SecurityContext.RunAsUser).To(Equal(int64(1000)))
 		Expect(*pod.SecurityContext.FSGroup).To(Equal(int64(1000)))
-		Expect(pod.SecurityContext.FSGroupChangePolicy).To(BeNil())
+		Expect(pod.SecurityContext.FSGroupChangePolicy).To(Equal(ptr.To(corev1.FSGroupChangeOnRootMismatch)))
 		// No Security Profiles Operator here and no profile named: no filter, and it says so.
 		Expect(pod.SecurityContext.SeccompProfile.Type).To(Equal(corev1.SeccompProfileTypeUnconfined))
 		filtered := meta.FindStatusCondition(carol.Status.Conditions, ConditionSeccompFiltered)

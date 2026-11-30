@@ -602,6 +602,10 @@ func (r *VdiInstanceReconciler) ensureDeployment(
 ) (dep *appsv1.Deployment, held *heldUpdate, live *sessionRead, err error) {
 	fsGroup, err := r.podFSGroup(ctx, vdi, settings)
 	if err != nil {
+		if !running {
+			// A stop never waits on the template: the pod holds a GPU share and CPU.
+			err = errors.Join(err, r.scaleToZero(ctx, vdi))
+		}
 		return nil, nil, nil, err
 	}
 	dep = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: vdi.Name, Namespace: vdi.Namespace}}
@@ -713,7 +717,6 @@ func fillPodSpec(
 		pod.HostUsers = ptr.To(false)
 		// The SCC would default to root inside the namespace.
 		psc.RunAsUser, psc.RunAsGroup, psc.FSGroup = ptr.To(desktopUID), ptr.To(desktopUID), ptr.To(desktopUID)
-		psc.FSGroupChangePolicy = nil
 	} else {
 		if pod.ServiceAccountName == sandboxAccountName(vdi) {
 			pod.ServiceAccountName, pod.DeprecatedServiceAccount = "", ""
@@ -724,9 +727,9 @@ func fillPodSpec(
 		// on plain Kubernetes, to give one.
 		psc.RunAsUser, psc.RunAsGroup = nil, nil
 		psc.FSGroup = ptr.To(fsGroup)
-		// The default, Always, walks the whole home at every start.
-		psc.FSGroupChangePolicy = ptr.To(corev1.FSGroupChangeOnRootMismatch)
 	}
+	// The default, Always, walks the whole home at every start.
+	psc.FSGroupChangePolicy = ptr.To(corev1.FSGroupChangeOnRootMismatch)
 	pod.Volumes = []corev1.Volume{
 		{Name: "home", VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: homeClaimName(vdi)},

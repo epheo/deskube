@@ -172,6 +172,7 @@ var _ = Describe("A desktop's fsGroup", Ordered, func() {
 		uidOnly = "vdi-group-uid"
 		bad     = "vdi-group-bad"
 		moved   = "vdi-group-moved"
+		stopped = "vdi-group-stop"
 	)
 	var (
 		r     *VdiInstanceReconciler
@@ -247,6 +248,7 @@ var _ = Describe("A desktop's fsGroup", Ordered, func() {
 		namespace(uidOnly, map[string]string{annotationUIDRange: "1000690000/10000"})
 		namespace(bad, map[string]string{annotationSupplementalGroups: "1000700000/ten", annotationUIDRange: "1000700000/10000"})
 		namespace(moved, groups("1000710000/10000"))
+		namespace(stopped, groups("1000730000/10000"))
 		r = &VdiInstanceReconciler{
 			Client: k8sClient, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
 			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
@@ -309,7 +311,7 @@ var _ = Describe("A desktop's fsGroup", Ordered, func() {
 		Expect(psc.RunAsUser).To(Equal(ptr.To(desktopUID)))
 		Expect(psc.RunAsGroup).To(Equal(ptr.To(desktopUID)))
 		Expect(psc.FSGroup).To(Equal(ptr.To(desktopUID)))
-		Expect(psc.FSGroupChangePolicy).To(BeNil())
+		Expect(psc.FSGroupChangePolicy).To(Equal(ptr.To(corev1.FSGroupChangeOnRootMismatch)))
 	})
 
 	It("makes no pod in a namespace whose groups do not parse, and says why", func() {
@@ -341,6 +343,42 @@ var _ = Describe("A desktop's fsGroup", Ordered, func() {
 		Expect(podSecurity(moved, "g-moved").FSGroup).To(Equal(ptr.To(int64(1000720000))))
 		cond := meta.FindStatusCondition(desktop(moved, "g-moved").Status.Conditions, ConditionPodReady)
 		Expect(cond.Reason).NotTo(Equal(reasonNamespaceGroups))
+	})
+
+	It("stops a desktop while its namespace's groups do not parse, and starts none", func() {
+		declare(stopped, "g-stop")
+		Expect(pass(stopped, "g-stop")).To(Succeed())
+		running := deployment(stopped, "g-stop")
+		Expect(*running.Spec.Replicas).To(Equal(int32(1)))
+		annotate(stopped, "1000730000/")
+		Expect(pass(stopped, "g-stop")).NotTo(Succeed())
+
+		running = deployment(stopped, "g-stop")
+		vdi := desktop(stopped, "g-stop")
+		vdi.Spec.Running = ptr.To(false)
+		Expect(k8sClient.Update(ctx, vdi)).To(Succeed())
+		Expect(pass(stopped, "g-stop")).NotTo(Succeed())
+		groupsCondition(stopped, "g-stop")
+		stop := deployment(stopped, "g-stop")
+		Expect(*stop.Spec.Replicas).To(Equal(int32(0)))
+		// The replicas alone: no template the namespace's groups cannot make.
+		Expect(stop.Spec.Template).To(Equal(running.Spec.Template))
+		Expect(stop.Labels).To(Equal(running.Labels))
+		Expect(stop.OwnerReferences).To(Equal(running.OwnerReferences))
+		before := stop.ResourceVersion
+		Expect(pass(stopped, "g-stop")).NotTo(Succeed())
+		Expect(deployment(stopped, "g-stop").ResourceVersion).To(Equal(before))
+
+		vdi = desktop(stopped, "g-stop")
+		vdi.Spec.Running = ptr.To(true)
+		Expect(k8sClient.Update(ctx, vdi)).To(Succeed())
+		Expect(pass(stopped, "g-stop")).NotTo(Succeed())
+		groupsCondition(stopped, "g-stop")
+		Expect(deployment(stopped, "g-stop").ResourceVersion).To(Equal(before))
+
+		annotate(stopped, "1000730000/10000")
+		Expect(pass(stopped, "g-stop")).To(Succeed())
+		Expect(*deployment(stopped, "g-stop").Spec.Replicas).To(Equal(int32(1)))
 	})
 
 	It("gives a desktop an older manager made the group once its session ends", func() {
