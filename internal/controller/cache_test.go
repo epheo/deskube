@@ -166,6 +166,24 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		Eventually(func() error { return cached.Get(ctx, key("cached-claims"), &rbacv1.RoleBinding{}) }).Should(Succeed())
 	})
 
+	It("holds every namespace as metadata, its groups alone", func() {
+		const project = "vdi-cache-project"
+		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   project,
+			Labels: map[string]string{"team": "design"},
+			Annotations: map[string]string{
+				annotationSupplementalGroups: "1000680000/10000", "openshift.io/description": "design",
+			},
+		}})).To(Succeed())
+		held := &metav1.PartialObjectMetadata{}
+		held.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Namespace"))
+		Eventually(func() error { return cached.Get(ctx, client.ObjectKey{Name: project}, held) }).Should(Succeed())
+		Expect(held.Annotations).To(Equal(map[string]string{annotationSupplementalGroups: "1000680000/10000"}))
+		Expect(held.Labels).To(BeEmpty())
+		Expect(held.ManagedFields).To(BeEmpty())
+		Expect(r.desktopFSGroup(ctx, project)).To(Equal(int64(1000680000)))
+	})
+
 	It("finds a desktop's claims through the cache's index, as the manager does", func() {
 		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
 			ObjectMeta: metav1.ObjectMeta{Name: "gus", Namespace: ns},

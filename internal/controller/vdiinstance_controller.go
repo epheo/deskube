@@ -77,7 +77,8 @@ const (
 	homePath = "/home/desk"
 	// Not under /etc/deskube, which the image fills.
 	adminPasswordFile = "/run/deskube/admin/password"
-	// What a sandbox desktop runs as inside its own user namespace.
+	// What a sandbox desktop runs as inside its own user namespace, and
+	// the image's user and group.
 	desktopUID = int64(1000)
 	// OpenShift's ClusterRole that grants use of the nested-container SCC.
 	nestedSCCRole = "system:openshift:scc:nested-container"
@@ -265,7 +266,7 @@ func (r *VdiInstanceReconciler) reconcile(
 	}
 	dep, held, live, err := r.ensureDeployment(ctx, vdi, &settings, running, pullSecrets, seccomp.Profile)
 	if err != nil {
-		return r.fail(ctx, vdi, ConditionPodReady, "DeploymentApply", err)
+		return r.fail(ctx, vdi, ConditionPodReady, deploymentReason(err), err)
 	}
 	reportHeld(vdi, held)
 	serving, err := r.ensureEndpoints(ctx, vdi)
@@ -599,6 +600,10 @@ func (r *VdiInstanceReconciler) ensureDeployment(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, running bool,
 	pullSecrets []corev1.LocalObjectReference, seccomp *corev1.SeccompProfile,
 ) (dep *appsv1.Deployment, held *heldUpdate, live *sessionRead, err error) {
+	fsGroup, err := r.podFSGroup(ctx, vdi, settings)
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	dep = &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: vdi.Name, Namespace: vdi.Namespace}}
 	_, err = r.createOrUpdate(ctx, dep, func() error {
 		held, live = nil, nil
@@ -617,7 +622,7 @@ func (r *VdiInstanceReconciler) ensureDeployment(
 		}
 		current := dep.Spec.Template.DeepCopy()
 		dep.Spec.Template.Labels = labels
-		fillPodSpec(vdi, settings, &dep.Spec.Template.Spec, pullSecrets, seccomp, r.bridgeImage())
+		fillPodSpec(vdi, settings, &dep.Spec.Template.Spec, pullSecrets, seccomp, r.bridgeImage(), fsGroup)
 		restart := stampRestart(ctx, vdi, &dep.Spec.Template)
 		restart = stampUnpair(vdi, &dep.Spec.Template) || restart
 		// A new template restarts the pod and would end the session under
@@ -672,7 +677,7 @@ func (r *VdiInstanceReconciler) sessionHold(
 // the API server defaulted, so an unchanged instance writes nothing.
 func fillPodSpec(
 	vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, pod *corev1.PodSpec,
-	pullSecrets []corev1.LocalObjectReference, seccomp *corev1.SeccompProfile, bridgeImage string,
+	pullSecrets []corev1.LocalObjectReference, seccomp *corev1.SeccompProfile, bridgeImage string, fsGroup int64,
 ) {
 	base := vdi.Status.BasePort
 	web := strconv.Itoa(int(base + sunshine.OffsetWeb))
@@ -708,12 +713,19 @@ func fillPodSpec(
 		pod.HostUsers = ptr.To(false)
 		// The SCC would default to root inside the namespace.
 		psc.RunAsUser, psc.RunAsGroup, psc.FSGroup = ptr.To(desktopUID), ptr.To(desktopUID), ptr.To(desktopUID)
+		psc.FSGroupChangePolicy = nil
 	} else {
 		if pod.ServiceAccountName == sandboxAccountName(vdi) {
 			pod.ServiceAccountName, pod.DeprecatedServiceAccount = "", ""
 		}
 		pod.HostUsers = nil
-		psc.RunAsUser, psc.RunAsGroup, psc.FSGroup = nil, nil, nil
+		// The user is the SCC's, or the image's where none runs. The group
+		// is always set: no SCC runs in OpenShift's default namespace, nor
+		// on plain Kubernetes, to give one.
+		psc.RunAsUser, psc.RunAsGroup = nil, nil
+		psc.FSGroup = ptr.To(fsGroup)
+		// The default, Always, walks the whole home at every start.
+		psc.FSGroupChangePolicy = ptr.To(corev1.FSGroupChangeOnRootMismatch)
 	}
 	pod.Volumes = []corev1.Volume{
 		{Name: "home", VolumeSource: corev1.VolumeSource{
@@ -723,8 +735,7 @@ func fillPodSpec(
 		{Name: "shm", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{
 			Medium: corev1.StorageMediumMemory, SizeLimit: ptr.To(resource.MustParse("1Gi")),
 		}}},
-		// Read through the group: OpenShift's arbitrary UID is in group 0
-		// and the fsGroup, a sandbox desktop's UID 1000 in fsGroup 1000.
+		// Read through the fsGroup, which every desktop's user is in.
 		{Name: "admin", VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName:  adminSecretName(vdi),
 			Items:       []corev1.KeyToPath{{Key: adminPasswordKey, Path: adminPasswordKey}},
@@ -1399,7 +1410,7 @@ func labelManaged(obj metav1.Object, instance string) {
 
 // SetupWithManager registers the controller, its owned resources, the
 // classes its instances name, the claims and pairing requests on them,
-// and the doors that serve them. A second
+// the doors that serve them, and their namespaces' groups. A second
 // controller keeps those classes from going away; both read the one
 // index. A third seats the claims of each pool.
 func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
@@ -1452,6 +1463,9 @@ func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// only its creation and deletion are news to the desktop.
 		Watches(&vdiv1alpha1.VdiPairing{}, handler.EnqueueRequestsFromMapFunc(desktopOfPairing),
 			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		// Metadata alone: the groups are all of a namespace a desktop takes.
+		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.desktopsOfNamespace),
+			builder.OnlyMetadata, builder.WithPredicates(groupsMoved)).
 		Named("vdiinstance").
 		Complete(r)
 }
