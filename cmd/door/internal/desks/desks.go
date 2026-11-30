@@ -25,8 +25,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	authorizationv1 "k8s.io/api/authorization/v1"
@@ -73,7 +75,11 @@ const (
 // Nothing in it reaches a person before their own token says they may
 // get it.
 type Desks struct {
-	cache      cache.Cache
+	// caches holds one cache a namespace: one the door may not list yet,
+	// a binding its admin holds the name of say, waits apart and is
+	// retried, and the others serve. A cache of them all waited on its
+	// every namespace.
+	caches     map[string]*nsCache
 	namespaces []string
 	served     map[string]bool
 	users      *users
@@ -88,19 +94,37 @@ func New(cfg *rest.Config, scheme *runtime.Scheme, namespaces []string, rightsTT
 	if len(namespaces) == 0 {
 		return nil, errors.New("the door serves no namespace")
 	}
-	defaults := map[string]cache.Config{}
 	served := map[string]bool{}
+	caches := map[string]*nsCache{}
 	for _, ns := range namespaces {
-		defaults[ns] = cache.Config{}
-		served[ns] = true
+		c, err := newNSCache(cfg, scheme, ns)
+		if err != nil {
+			return nil, err
+		}
+		served[ns], caches[ns] = true, c
 	}
+	u := newUsers(cfg, scheme)
+	ns := slices.Clone(namespaces)
+	slices.Sort(ns)
+	return &Desks{
+		caches: caches, namespaces: ns, served: served, users: u,
+		rights: NewRights(rightsTTL), rules: newRulesCache(rightsTTL), now: time.Now,
+	}, nil
+}
+
+type nsCache struct {
+	cache.Cache
+	synced atomic.Bool
+}
+
+func newNSCache(cfg *rest.Config, scheme *runtime.Scheme, ns string) (*nsCache, error) {
 	managed, err := labels.Parse(discoveryv1.LabelManagedBy + "=" + sliceManager)
 	if err != nil {
 		return nil, err
 	}
 	c, err := cache.New(cfg, cache.Options{
 		Scheme:            scheme,
-		DefaultNamespaces: defaults,
+		DefaultNamespaces: map[string]cache.Config{ns: {}},
 		DefaultTransform:  cache.TransformStripManagedFields(),
 		// The slices the manager writes, not every Service's.
 		ByObject: map[client.Object]cache.ByObject{&discoveryv1.EndpointSlice{}: {Label: managed}},
@@ -126,13 +150,25 @@ func New(cfg *rest.Config, scheme *runtime.Scheme, namespaces []string, rightsTT
 			return nil, err
 		}
 	}
-	u := newUsers(cfg, scheme)
-	ns := slices.Clone(namespaces)
-	slices.Sort(ns)
-	return &Desks{
-		cache: c, namespaces: ns, served: served, users: u,
-		rights: NewRights(rightsTTL), rules: newRulesCache(rightsTTL), now: time.Now,
-	}, nil
+	return &nsCache{Cache: c}, nil
+}
+
+// synced are the caches of the namespaces read so far. A read of
+// another would wait for its first list.
+func (d *Desks) synced() []*nsCache {
+	out := make([]*nsCache, 0, len(d.namespaces))
+	for _, ns := range d.namespaces {
+		if c := d.caches[ns]; c.synced.Load() {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// Synced reports whether the door reads ns yet.
+func (d *Desks) Synced(ns string) bool {
+	c, ok := d.caches[ns]
+	return ok && c.synced.Load()
 }
 
 // sliceManager marks the EndpointSlices the manager writes.
@@ -147,11 +183,56 @@ func (d *Desks) Slice(ctx context.Context, ns, name string) (*discoveryv1.Endpoi
 	return s, ok
 }
 
-// Start runs the cache until ctx ends.
-func (d *Desks) Start(ctx context.Context) error { return d.cache.Start(ctx) }
+// Start runs every namespace's cache until ctx ends. A namespace the
+// door may not list keeps retrying, with backoff, and serves once it
+// may.
+func (d *Desks) Start(ctx context.Context) error {
+	errs := make(chan error, len(d.caches))
+	for ns, c := range d.caches {
+		go func() { errs <- c.Start(ctx) }()
+		go func() {
+			if c.WaitForCacheSync(ctx) {
+				c.synced.Store(true)
+				log.Printf("door: reading %s", ns)
+			}
+		}()
+	}
+	for range d.caches {
+		if err := <-errs; err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-// WaitForSync waits for the first list of every watch.
-func (d *Desks) WaitForSync(ctx context.Context) bool { return d.cache.WaitForCacheSync(ctx) }
+// WaitForSync waits for the first list of every namespace's watches.
+func (d *Desks) WaitForSync(ctx context.Context) bool {
+	for {
+		if len(d.synced()) == len(d.caches) {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// Settle waits up to grace for every namespace, and says which the door
+// does not read yet: it serves the others meanwhile.
+func (d *Desks) Settle(ctx context.Context, grace time.Duration) {
+	wctx, cancel := context.WithTimeout(ctx, grace)
+	defer cancel()
+	if d.WaitForSync(wctx) {
+		return
+	}
+	for _, ns := range d.namespaces {
+		if !d.Synced(ns) {
+			log.Printf("door: cannot read %s yet: serving the others, and retrying", ns)
+		}
+	}
+}
 
 // Namespaces are the namespaces served, sorted.
 func (d *Desks) Namespaces() []string { return d.namespaces }
@@ -159,7 +240,16 @@ func (d *Desks) Namespaces() []string { return d.namespaces }
 // OnDesktop calls fn with every desktop the cache sees change, and nil
 // for one deleted.
 func (d *Desks) OnDesktop(fn func(key types.NamespacedName, now *vdiv1alpha1.VdiInstance)) error {
-	inf, err := d.cache.GetInformer(context.Background(), &vdiv1alpha1.VdiInstance{})
+	for _, c := range d.caches {
+		if err := onDesktop(c, fn); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func onDesktop(c cache.Cache, fn func(key types.NamespacedName, now *vdiv1alpha1.VdiInstance)) error {
+	inf, err := c.GetInformer(context.Background(), &vdiv1alpha1.VdiInstance{})
 	if err != nil {
 		return err
 	}
@@ -317,14 +407,16 @@ func holds(claim *vdiv1alpha1.VdiClaim, v *vdiv1alpha1.VdiInstance) bool {
 }
 
 func (d *Desks) claimsOf(ctx context.Context, user string) ([]vdiv1alpha1.VdiClaim, error) {
-	list := &vdiv1alpha1.VdiClaimList{}
-	if err := d.cache.List(ctx, list, client.MatchingFields{userField: user}); err != nil {
-		return nil, err
-	}
-	out := list.Items[:0]
-	for _, c := range list.Items {
-		if d.served[c.Namespace] && c.Spec.User == user && c.DeletionTimestamp.IsZero() {
-			out = append(out, c)
+	var out []vdiv1alpha1.VdiClaim
+	for _, nc := range d.synced() {
+		list := &vdiv1alpha1.VdiClaimList{}
+		if err := nc.List(ctx, list, client.MatchingFields{userField: user}); err != nil {
+			return nil, err
+		}
+		for _, c := range list.Items {
+			if d.served[c.Namespace] && c.Spec.User == user && c.DeletionTimestamp.IsZero() {
+				out = append(out, c)
+			}
 		}
 	}
 	slices.SortFunc(out, func(a, b vdiv1alpha1.VdiClaim) int {
@@ -340,14 +432,16 @@ func (d *Desks) claimsOf(ctx context.Context, user string) ([]vdiv1alpha1.VdiCla
 }
 
 func (d *Desks) desktopsOf(ctx context.Context, user string) ([]vdiv1alpha1.VdiInstance, error) {
-	list := &vdiv1alpha1.VdiInstanceList{}
-	if err := d.cache.List(ctx, list, client.MatchingFields{ownerField: user}); err != nil {
-		return nil, err
-	}
-	out := list.Items[:0]
-	for _, v := range list.Items {
-		if d.served[v.Namespace] && v.Spec.Owner == user {
-			out = append(out, v)
+	var out []vdiv1alpha1.VdiInstance
+	for _, nc := range d.synced() {
+		list := &vdiv1alpha1.VdiInstanceList{}
+		if err := nc.List(ctx, list, client.MatchingFields{ownerField: user}); err != nil {
+			return nil, err
+		}
+		for _, v := range list.Items {
+			if d.served[v.Namespace] && v.Spec.Owner == user {
+				out = append(out, v)
+			}
 		}
 	}
 	slices.SortFunc(out, func(a, b vdiv1alpha1.VdiInstance) int {
@@ -370,10 +464,10 @@ func compare(a, b string) int {
 }
 
 func (d *Desks) cached(ctx context.Context, ns, name string, obj client.Object) (bool, error) {
-	if !d.served[ns] {
+	if !d.Synced(ns) {
 		return false, nil
 	}
-	err := d.cache.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, obj)
+	err := d.caches[ns].Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, obj)
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}

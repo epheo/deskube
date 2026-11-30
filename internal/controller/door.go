@@ -25,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -147,14 +148,21 @@ func (r *DoorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	if len(skipped) > 0 {
 		served.Status, served.Reason = metav1.ConditionFalse, "NameTaken"
 		served.Message = "RoleBinding " + doorBinding(door) + " exists and is not this door's in " +
-			strings.Join(skipped, ", ") + ": the door does not serve them"
+			strings.Join(skipped, ", ") + ": the door reads them once it is gone"
 	}
 	meta.SetStatusCondition(&door.Status.Conditions, served)
 	if serr := r.Status().Patch(ctx, door, client.MergeFrom(before)); serr != nil && err == nil {
 		err = serr
 	}
+	// The admin's binding is not in the cache: its deletion brings no
+	// event, so the door asks again.
+	if len(skipped) > 0 && err == nil {
+		return ctrl.Result{RequeueAfter: takenRetry}, nil
+	}
 	return ctrl.Result{}, err
 }
+
+const takenRetry = time.Minute
 
 type takenError struct{ kind, namespace, name string }
 
@@ -183,8 +191,8 @@ func (r *DoorReconciler) own(
 }
 
 // serve writes the door's objects. It returns the served namespaces it
-// skipped: one where another holds the binding's name is left out, so
-// a namespace's admin cannot wedge every other namespace the door
+// skipped: one where another holds the binding's name is left unbound,
+// so a namespace's admin cannot wedge every other namespace the door
 // serves.
 func (r *DoorReconciler) serve(ctx context.Context, door *vdiv1alpha1.VdiDoor) (*appsv1.Deployment, []string, error) {
 	ns := door.Spec.Namespace
@@ -206,13 +214,17 @@ func (r *DoorReconciler) serve(ctx context.Context, door *vdiv1alpha1.VdiDoor) (
 	}); err != nil {
 		return nil, nil, err
 	}
-	served, skipped, err := r.bindAccount(ctx, door)
+	skipped, err := r.bindAccount(ctx, door)
 	if err != nil {
 		return nil, skipped, err
 	}
 	deploy := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: door.Name, Namespace: ns}}
 	if err := r.own(ctx, door, deploy, func() error {
-		fillDoorDeployment(deploy, door, r.Image, served)
+		// Every namespace named, skipped ones too: the door reads each it
+		// may and retries the others. Arguments that followed the
+		// bindings rolled the door out, signing everyone out, whenever a
+		// namespace's admin took or gave back a name.
+		fillDoorDeployment(deploy, door, r.Image, door.Spec.Namespaces)
 		return nil
 	}); err != nil {
 		return nil, skipped, err
@@ -233,9 +245,8 @@ func (r *DoorReconciler) serve(ctx context.Context, door *vdiv1alpha1.VdiDoor) (
 
 // bindAccount grants the door's account read in each namespace served,
 // and nothing cluster wide. A binding keeps its role for life.
-// It returns the namespaces bound and those skipped, refusing when all
-// are.
-func (r *DoorReconciler) bindAccount(ctx context.Context, door *vdiv1alpha1.VdiDoor) ([]string, []string, error) {
+// It returns the namespaces skipped, refusing when all are.
+func (r *DoorReconciler) bindAccount(ctx context.Context, door *vdiv1alpha1.VdiDoor) ([]string, error) {
 	subjects := []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: door.Name, Namespace: door.Spec.Namespace}}
 	reader := roleRef("ClusterRole", DefaultDoorReaderRole)
 	var served, skipped []string
@@ -261,17 +272,17 @@ func (r *DoorReconciler) bindAccount(ctx context.Context, door *vdiv1alpha1.VdiD
 			// Made again on the pass its deletion brings; served meanwhile,
 			// so the door does not roll out twice.
 			if err := r.rebind(ctx, door, rb, err); err != nil {
-				return nil, skipped, err
+				return skipped, err
 			}
 		case err != nil:
-			return nil, skipped, err
+			return skipped, err
 		}
 		served = append(served, ns)
 	}
 	if len(served) == 0 && firstTaken != nil {
-		return nil, skipped, firstTaken
+		return skipped, firstTaken
 	}
-	return served, skipped, nil
+	return skipped, nil
 }
 
 func roleRef(kind, name string) rbacv1.RoleRef {

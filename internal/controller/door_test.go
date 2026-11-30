@@ -20,6 +20,7 @@ import (
 	"context"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -260,7 +261,7 @@ var _ = Describe("Doors", Ordered, func() {
 			}, "10s").Should(ContainElement("--namespaces=" + served[0]))
 		})
 
-		It("skips a namespace whose admin holds the binding's name, and serves the others", func() {
+		It("skips a namespace whose admin holds the binding's name, and keeps its arguments", func() {
 			Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
 				ObjectMeta: metav1.ObjectMeta{Name: "deskube-door-wedged", Namespace: served[0]},
 				Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "someone"}},
@@ -270,20 +271,43 @@ var _ = Describe("Doors", Ordered, func() {
 				ObjectMeta: metav1.ObjectMeta{Name: "wedged"},
 				Spec:       vdiv1alpha1.VdiDoorSpec{Namespace: home, Namespaces: served},
 			})).To(Succeed())
+			all := "--namespaces=" + strings.Join(slices.Sorted(slices.Values(served)), ",")
 			Eventually(func(g Gomega) []string {
 				return deployment(g, "wedged").Spec.Template.Spec.Containers[0].Args
-			}, "10s").Should(ContainElement("--namespaces=" + served[1]))
-			Eventually(func(g Gomega) string {
+			}, "10s").Should(ContainElement(all))
+			servedReason := func(g Gomega) string {
 				door := &vdiv1alpha1.VdiDoor{}
 				g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "wedged"}, door)).To(Succeed())
 				c := meta.FindStatusCondition(door.Status.Conditions, "NamespacesServed")
 				g.Expect(c).NotTo(BeNil())
 				return c.Reason + ": " + c.Message
-			}, "10s").Should(And(HavePrefix("NameTaken"), ContainSubstring(served[0])))
+			}
+			Eventually(servedReason, "10s").Should(And(HavePrefix("NameTaken"), ContainSubstring(served[0])))
 			Expect(reason("wedged")(Default)).To(Equal("Starting"))
 			theirs := &rbacv1.RoleBinding{}
 			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: served[0], Name: "deskube-door-wedged"}, theirs)).To(Succeed())
 			Expect(theirs.Subjects[0].Name).To(Equal("someone"))
+
+			// The name given back: bound, and the door not rolled out.
+			generation := deployment(Default, "wedged").Generation
+			Expect(k8sClient.Delete(ctx, theirs)).To(Succeed())
+			// The manager retries a skipped namespace each minute; a change
+			// to a child of the door brings that pass now.
+			Eventually(func() error {
+				svc := &corev1.Service{}
+				if err := k8sClient.Get(ctx, client.ObjectKey{Namespace: home, Name: "wedged"}, svc); err != nil {
+					return err
+				}
+				before := svc.DeepCopy()
+				svc.Labels["test.desku.be/nudge"] = "1"
+				return k8sClient.Patch(ctx, svc, client.MergeFrom(before))
+			}).Should(Succeed())
+			Eventually(servedReason, "10s").Should(HavePrefix("Bound"))
+			mine := &rbacv1.RoleBinding{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Namespace: served[0], Name: "deskube-door-wedged"}, mine)).To(Succeed())
+			Expect(mine.Subjects[0].Name).To(Equal("wedged"))
+			Expect(deployment(Default, "wedged").Generation).To(Equal(generation))
+			Expect(deployment(Default, "wedged").Spec.Template.Spec.Containers[0].Args).To(ContainElement(all))
 		})
 
 		It("takes no object of its name it did not make", func() {
