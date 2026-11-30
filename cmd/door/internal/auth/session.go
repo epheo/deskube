@@ -120,9 +120,9 @@ type Session struct {
 	// signIns counts the session's sign-ins: a renewal begun before the
 	// last one renews a grant the session no longer holds.
 	signIns uint64
-	timer     *time.Timer
-	done      chan struct{}
-	reason    Reason
+	timer   *time.Timer
+	done    chan struct{}
+	reason  Reason
 }
 
 // Username is who the cluster says the session is.
