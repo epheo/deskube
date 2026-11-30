@@ -18,6 +18,7 @@ package web
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -25,6 +26,10 @@ import (
 // sandbox: /play goes past the mux, and every answer carries it.
 func TestPlayPathsCarryTheSandbox(t *testing.T) {
 	r := newRig(t)
+	// The door's own origin, as the server derives it with no public URL.
+	o, ws := r.srv.URL, "ws"+strings.TrimPrefix(r.srv.URL, "http")
+	want := "sandbox allow-scripts; default-src " + o + "; connect-src " + o + " " + ws +
+		"; script-src " + o + " 'wasm-unsafe-eval'; style-src " + o + " 'unsafe-inline'; frame-ancestors 'self'"
 	for _, path := range []string{"/play/x/../y", "/play//x", "/play/x/./y", "/play/x"} {
 		req, _ := http.NewRequest(http.MethodGet, r.srv.URL+"/", nil)
 		req.URL.Opaque = path
@@ -33,7 +38,7 @@ func TestPlayPathsCarryTheSandbox(t *testing.T) {
 			t.Fatal(err)
 		}
 		_ = res.Body.Close()
-		if got := res.Header.Get("Content-Security-Policy"); got != "sandbox allow-scripts; frame-ancestors 'self'" {
+		if got := res.Header.Get("Content-Security-Policy"); got != want {
 			t.Errorf("%s answered %s with CSP %q", path, res.Status, got)
 		}
 		if res.StatusCode == http.StatusMovedPermanently {

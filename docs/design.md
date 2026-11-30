@@ -1713,6 +1713,19 @@ none. RBAC and the policies of `config/policy` decide, as for `oc`.
 - The header sandboxes the bridge's page even loaded top-level, where
   the frame's attribute would not: it can read no cookie of the door,
   call none of its routes as the person, register no service worker.
+- The same policy confines its fetches to the door: default-src and
+  connect-src name the door's origin, https and wss, from
+  `--public-url` or the request. Not 'self': in an opaque-origin
+  document browsers read it differently. What the client needs besides,
+  seen in Chromium against moonlight-web: 'wasm-unsafe-eval', and
+  inline styles, as its script writes its stylesheet; refused, its
+  controls lay over the stream. A style loads nothing past the door.
+  Its one inline script, a language hint, stays refused.
+- An origin a CSP source cannot name, an IPv6 literal say, gets 'none':
+  the player then plays nothing, rather than anything anywhere.
+- Navigation is out of CSP's reach: the frame may still navigate
+  itself elsewhere, carrying what it read. The sandbox keeps it from
+  the top window and from popups.
 - Short-lived, yet a stream lasts hours: the link holds 3 minutes, and
   the player page renews it every 20 seconds while it is open. A link
   copied out of the page dies 3 minutes after the page closes.

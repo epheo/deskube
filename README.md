@@ -998,9 +998,21 @@ Every call made for the person presents it.
 - Open makes a link to the desktop: signed, bound to the session, the
   person, the desktop and its uid. Never logged.
 - The player loads it in a frame, sandboxed. Every `/play` response
-  says `Content-Security-Policy: sandbox allow-scripts; frame-ancestors 'self'`
-  and `Referrer-Policy: no-referrer`: the bridge's page runs in an
-  opaque origin, even loaded on its own.
+  says `Referrer-Policy: no-referrer` and, for a door at
+  `https://desks.example.org`:
+
+      Content-Security-Policy: sandbox allow-scripts;
+        default-src https://desks.example.org;
+        connect-src https://desks.example.org wss://desks.example.org;
+        script-src https://desks.example.org 'wasm-unsafe-eval';
+        style-src https://desks.example.org 'unsafe-inline';
+        frame-ancestors 'self'
+
+  The bridge's page runs in an opaque origin, even loaded on its own,
+  and fetches from the door alone: nothing it reads leaves for another
+  host by fetch, socket, image or font. Its origin is named, not
+  'self', whose meaning in an opaque origin differs between browsers.
+  `--public-url` gives it; without one, the request's host.
 - A link holds 3 minutes, `--play-ttl`, renewed while the player page
   is open; never past 12 hours, `--play-max`, nor past its session.
 - While it holds, the door relays HTTP and WebSocket to that desktop's

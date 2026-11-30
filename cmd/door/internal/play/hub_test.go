@@ -40,7 +40,12 @@ import (
 	"github.com/epheo/deskube/cmd/door/internal/desks"
 )
 
-const wantCSP = "sandbox allow-scripts; frame-ancestors 'self'"
+// wantCSP is /play's policy for a door at origin, written out.
+func wantCSP(origin string) string {
+	ws := "ws" + strings.TrimPrefix(origin, "http")
+	return "sandbox allow-scripts; default-src " + origin + "; connect-src " + origin + " " + ws +
+		"; script-src " + origin + " 'wasm-unsafe-eval'; style-src " + origin + " 'unsafe-inline'; frame-ancestors 'self'"
+}
 
 type fakeDesktops struct {
 	mu       sync.Mutex
@@ -323,10 +328,10 @@ func (r *rig) reason(t *testing.T, id string) string {
 	return st.Reason
 }
 
-func checkHeaders(t *testing.T, what string, h http.Header) {
+func (r *rig) checkHeaders(t *testing.T, what string, h http.Header) {
 	t.Helper()
-	if got := h.Values("Content-Security-Policy"); len(got) != 1 || got[0] != wantCSP {
-		t.Errorf("%s: Content-Security-Policy %q; want only %q", what, got, wantCSP)
+	if got, want := h.Values("Content-Security-Policy"), wantCSP(r.door.URL); len(got) != 1 || got[0] != want {
+		t.Errorf("%s: Content-Security-Policy %q; want only %q", what, got, want)
 	}
 	if got := h.Values("Referrer-Policy"); len(got) != 1 || got[0] != "no-referrer" {
 		t.Errorf("%s: Referrer-Policy %q; want no-referrer", what, got)
@@ -371,7 +376,7 @@ func TestHeadersOnEveryPlayResponse(t *testing.T) {
 	if res.StatusCode != http.StatusForbidden {
 		t.Fatalf("a forged link answered %s", res.Status)
 	}
-	checkHeaders(t, "refusal", res.Header)
+	r.checkHeaders(t, "refusal", res.Header)
 
 	req, _ := http.NewRequest(http.MethodGet, r.door.URL+src+"index.html", nil)
 	req.Header.Set("Cookie", "__Host-deskube-door=session")
@@ -386,7 +391,7 @@ func TestHeadersOnEveryPlayResponse(t *testing.T) {
 	if res.StatusCode != http.StatusOK || string(body) != "bridge /bridge/index.html" {
 		t.Fatalf("relayed %s %q", res.Status, body)
 	}
-	checkHeaders(t, "relayed page", res.Header)
+	r.checkHeaders(t, "relayed page", res.Header)
 	if res.Header.Get("Set-Cookie") != "" {
 		t.Error("the bridge set a cookie on the door's origin")
 	}
@@ -401,7 +406,7 @@ func TestHeadersOnEveryPlayResponse(t *testing.T) {
 	}
 
 	_, up := r.dial(t, src)
-	checkHeaders(t, "WebSocket upgrade", up.Header)
+	r.checkHeaders(t, "WebSocket upgrade", up.Header)
 
 	r.backend.Close()
 	res, err = http.Get(r.door.URL + src)
@@ -412,7 +417,7 @@ func TestHeadersOnEveryPlayResponse(t *testing.T) {
 	if res.StatusCode != http.StatusBadGateway {
 		t.Fatalf("a bridge away answered %s", res.Status)
 	}
-	checkHeaders(t, "bridge away", res.Header)
+	r.checkHeaders(t, "bridge away", res.Header)
 }
 
 // A frame sends Origin null; another site holding a link sends its own.

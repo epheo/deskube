@@ -66,7 +66,7 @@ func TestConfigTakesTheLinksPrefix(t *testing.T) {
 		t.Errorf("config.js sent with encoding %q, length %d of %d", res.Header.Get("Content-Encoding"),
 			res.ContentLength, len(body))
 	}
-	checkHeaders(t, "config.js", res.Header)
+	r.checkHeaders(t, "config.js", res.Header)
 }
 
 // A config the door cannot read is refused: passed on, the player would
@@ -82,7 +82,7 @@ func TestConfigOfAnotherFormRefused(t *testing.T) {
 		if res.StatusCode != http.StatusBadGateway {
 			t.Errorf("config %q answered %s", config, res.Status)
 		}
-		checkHeaders(t, "config refused", res.Header)
+		r.checkHeaders(t, "config refused", res.Header)
 	}
 }
 
@@ -133,7 +133,7 @@ func TestPreflightAnsweredByTheDoor(t *testing.T) {
 		!strings.Contains(res.Header.Get("Access-Control-Allow-Methods"), http.MethodPost) {
 		t.Errorf("a preflight answered %s %v", res.Status, res.Header)
 	}
-	checkHeaders(t, "preflight", res.Header)
+	r.checkHeaders(t, "preflight", res.Header)
 	r.backend.mu.Lock()
 	after := r.backend.hits
 	r.backend.mu.Unlock()
@@ -142,5 +142,26 @@ func TestPreflightAnsweredByTheDoor(t *testing.T) {
 	}
 	if res := ask("/play/forged.token/api/host/stream"); res.StatusCode != http.StatusForbidden {
 		t.Errorf("a preflight with a forged link answered %s", res.Status)
+	}
+}
+
+// The policy names the door's origin and its WebSocket twin; an origin
+// a CSP source cannot name confines the page to nothing.
+func TestPolicyNamesTheDoor(t *testing.T) {
+	for origin, want := range map[string]string{
+		"https://desks.example.org": "sandbox allow-scripts; default-src https://desks.example.org; " +
+			"connect-src https://desks.example.org wss://desks.example.org; " +
+			"script-src https://desks.example.org 'wasm-unsafe-eval'; style-src https://desks.example.org 'unsafe-inline'; frame-ancestors 'self'",
+		"http://localhost:18080": "sandbox allow-scripts; default-src http://localhost:18080; " +
+			"connect-src http://localhost:18080 ws://localhost:18080; " +
+			"script-src http://localhost:18080 'wasm-unsafe-eval'; style-src http://localhost:18080 'unsafe-inline'; frame-ancestors 'self'",
+		"http://[::1]:8080": "sandbox allow-scripts; default-src 'none'; connect-src 'none'; " +
+			"script-src 'none' 'wasm-unsafe-eval'; style-src 'none' 'unsafe-inline'; frame-ancestors 'self'",
+		"https://a.example; script-src *": "sandbox allow-scripts; default-src 'none'; connect-src 'none'; " +
+			"script-src 'none' 'wasm-unsafe-eval'; style-src 'none' 'unsafe-inline'; frame-ancestors 'self'",
+	} {
+		if got := csp(origin); got != want {
+			t.Errorf("csp(%q) = %q; want %q", origin, got, want)
+		}
 	}
 }
