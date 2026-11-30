@@ -132,12 +132,19 @@ namespace, plain Kubernetes. The image's user 1000 then read no admin
 password, its Secret file root's and 0440, and wrote no fresh home.
 runAsUser and runAsGroup stay unset on an ordinary desktop: the SCC
 gives the user, or the image does.
-`fsGroupChangePolicy: OnRootMismatch`: the default walks the whole home
-at every start, and some CSI drivers fail it.
+`fsGroupChangePolicy: OnRootMismatch` on every desktop, sandboxes too:
+the default walks the whole home at every start, and some CSI drivers
+fail it.
 The other volumes need no group: `/dev/shm`, a tmpfs, and the bridge's
 emptyDir are writable by every user.
 An annotation that does not parse fails the SCC too: PodReady False,
-`NamespaceGroupsInvalid`, and the Deployment is not touched.
+`NamespaceGroupsInvalid`, the pass ends with an error, and its backoff
+retries.
+Meanwhile the template is not touched and nothing starts. A stop is
+never refused: spec.running or a claim off scales the Deployment to 0,
+its replicas alone patched, and the pod's GPU share and CPU go.
+An idle stop is decided by a pass that reads the session, which ends
+early here: none is decided while the annotation does not parse.
 The manager reads namespaces as metadata, from its cache, and keeps
 their two annotations alone. A change of either wakes the namespace's
 desktops.
