@@ -1737,18 +1737,26 @@ none. RBAC and the policies of `config/policy` decide, as for `oc`.
   - Before that config, a shim: storage in memory, as reading
     localStorage throws; Worker hidden, as an opaque origin starts
     none, so the client decodes on the page.
-  - Its fetches are cross origin, and ask for credentials. The shim
-    sends none: fetch omits them, XMLHttpRequest keeps withCredentials
-    false. `/play` answers `Access-Control-Allow-Origin: null` without
-    Allow-Credentials, and preflights itself. The link is the
-    credential: no host cookie set some day, no HTTP auth, no client
-    certificate an ingress asks for rides along.
-  - What the shim cannot reach still asks with credentials, by the
-    browser's rules: the frame's page, its scripts and styles, and the
-    WebSocket, which has no credentials mode. Chromium sends a
-    SameSite=None host cookie on all of them. The door strips Cookie
-    and Authorization before the bridge; only another origin for
-    `/play` would keep them in the browser.
+  - Its fetches are cross origin, and ask for credentials. The link
+    is the only credential `/play` honours. What holds that, whatever
+    the page runs:
+    - `/play` answers `Access-Control-Allow-Origin: null` without
+      Allow-Credentials, so an answer to a request sent with
+      credentials stays unreadable to the page;
+    - the door strips Cookie and Authorization before the bridge, and
+      `/play` reads neither;
+    - connect-src and default-src name the door's origin alone.
+  - The shim is best effort on top: fetch omits credentials,
+    XMLHttpRequest keeps withCredentials false. A script can still
+    reach an unwrapped fetch through a child about:blank frame in the
+    same sandbox, or send credentials with sendBeacon or EventSource:
+    those fall under the guarantees above.
+  - What no shim reaches asks with credentials by the browser's rules:
+    the frame's page, its scripts and styles, and the WebSocket, which
+    has no credentials mode. Chromium sends a SameSite=None host
+    cookie on all of them, and an ingress's client certificate rides
+    along. Only another origin for `/play` would keep them in the
+    browser.
 - The door relays to the bridge under a context the link ends: ending
   it cancels every request, and ReverseProxy then closes the bridge's
   side of a WebSocket, and the browser's.
