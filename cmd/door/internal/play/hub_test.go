@@ -27,6 +27,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -99,6 +100,9 @@ type fakeBridge struct {
 	paired bool
 	begun  int
 	entry  string
+	// closed are the desktops whose app it closed.
+	closed   []string
+	closeErr error
 }
 
 func (b *fakeBridge) Target(context.Context, *vdiv1alpha1.VdiInstance) (*url.URL, error) {
@@ -124,6 +128,13 @@ func (b *fakeBridge) Entry(context.Context, *vdiv1alpha1.VdiInstance) (string, e
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.entry, nil
+}
+
+func (b *fakeBridge) CloseApp(_ context.Context, v *vdiv1alpha1.VdiInstance) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = append(b.closed, v.Namespace+"/"+v.Name)
+	return b.closeErr
 }
 
 type names map[string]string
@@ -631,5 +642,71 @@ func TestOnlyAReadyDesktopOpens(t *testing.T) {
 	bob := r.store.Start("bob", auth.MethodToken, auth.Grant{Token: "t-bob"})
 	if _, err := r.hub.Open(context.Background(), bob, "ns", "alice-desk"); !errors.Is(err, desks.ErrNotYours) {
 		t.Fatalf("bob opened alice's desktop: %v", err)
+	}
+}
+
+func (b *fakeBridge) closes() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.Clone(b.closed)
+}
+
+// Resize closes the app of the link's own desktop, as its person, and
+// of no other: a link of another session, a desktop no longer theirs,
+// one made again, a link still pairing or ended, each closes nothing.
+func TestResizeClosesTheApp(t *testing.T) {
+	ctx := context.Background()
+	r := newRig(t, time.Minute)
+	id, _ := r.open(t)
+	st, err := r.hub.Resize(ctx, r.alice, id)
+	if err != nil || st.State != StateReady || st.Src == "" {
+		t.Fatalf("Resize = %+v, %v; want the link ready", st, err)
+	}
+	if got := r.bridge.closes(); len(got) != 1 || got[0] != "ns/alice-desk" {
+		t.Fatalf("closed %v; want alice's desktop, once", got)
+	}
+
+	other := r.store.Start("alice", auth.MethodToken, auth.Grant{Token: "t-alice"})
+	if _, err := r.hub.Resize(ctx, other, id); !errors.Is(err, ErrNoGrant) {
+		t.Errorf("another session resized: %v", err)
+	}
+	r.desks.set(func(f *fakeDesktops) { f.deny = true })
+	if _, err := r.hub.Resize(ctx, r.alice, id); !errors.Is(err, desks.ErrNotYours) {
+		t.Errorf("a desktop no longer hers resized: %v", err)
+	}
+	r.desks.set(func(f *fakeDesktops) { f.deny = false })
+	if got := r.bridge.closes(); len(got) != 1 {
+		t.Fatalf("closed %v; want the first close alone", got)
+	}
+	r.bridge.mu.Lock()
+	r.bridge.closeErr = errors.New("sunshine away")
+	r.bridge.mu.Unlock()
+	if _, err := r.hub.Resize(ctx, r.alice, id); !errors.Is(err, ErrBridgeAway) {
+		t.Errorf("a failed close answered %v", err)
+	}
+	r.bridge.mu.Lock()
+	r.bridge.closeErr, r.bridge.closed = nil, nil
+	r.bridge.mu.Unlock()
+
+	r.desks.set(func(f *fakeDesktops) { f.v.UID = "uid-2" })
+	if st, err := r.hub.Resize(ctx, r.alice, id); err != nil || st.State != StateEnded || st.Reason != whyDeleted {
+		t.Errorf("a desktop made again: %+v, %v", st, err)
+	}
+	if st, err := r.hub.Resize(ctx, r.alice, id); err != nil || st.State != StateEnded {
+		t.Errorf("an ended link: %+v, %v", st, err)
+	}
+	r.desks.set(func(f *fakeDesktops) { f.v.UID = "uid-1" })
+	r.bridge.mu.Lock()
+	r.bridge.paired = false
+	r.bridge.mu.Unlock()
+	pairing, err := r.hub.Open(ctx, r.alice, "ns", "alice-desk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st, err := r.hub.Resize(ctx, r.alice, pairing); err != nil || st.State != StatePairing {
+		t.Errorf("a pairing link: %+v, %v", st, err)
+	}
+	if got := r.bridge.closes(); len(got) != 0 {
+		t.Errorf("closed %v; want none", got)
 	}
 }

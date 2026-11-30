@@ -1,7 +1,7 @@
 // The door's only script: it refreshes the desktops list, keeps the
-// player's link alive, says why a stream ended, and moves text between
-// the person's clipboard and their desktop's. Every page works without
-// it but the player.
+// player's link alive, says why a stream ended, sizes the desktop to the
+// player's frame, and moves text between the person's clipboard and
+// their desktop's. Every page works without it but the player.
 (function () {
   'use strict';
   var meta = document.querySelector('meta[name="door-csrf"]');
@@ -64,9 +64,13 @@
   var paste = document.getElementById('paste');
   var copy = document.getElementById('copy');
   var said = document.getElementById('clip-said');
+  var sizeSaid = document.getElementById('size-said');
 
   function ended(why, signIn) {
     clearInterval(timer);
+    clearTimeout(settle);
+    entry = '';
+    sizeSaid.textContent = '';
     screen.removeAttribute('src');
     screen.hidden = true;
     [paste, copy, said].forEach(function (el) {
@@ -94,8 +98,9 @@
     if (st.state === 'ready') {
       note.hidden = true;
       screen.hidden = false;
-      if (!screen.getAttribute('src')) {
-        screen.src = st.src;
+      entry = st.src;
+      if (!shown) {
+        follow();
       }
     } else {
       noteText.textContent = 'Connecting to ' + st.desktop + '.';
@@ -148,6 +153,112 @@
     }).catch(function () {
       noteText.textContent = 'The door does not answer. Trying again.';
     });
+  }
+
+  // The desktop takes the frame's size in device pixels: at the stream's
+  // start, then a second after the frame last changed size, a window
+  // resized or zoomed, full screen in or out. The frame gets the size
+  // alone, in its address, as the bridge's page reads it.
+  var most = [3840, 2160];
+  // Encoders refuse frames too small.
+  var least = [320, 200];
+  var settle = null;
+  var entry = '';
+  var shown = '';
+  var busy = false;
+  var pending = false;
+
+  function even(n, lo, hi) {
+    return Math.min(hi, Math.max(lo, Math.round(n / 2) * 2));
+  }
+
+  function wanted() {
+    var r = screen.getBoundingClientRect();
+    var k = window.devicePixelRatio || 1;
+    var w = r.width * k;
+    var h = r.height * k;
+    if (w < 1 || h < 1) {
+      return null;
+    }
+    var fit = Math.min(1, most[0] / w, most[1] / h);
+    return [even(w * fit, least[0], most[0]), even(h * fit, least[1], most[1])];
+  }
+
+  function later() {
+    clearTimeout(settle);
+    settle = setTimeout(follow, 1000);
+  }
+
+  // Sunshine sets the desktop's size when it launches the app, never when
+  // a stream resumes it: the door closes the app first. A refusal that
+  // ends the link ends the player; any other still plays, at the former
+  // size.
+  function resize() {
+    return fetch('/api/play/' + encodeURIComponent(id) + '/resize', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Door-CSRF': csrf }
+    }).then(function (r) {
+      return r.json().then(function (j) {
+        if (r.status === 401) {
+          ended(j.why, j.signIn);
+          return false;
+        }
+        if (r.status === 404 || j.state === 'ended') {
+          ended(j.why || j.reason);
+          return false;
+        }
+        if (!r.ok) {
+          sizeSaid.textContent = j.why;
+        }
+        return true;
+      });
+    }).catch(function () {
+      return true;
+    });
+  }
+
+  function follow() {
+    clearTimeout(settle);
+    if (!entry || screen.hidden) {
+      return;
+    }
+    if (busy) {
+      pending = true;
+      return;
+    }
+    var size = wanted();
+    if (!size || size.join('x') === shown) {
+      return;
+    }
+    busy = true;
+    var saying = 'Resizing to ' + size.join('x') + '.';
+    sizeSaid.textContent = saying;
+    resize().then(function (go) {
+      busy = false;
+      if (!go || !entry) {
+        return;
+      }
+      var u = new URL(entry, location.href);
+      u.searchParams.set('videoSize', 'custom');
+      u.searchParams.set('videoSizeCustom.width', String(size[0]));
+      u.searchParams.set('videoSizeCustom.height', String(size[1]));
+      shown = size.join('x');
+      screen.src = u.pathname + u.search;
+      screen.addEventListener('load', function () {
+        if (sizeSaid.textContent === saying) {
+          sizeSaid.textContent = '';
+        }
+      }, { once: true });
+      if (pending) {
+        pending = false;
+        later();
+      }
+    });
+  }
+
+  if (window.ResizeObserver) {
+    new ResizeObserver(later).observe(screen);
   }
 
   document.getElementById('fullscreen').addEventListener('click', function () {

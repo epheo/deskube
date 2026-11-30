@@ -52,6 +52,9 @@ type Bridge interface {
 	// Entry is the bridge's page that plays the desktop, relative to
 	// Target, once paired.
 	Entry(ctx context.Context, v *vdiv1alpha1.VdiInstance) (string, error)
+	// CloseApp closes the app Sunshine runs, ending every stream of the
+	// desktop: the next stream launches it again.
+	CloseApp(ctx context.Context, v *vdiv1alpha1.VdiInstance) error
 }
 
 // ErrNoBridge is a desktop with no web bridge to play through.
@@ -89,6 +92,11 @@ func (NoBridge) BeginPairing(context.Context, *vdiv1alpha1.VdiInstance) (string,
 // Entry says there is none.
 func (NoBridge) Entry(context.Context, *vdiv1alpha1.VdiInstance) (string, error) {
 	return "", ErrNoBridge
+}
+
+// CloseApp says there is none.
+func (NoBridge) CloseApp(context.Context, *vdiv1alpha1.VdiInstance) error {
+	return ErrNoBridge
 }
 
 // Desktops is what the hub reads of a person's desktops.
@@ -467,6 +475,48 @@ func (h *Hub) Keep(s *auth.Session, id string) (Status, error) {
 		g.deadline = h.now().Add(h.cfg.TTL)
 	}
 	return h.status(g), nil
+}
+
+// closeTime bounds a close of the app: the player waits on it to start
+// its stream.
+const closeTime = 10 * time.Second
+
+// Resize closes the app of the caller's link id's desktop, before the
+// player starts a stream at its window's size. Sunshine runs the
+// desktop's resize, a prep command, when it launches the app, never
+// when a stream resumes it: without the close, a new stream keeps the
+// size the app was launched at.
+//
+// The app's programs run detached, or it has none: they stay, and the
+// desktop's windows with them. Other streams of the desktop end.
+func (h *Hub) Resize(ctx context.Context, s *auth.Session, id string) (Status, error) {
+	h.mu.Lock()
+	g, err := h.mine(s, id)
+	if err != nil {
+		h.mu.Unlock()
+		return Status{}, err
+	}
+	if g.state != StateReady {
+		st := h.status(g)
+		h.mu.Unlock()
+		return st, nil
+	}
+	key, uid := g.key(), g.cap.UID
+	h.mu.Unlock()
+	v, err := h.cfg.Desktops.Desktop(ctx, s, key.Namespace, key.Name)
+	if err != nil {
+		return Status{}, err
+	}
+	if v.UID != uid {
+		h.end(g, whyDeleted)
+		return h.Status(s, id)
+	}
+	cctx, cancel := context.WithTimeout(ctx, closeTime)
+	defer cancel()
+	if err := h.cfg.Bridge.CloseApp(cctx, v); err != nil {
+		return Status{}, bridgeErr(key, err)
+	}
+	return h.Status(s, id)
 }
 
 // Leave ends the caller's link id.

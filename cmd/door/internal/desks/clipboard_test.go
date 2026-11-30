@@ -131,6 +131,7 @@ func (frameBridge) BeginPairing(context.Context, *vdiv1alpha1.VdiInstance) (stri
 func (frameBridge) Entry(context.Context, *vdiv1alpha1.VdiInstance) (string, error) {
 	return "stream.html", nil
 }
+func (frameBridge) CloseApp(context.Context, *vdiv1alpha1.VdiInstance) error { return nil }
 
 // In Chromium, through the door's own player page: Paste into desktop
 // and Copy from desktop move text, through the address the manager

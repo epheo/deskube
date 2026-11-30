@@ -158,7 +158,8 @@ From a release, install it as above and start at step 3.
 
 The desktop takes the resolution and refresh rate Moonlight asks for,
 applied when the app launches, and returns to 1920x1080 at 60 Hz when
-the session ends.
+the session ends. A stream that resumes a running app keeps its size:
+see The player's size for how the door's player follows a window.
 
 ## Starting and stopping
 
@@ -992,6 +993,24 @@ Moonlight carries no clipboard: the text goes beside the stream.
 - The door dials the endpoint the manager wrote, port `clipboard`,
   8091 TCP, as it does the bridge's: never the Service's DNS name.
 - The text is never logged.
+
+### The player's size
+
+The desktop takes the size of the door's player, in device pixels.
+
+- At the stream's start, then a second after the player last changed
+  size: a window resized or zoomed, Full screen in or out. "Resizing to
+  2560x1440." while it happens.
+- 3840x2160 at most, the ratio kept, 320x200 at least.
+- Each size is a reconnect of a few seconds. Its windows stay.
+- Sunshine sets a desktop's size when it launches the app, not when a
+  stream resumes it: the door closes the app first, through the
+  bridge, as the owner. The app's programs run detached and stay.
+- That ends every other stream of the desktop: another tab's, a native
+  Moonlight's.
+- Full screen is the door's button. The bridge's own does nothing: its
+  frame may not go full screen, and a reload would end it.
+- The frame gets the size alone, in its address.
 
 ## The door
 

@@ -100,6 +100,7 @@ button, .button {
 button.small, .button.small { min-height: 30px; padding: 0 10px; font-size: 13px; }
 .primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
 .bar .button, .bar button { color: #fff; background: #1b1d21; border-color: #3c3f42; }
+.bar button.primary { border-color: var(--primary); background: var(--primary); color: var(--on-primary); }
 .danger { color: var(--danger); }
 .block { width: 100%; }
 

@@ -294,3 +294,17 @@ func (b *Bridges) Entry(ctx context.Context, v *vdiv1alpha1.VdiInstance) (string
 	}
 	return "stream.html?" + q.Encode(), nil
 }
+
+// CloseApp asks the bridge to close the app on Sunshine, as the owner.
+func (b *Bridges) CloseApp(ctx context.Context, v *vdiv1alpha1.VdiInstance) error {
+	h, err := b.host(ctx, v)
+	if err != nil {
+		return err
+	}
+	res, err := b.call(ctx, v, http.MethodPost, "/api/host/cancel", map[string]any{"host_id": h.ID})
+	if err != nil {
+		return err
+	}
+	done(res)
+	return nil
+}

@@ -476,6 +476,7 @@ func (bridge) BeginPairing(context.Context, *vdiv1alpha1.VdiInstance) (string, e
 	return "", errors.New("paired already")
 }
 func (bridge) Entry(context.Context, *vdiv1alpha1.VdiInstance) (string, error) { return "", nil }
+func (bridge) CloseApp(context.Context, *vdiv1alpha1.VdiInstance) error        { return nil }
 
 // ownerChangeCuts holds streams to alice's desktops and takes each
 // from her as the cache can see it: deleted while a finalizer holds it,

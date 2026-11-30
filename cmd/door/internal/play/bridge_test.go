@@ -41,6 +41,8 @@ type moonlightWeb struct {
 	added    []map[string]any
 	paired   bool
 	approved chan struct{}
+	// cancels are the bodies of POST /api/host/cancel.
+	cancels []map[string]any
 }
 
 func newMoonlightWeb(t *testing.T) *moonlightWeb {
@@ -84,6 +86,13 @@ func newMoonlightWeb(t *testing.T) *moonlightWeb {
 				_, _ = w.Write([]byte(`{"Paired":{}}` + "\n"))
 			case <-r.Context().Done():
 			}
+		case "POST /play/api/host/cancel":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			m.mu.Lock()
+			m.cancels = append(m.cancels, body)
+			m.mu.Unlock()
+			_ = enc.Encode(map[string]any{"success": true})
 		case "GET /play/api/apps":
 			if r.URL.Query().Get("host_id") != "7" {
 				http.NotFound(w, r)
@@ -150,6 +159,14 @@ func TestBridges(t *testing.T) {
 	if err != nil || entry != "stream.html?appId=881448767&dataTransport=websocket&hostId=7" {
 		t.Fatalf("Entry = %q, %v", entry, err)
 	}
+	if err := b.CloseApp(ctx, v); err != nil {
+		t.Fatalf("CloseApp = %v", err)
+	}
+	m.mu.Lock()
+	if len(m.cancels) != 1 || m.cancels[0]["host_id"] != float64(7) {
+		t.Errorf("cancels %v; want the owner's host, once", m.cancels)
+	}
+	m.mu.Unlock()
 	b.mu.Lock()
 	if len(b.locks) != 0 {
 		t.Errorf("%d host locks left: the map grows with every desktop", len(b.locks))

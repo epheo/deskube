@@ -2089,6 +2089,51 @@ deskube-images' `hack/bridge-e2e.sh` drives it.
 - The player loads the bridge's `stream.html` for the app titled
   Desktop, `dataTransport=websocket`.
 
+### The player's size
+
+The desktop takes the size of the player's frame: at a stream's start,
+then once its changes settle, a window resized or zoomed, the door's
+Full screen in or out, the sign-in banner shown or gone. "Resizing to
+2560x1440." while it happens.
+
+- Device pixels: the frame's box times devicePixelRatio, even, held
+  within 3840x2160 with its ratio kept, 320x200 at least. A size held
+  back shows letterboxed: the bridge draws its video `contain`.
+- A ResizeObserver on the frame, a second after its last change: a drag
+  makes one reconnect, not one per step.
+- The bridge's page reads its size from its address,
+  `videoSize=custom&videoSizeCustom.width=W&videoSizeCustom.height=H`,
+  once: a new size is a new page. Its address gets that and nothing
+  else; no message goes to the frame.
+- Sunshine runs its prep commands, deskube-resize among them, when it
+  launches the app, never when a stream resumes it: a new stream of a
+  running app kept the size it was launched at. So before each stream,
+  the first included, the player asks `POST /api/play/<link>/resize`,
+  and the door closes the app through the bridge, as its owner
+  (`/api/host/cancel`). The next stream launches it at its size.
+- The app's programs run detached, or it has none: Sunshine closes the
+  app, not them, and the desktop's windows stay. desk-session closes
+  idle apps the same way.
+- A close ends every stream of the desktop: another tab's, a native
+  Moonlight's. Accepted: a desktop plays to one person at a time.
+- The route asks as the person, as `/play` does, and closes nothing of
+  a link of another session, a link still pairing or ended, or a
+  desktop made again. A failed close still plays, at the former size,
+  and says why.
+- Full screen is the door's button alone: the frame's `allow` names no
+  fullscreen. The frame is then the full screen element, and stays it
+  through a reload. Full screen from within the frame would end with
+  the reload its new size asks.
+- Cost: a reconnect reloads the bridge's page, about 5.6 MB, as /play
+  is no-store, and Sunshine probes its encoders at each launch.
+
+Tests: Go for the route and the close; Chromium through the real page
+for the first size, the banner, three resizes within a second making
+one close and one load, in device pixels and capped, the Full screen
+button in and out, and the frame's address holding the size alone.
+Headless Chromium fires nothing on a device scale change alone: a zoom
+is tested only as the CSS box it changes.
+
 ### Pairing
 
 - On Open, when the bridge is not paired, the door begins a pairing,
