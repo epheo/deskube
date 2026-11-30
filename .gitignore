@@ -29,3 +29,5 @@ go.work
 todo.mdhack/stream-proof/.rendered/
 hack/golden/.rendered/
 hack/gnome/.rendered/
+# make build-installer
+/dist/
