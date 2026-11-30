@@ -35,7 +35,7 @@ import (
 //     would drop the link;
 //   - a Worker's script must share the document's origin, which an
 //     opaque one never does: hidden, the client decodes on the page;
-//   - its fetches are cross origin, with credentials.
+//   - its fetches are cross origin, and ask for credentials.
 
 // configPath is the bridge's config, the first script its pages load.
 const configPath = "config.js"
@@ -47,8 +47,22 @@ const opaque = "null"
 
 // sandboxShim runs before the bridge's script. Storage lives as long as
 // the page: an opaque origin keeps none.
+//
+// The client asks credentials on every fetch. None go: no host cookie
+// set some day, no HTTP auth, no client certificate an ingress asks for.
+// XMLHttpRequest has no omit: withCredentials stays false, which from an
+// opaque origin, where nothing is same origin, sends none. WebSocket has
+// no say; the door strips Cookie and Authorization from its handshake,
+// as from every /play request.
 const sandboxShim = `(() => {
   if (self.origin !== "null") return;
+  const fetch = window.fetch;
+  window.fetch = function (input, init) {
+    return fetch.call(this, input, Object.assign({}, init, { credentials: "omit" }));
+  };
+  Object.defineProperty(XMLHttpRequest.prototype, "withCredentials", {
+    configurable: true, get: () => false, set: () => {},
+  });
   for (const name of ["localStorage", "sessionStorage"]) {
     try { window[name]; continue; } catch (e) {}
     const m = new Map();
@@ -106,9 +120,9 @@ func rewriteConfig(res *http.Response, prefix string) error {
 	return nil
 }
 
-// frameCORS lets the frame read what it fetched. The link is the
-// credential, not a cookie: the session's is SameSite=Strict, not sent
-// from an opaque origin, and stripped before the bridge in any case.
+// frameCORS lets the frame read what it fetched, sent with no
+// credentials: the link is the credential. No Allow-Credentials: a
+// request from the frame that carried any could not read its answer.
 // Another site sends its own Origin, which the door refuses.
 func frameCORS(h http.Header, origin string) {
 	for k := range h {
@@ -121,7 +135,6 @@ func frameCORS(h http.Header, origin string) {
 		return
 	}
 	h.Set("Access-Control-Allow-Origin", opaque)
-	h.Set("Access-Control-Allow-Credentials", "true")
 }
 
 // preflight answers a frame's CORS preflight without the bridge, which

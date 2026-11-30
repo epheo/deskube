@@ -1463,6 +1463,10 @@ cluster: the deskube-images README.
 - In the sandbox's opaque origin no Worker starts: the bridge's client
   decodes on the player page's own thread. Its settings last as long
   as the page.
+- The player's fetches carry no credentials, yet its page, scripts and
+  WebSocket do, as the browser decides: a SameSite=None cookie for the
+  door's host, or a client certificate the ingress asks for, rides on
+  them. The door strips Cookie and Authorization before the bridge.
 
 ## License
 

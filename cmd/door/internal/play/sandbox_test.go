@@ -95,8 +95,8 @@ func TestFrameReadsItsFetches(t *testing.T) {
 	if v := res.Header.Values("Access-Control-Allow-Origin"); len(v) != 1 || v[0] != "null" {
 		t.Errorf("Access-Control-Allow-Origin %v; want null once", v)
 	}
-	if v := res.Header.Values("Access-Control-Allow-Credentials"); len(v) != 1 || v[0] != "true" {
-		t.Errorf("Access-Control-Allow-Credentials %v; want true once", v)
+	if v := res.Header.Values("Access-Control-Allow-Credentials"); len(v) != 0 {
+		t.Errorf("Access-Control-Allow-Credentials %v; want none: the frame sends no credentials", v)
 	}
 	res, _ = get(t, r.door.URL+src+"api/role", "")
 	if v := res.Header.Get("Access-Control-Allow-Origin"); v != "" {
