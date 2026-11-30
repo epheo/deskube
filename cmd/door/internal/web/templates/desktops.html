@@ -1,11 +1,12 @@
-{{template "head-start" .}}<title>Your desktops - {{.Title}}</title>
+{{template "head-start" .}}<title>{{.Heading}} - {{.Title}}</title>
 {{template "head-end" .}}
-<body data-page="desktops">
+<body data-page="desktops" data-list="{{.List}}">
 {{template "bar" .}}
 <main class="wrap">
-  <h1>Your desktops</h1>
+  <h1>{{.Heading}}</h1>
   {{if .Said}}<p class="said ok" role="status">{{.Said}}</p>{{end}}
   <div id="desks" aria-live="polite">{{template "list" .}}</div>
+  {{if .One}}<p class="foot"><a href="/">All your desktops</a></p>{{end}}
 </main>
 </body>
 </html>
@@ -65,5 +66,6 @@
   </div>
 </section>
 {{end}}{{end}}
-{{if .Empty}}<p class="empty">You have no desktop, and no pool is open to you here. An admin gives you one.</p>{{end}}
+{{if .Empty}}{{if .One}}<p class="empty">{{.Gone}}</p>
+{{else}}<p class="empty">You have no desktop, and no pool is open to you here. An admin gives you one.</p>{{end}}{{end}}
 {{end}}

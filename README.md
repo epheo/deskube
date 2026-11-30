@@ -1071,6 +1071,18 @@ Every call made for the person presents it.
 - Every write goes with the person's token: RBAC and `config/policy`
   decide. The door's own account may write nothing.
 
+### A desktop's own address
+
+    https://desks.example.com/desktops/<namespace>/<desktop>
+
+- One desktop, its acts and Open, as the list shows it: a link an
+  admin hands a person, or a GitOps UI's Open.
+- Signed out, it signs in and lands back on it.
+- Not theirs, absent, or in a namespace the door does not serve: one
+  answer, 404, the same bytes. The address tells nothing RBAC does not
+  let them list.
+- Start, Stop and Restart come back to it; Give back goes to the list.
+
 ### Playing
 
 - Open makes a link to the desktop: signed, bound to the session, the
