@@ -1254,9 +1254,10 @@ carries the kubelet's reason when a desktop does not start.
 UnpairPending is True while clients not known to be the owner's are
 removed.
 PodReady is False, reason `NamespaceGroupsInvalid`, while the
-namespace's groups annotation does not parse, see The desktop's group:
-the Deployment is left as it is, and a stop waits, until an admin
-fixes it.
+namespace's groups annotation does not parse, see The desktop's group.
+Until an admin fixes it the pod template stays as it is, and nothing
+starts. A stop still goes through: the Deployment scales to 0, its
+replicas alone changed.
 Ready is False, reason `EndpointsPending`, until the Services'
 endpoints name the desktop's pod.
 BridgeClient is False while the web bridge's new client is not
@@ -1496,10 +1497,11 @@ once:
 
 ## Upgrading to a desktop's own group
 
-Every desktop that runs no sandboxes gets an `fsGroup`, and
-`fsGroupChangePolicy: OnRootMismatch`: its pod template changes once,
-and it restarts when its session ends. Meanwhile `UpdatePending` says
+Every desktop gets `fsGroupChangePolicy: OnRootMismatch`, and one that
+runs no sandboxes an `fsGroup` too: its pod template changes once, and
+it restarts when its session ends. Meanwhile `UpdatePending` says
 `waiting for the session to end: securityContext`.
+A sandbox desktop keeps its group, 1000.
 In an OpenShift project the group is the one the SCC gave already: the
 home keeps its owner.
 A desktop that crash looped where no SCC runs, unable to read its admin
