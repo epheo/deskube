@@ -1724,10 +1724,18 @@ none. RBAC and the policies of `config/policy` decide, as for `oc`.
   - Before that config, a shim: storage in memory, as reading
     localStorage throws; Worker hidden, as an opaque origin starts
     none, so the client decodes on the page.
-  - Its fetches are cross origin, with credentials: `/play` answers
-    `Access-Control-Allow-Origin: null` with credentials, and preflights
-    itself. The link is the credential; the session cookie is
-    SameSite=Strict, not sent from the frame, and stripped anyway.
+  - Its fetches are cross origin, and ask for credentials. The shim
+    sends none: fetch omits them, XMLHttpRequest keeps withCredentials
+    false. `/play` answers `Access-Control-Allow-Origin: null` without
+    Allow-Credentials, and preflights itself. The link is the
+    credential: no host cookie set some day, no HTTP auth, no client
+    certificate an ingress asks for rides along.
+  - What the shim cannot reach still asks with credentials, by the
+    browser's rules: the frame's page, its scripts and styles, and the
+    WebSocket, which has no credentials mode. Chromium sends a
+    SameSite=None host cookie on all of them. The door strips Cookie
+    and Authorization before the bridge; only another origin for
+    `/play` would keep them in the browser.
 - The door relays to the bridge under a context the link ends: ending
   it cancels every request, and ReverseProxy then closes the bridge's
   side of a WebSocket, and the browser's.

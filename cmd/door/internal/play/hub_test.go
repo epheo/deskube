@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -134,6 +135,8 @@ type backend struct {
 	// config is its config.js, gzipped when asked, as a web server would.
 	config string
 	hits   int
+	// files are pages and scripts it serves by name, as text.
+	files map[string]string
 }
 
 func newBackend(t *testing.T) *backend {
@@ -143,7 +146,17 @@ func newBackend(t *testing.T) *backend {
 		b.seen = r.Header.Clone()
 		b.hits++
 		config := b.config
+		file, isFile := b.files[path.Base(r.URL.Path)]
 		b.mu.Unlock()
+		if isFile {
+			kind := "text/html; charset=utf-8"
+			if strings.HasSuffix(r.URL.Path, ".js") {
+				kind = "text/javascript; charset=utf-8"
+			}
+			w.Header().Set("Content-Type", kind)
+			_, _ = io.WriteString(w, file)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "/config.js") {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 			if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
@@ -177,7 +190,15 @@ func newBackend(t *testing.T) *backend {
 	return b
 }
 
+// asked is a request as it reached the door, before anything strips it.
+type asked struct {
+	path   string
+	header http.Header
+}
+
 type rig struct {
+	mu      sync.Mutex
+	asked   []asked
 	hub     *Hub
 	store   *auth.Store
 	desks   *fakeDesktops
@@ -208,7 +229,13 @@ func newRig(t *testing.T, ttl time.Duration) *rig {
 		Key: keys.Capability, Store: store, Desktops: r.desks, Bridge: r.bridge,
 		TTL: ttl, Ceiling: time.Hour, Recheck: time.Second, PairTimeout: 5 * time.Second,
 	})
-	r.door = httptest.NewServer(r.hub.Handler(func(req *http.Request) string { return "http://" + req.Host }))
+	play := r.hub.Handler(func(req *http.Request) string { return "http://" + req.Host })
+	r.door = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.mu.Lock()
+		r.asked = append(r.asked, asked{path: req.URL.Path, header: req.Header.Clone()})
+		r.mu.Unlock()
+		play.ServeHTTP(w, req)
+	}))
 	t.Cleanup(r.door.Close)
 	r.alice = store.Start("alice", auth.MethodToken, auth.Grant{Token: "t-alice"})
 	return r
