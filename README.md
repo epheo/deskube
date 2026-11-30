@@ -1202,6 +1202,23 @@ door serves.
 - GPU memory and GPU time have no limit in Kubernetes. A frame cap and
   a resolution cap per desktop are what bound them.
 
+## The desktop's group
+
+The desktop's home and its admin password file belong to the pod's
+`fsGroup`, which the manager always sets:
+
+- the first group of the namespace's
+  `openshift.io/sa.scc.supplemental-groups`, or of
+  `openshift.io/sa.scc.uid-range` without it: the one OpenShift's
+  restricted-v2 SCC assigns, so it admits the pod;
+- without either, 1000, the image's group;
+- on a desktop that runs sandboxes, 1000, see below.
+
+The user stays the SCC's, or the image's 1000 where no SCC runs:
+OpenShift's `default` namespace, or plain Kubernetes.
+`fsGroupChangePolicy` is `OnRootMismatch`: the kubelet walks the home
+only when its top is not the group's.
+
 ## Desktops that run sandboxes
 
 Steam, Flatpak, and container engines build sandboxes of their own,
@@ -1236,6 +1253,10 @@ Conditions: PodReady, NetworkReady, StreamingReady, Ready. PodReady
 carries the kubelet's reason when a desktop does not start.
 UnpairPending is True while clients not known to be the owner's are
 removed.
+PodReady is False, reason `NamespaceGroupsInvalid`, while the
+namespace's groups annotation does not parse, see The desktop's group:
+the Deployment is left as it is, and a stop waits, until an admin
+fixes it.
 Ready is False, reason `EndpointsPending`, until the Services'
 endpoints name the desktop's pod.
 BridgeClient is False while the web bridge's new client is not
@@ -1473,6 +1494,19 @@ once:
     oc get vdiinstances -A -l '!vdi.desku.be/pool' \
       -o custom-columns=NAMESPACE:.metadata.namespace,NAME:.metadata.name,OWNER:.spec.owner
 
+## Upgrading to a desktop's own group
+
+Every desktop that runs no sandboxes gets an `fsGroup`, and
+`fsGroupChangePolicy: OnRootMismatch`: its pod template changes once,
+and it restarts when its session ends. Meanwhile `UpdatePending` says
+`waiting for the session to end: securityContext`.
+In an OpenShift project the group is the one the SCC gave already: the
+home keeps its owner.
+A desktop that crash looped where no SCC runs, unable to read its admin
+password, starts.
+Deploy `config/rbac` with the manager: it reads namespaces, their
+metadata.
+
 ## Development
 
     make test                  # envtest
@@ -1515,8 +1549,9 @@ cluster: the deskube-images README.
   `nvidia.com/gpu.shared: 1`. An NVIDIA node needs the changes in
   `docs/gpu-nvidia.md` first.
 - The gaming images also need a GPU, see the GPU gap.
-- The home volume and the admin password file are group owned through
-  OpenShift's fsGroup; plain Kubernetes needs one set.
+- A home on storage that ignores `fsGroup`, such as NFS, hostPath, or
+  a CSI driver whose `fsGroupPolicy` is `None`, is writable only if
+  the storage makes it so for the desktop's user.
 - The admin password reaches the pod as a file named by
   `DESKUBE_ADMIN_PASSWORD_FILE`, no longer as an environment variable.
   An image whose desk-session does not read it fails to pair, and its

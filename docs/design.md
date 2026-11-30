@@ -32,7 +32,8 @@ Restarted 2026-09-23 on KubeVirt VMs, moved to pods only on 2026-10-05.
 - The newest Fedora release, not a pinned one.
 - Wayland sessions only. No Xorg server, no X11 capture.
 - Xwayland only in the gaming image: Steam and Proton games are X11.
-- Runs as any UID in group 0, as OpenShift assigns one.
+- Runs as any UID in group 0, as OpenShift assigns one, or as 1000
+  where nothing assigns one.
 
 ## Resources
 
@@ -110,12 +111,36 @@ The admin password reaches the pod as a read-only file named by
 `DESKUBE_ADMIN_PASSWORD_FILE`.
 As an environment variable it sat in PID 1's environment and in the
 runtime's container config.
-The file is 0440, read through the group: OpenShift's arbitrary UID is
-in group 0 and the fsGroup, a sandbox desktop's UID 1000 in fsGroup 1000.
+The file is 0440, read through the pod's fsGroup.
 The desktop's own programs can still read it, as they could PID 1's
 environment.
 An image whose desk-session does not read the file gets no password:
 its pairing fails and its web UI takes the first password anyone sets.
+
+The manager always sets the pod's fsGroup, which owns the home too:
+
+- An ordinary desktop's is the first group of the namespace's
+  `openshift.io/sa.scc.supplemental-groups`, or of
+  `openshift.io/sa.scc.uid-range` without it, as OpenShift's SCC
+  admission reads them: restricted-v2 assigns that one, and admits no
+  other.
+- Without either annotation, 1000, the image's group.
+- A sandbox desktop's is 1000, its user's inside its user namespace.
+
+Left to the SCC, it was unset where no SCC runs: OpenShift's `default`
+namespace, plain Kubernetes. The image's user 1000 then read no admin
+password, its Secret file root's and 0440, and wrote no fresh home.
+runAsUser and runAsGroup stay unset on an ordinary desktop: the SCC
+gives the user, or the image does.
+`fsGroupChangePolicy: OnRootMismatch`: the default walks the whole home
+at every start, and some CSI drivers fail it.
+The other volumes need no group: `/dev/shm`, a tmpfs, and the bridge's
+emptyDir are writable by every user.
+An annotation that does not parse fails the SCC too: PodReady False,
+`NamespaceGroupsInvalid`, and the Deployment is not touched.
+The manager reads namespaces as metadata, from its cache, and keeps
+their two annotations alone. A change of either wakes the namespace's
+desktops.
 
 ### Pairing
 
