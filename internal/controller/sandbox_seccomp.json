@@ -527,13 +527,6 @@
    "action": "SCMP_ACT_ERRNO",
    "errnoRet": 1,
    "names": [
-    "chroot"
-   ]
-  },
-  {
-   "action": "SCMP_ACT_ERRNO",
-   "errnoRet": 1,
-   "names": [
     "delete_module",
     "finit_module",
     "init_module",
@@ -662,6 +655,12 @@
    "errnoRet": 1,
    "names": [
     "perf_event_open"
+   ]
+  },
+  {
+   "action": "SCMP_ACT_ALLOW",
+   "names": [
+    "chroot"
    ]
   }
  ]

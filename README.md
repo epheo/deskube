@@ -1257,6 +1257,9 @@ available and reports it in the `SeccompFiltered` condition:
 
 The built in profile is podman's default on Fedora, resolved for a
 container without capabilities by `hack/seccomp/flatten.py`.
+One change: it allows `chroot`. The kernel checks its capability in
+the caller's own user namespace, so it fails in the desktop's and
+works only inside a nested one, where Chromium's sandbox needs it.
 
 ## Status
 
