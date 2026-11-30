@@ -13,8 +13,10 @@ grantMethod: auto
 redirectURIs:
 - https://desks.apps.example.com/auth/callback
 ---
-# The door. It serves every namespace labeled vdi.desku.be/door=door:
-# oc label namespace <namespace> vdi.desku.be/door=door
+# The door. It serves every namespace labeled vdi.desku.be/desktops=enabled:
+# oc label namespace <namespace> vdi.desku.be/desktops=enabled
+# The label names no door, so a platform can set it without reading
+# VdiDoors. Several doors: give each its own label instead.
 apiVersion: vdi.desku.be/v1alpha1
 kind: VdiDoor
 metadata:
@@ -23,7 +25,7 @@ spec:
   namespace: deskube-door
   namespaceSelector:
     matchLabels:
-      vdi.desku.be/door: door
+      vdi.desku.be/desktops: enabled
   publicURL: https://desks.apps.example.com
   oauth:
     clientID: deskube-door

@@ -27,6 +27,12 @@ const (
 	// runs for. Such a pod reaches the web bridge of every desktop the
 	// door serves, on BridgePort and ClipboardPort alone.
 	DoorLabel = "vdi.desku.be/door"
+	// DesktopsLabel, set to DesktopsEnabled on a namespace, is the opt-in
+	// the OpenShift door template selects. It names no door, so a platform
+	// sets it without reading VdiDoors. Not "on": YAML 1.1 reads that as a
+	// bool, and a typed decode turns it into "true" without an error.
+	DesktopsLabel   = "vdi.desku.be/desktops"
+	DesktopsEnabled = "enabled"
 	// BridgePort is the web bridge's HTTP port, on the Service a
 	// desktop's status.bridge names, by BridgePortName.
 	BridgePort     int32 = 8090

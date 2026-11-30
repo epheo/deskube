@@ -1106,7 +1106,11 @@ It makes the namespace `deskube-door`, an OAuthClient
 
 5. Serve a namespace's desktops by labeling it:
 
-       oc label namespace design vdi.desku.be/door=door
+       oc label namespace design vdi.desku.be/desktops=enabled
+
+   The label names no door: a platform that turns desktops on per
+   namespace sets it without reading VdiDoors. With several doors, give
+   each its own label in its namespaceSelector.
 
 6. Check: `oc get vdidoor door` reads Ready True and lists `design`
    under Serves. People sign in at `https://$DOOR_HOST`.
