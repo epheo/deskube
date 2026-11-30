@@ -30,6 +30,7 @@ import (
 	"strconv"
 	"sync"
 
+	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -74,9 +75,14 @@ func Address(slice *discoveryv1.EndpointSlice, v *vdiv1alpha1.VdiInstance) (stri
 		slice.Labels[discoveryv1.LabelManagedBy] != sliceManager {
 		return "", errNoEndpoints
 	}
+	// As the manager writes it: an address of the pod, and the bridge's
+	// one port, TCP. An FQDN endpoint would name anywhere.
+	if slice.AddressType != discoveryv1.AddressTypeIPv4 && slice.AddressType != discoveryv1.AddressTypeIPv6 {
+		return "", errNoEndpoints
+	}
 	port := int32(0)
 	for _, p := range slice.Ports {
-		if p.Port != nil && (*p.Port == vdiv1alpha1.BridgePort || len(slice.Ports) == 1) {
+		if p.Port != nil && *p.Port == vdiv1alpha1.BridgePort && (p.Protocol == nil || *p.Protocol == corev1.ProtocolTCP) {
 			port = *p.Port
 		}
 	}

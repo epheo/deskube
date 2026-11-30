@@ -138,7 +138,7 @@ func newBackend(t *testing.T) *backend {
 		b.mu.Lock()
 		b.seen = r.Header.Clone()
 		b.mu.Unlock()
-		if r.Header.Get("Upgrade") != "websocket" {
+		if r.Header.Get("Upgrade") == "" {
 			w.Header().Set("Content-Security-Policy", "default-src *")
 			w.Header().Set("Set-Cookie", "__Host-deskube-door=planted; Path=/; Secure")
 			_, _ = io.WriteString(w, "bridge "+r.URL.Path)

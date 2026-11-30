@@ -65,7 +65,9 @@ func TestBridgeAddressFromTheDesktopsSlice(t *testing.T) {
 	if addr, err := Address(good, v); err != nil || addr != "10.128.0.7:8090" {
 		t.Fatalf("Address = %q, %v", addr, err)
 	}
-	if addr, err := Address(slice(v, "fd00::7"), v); err != nil || addr != "[fd00::7]:8090" {
+	six := slice(v, "fd00::7")
+	six.AddressType = discoveryv1.AddressTypeIPv6
+	if addr, err := Address(six, v); err != nil || addr != "[fd00::7]:8090" {
 		t.Fatalf("an IPv6 endpoint: %q, %v", addr, err)
 	}
 	for name, mutate := range map[string]func(*discoveryv1.EndpointSlice){
@@ -79,6 +81,11 @@ func TestBridgeAddressFromTheDesktopsSlice(t *testing.T) {
 			s.Endpoints[0].Conditions.Ready = ptr.To(false)
 		},
 		"no endpoint": func(s *discoveryv1.EndpointSlice) { s.Endpoints = nil },
+		"of FQDNs":    func(s *discoveryv1.EndpointSlice) { s.AddressType = discoveryv1.AddressTypeFQDN },
+		"of another port": func(s *discoveryv1.EndpointSlice) {
+			s.Ports[0].Port = ptr.To[int32](8080)
+		},
+		"of UDP": func(s *discoveryv1.EndpointSlice) { s.Ports[0].Protocol = ptr.To(corev1.ProtocolUDP) },
 	} {
 		s := good.DeepCopy()
 		mutate(s)
