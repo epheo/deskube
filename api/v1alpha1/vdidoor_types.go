@@ -47,7 +47,8 @@ const (
 
 // VdiDoorSpec says where a door runs, whose desktops it serves, and
 // how people sign in to it.
-// +kubebuilder:validation:XValidation:rule="!(self.namespace in self.namespaces)",message="a door serves no namespace it runs in: whoever creates pods there could label one as the door"
+// +kubebuilder:validation:XValidation:rule="!has(self.namespaces) || !(self.namespace in self.namespaces)",message="a door serves no namespace it runs in: whoever creates pods there could label one as the door"
+// +kubebuilder:validation:XValidation:rule="has(self.namespaces) || has(self.namespaceSelector)",message="name the namespaces the door serves, or select them"
 // +kubebuilder:validation:XValidation:rule="(!has(self.oauth) && !has(self.oidc)) || has(self.publicURL)",message="a sign-in flow comes back to publicURL: set it"
 type VdiDoorSpec struct {
 	// Namespace is where the door's pods run. Its pods labeled
@@ -56,12 +57,20 @@ type VdiDoorSpec struct {
 	// +kubebuilder:validation:MaxLength=63
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Namespace string `json:"namespace"`
-	// Namespaces are those whose desktops the door serves.
+	// Namespaces are those whose desktops the door serves, by name.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:items:MaxLength=63
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +listType=set
-	Namespaces []string `json:"namespaces"`
+	// +optional
+	Namespaces []string `json:"namespaces,omitempty"`
+	// NamespaceSelector serves besides every namespace whose labels it
+	// matches, as they come and go. The label is the authorization: who
+	// may label a Namespace opts it in. Never spec.namespace.
+	// +kubebuilder:validation:XValidation:rule="(has(self.matchLabels) && size(self.matchLabels) > 0) || (has(self.matchExpressions) && self.matchExpressions.exists(e, e.operator == 'In' || e.operator == 'Exists'))",message="name a label the namespaces carry: a matchLabels entry, or an In or Exists expression. Empty, NotIn or DoesNotExist alone select nearly every namespace, kube-system included"
+	// +kubebuilder:validation:XValidation:rule="!has(self.matchExpressions) || self.matchExpressions.all(e, (e.operator == 'In' || e.operator == 'NotIn') ? (has(e.values) && size(e.values) > 0) : (!has(e.values) || size(e.values) == 0))",message="In and NotIn take values, Exists and DoesNotExist none"
+	// +optional
+	NamespaceSelector *metav1.LabelSelector `json:"namespaceSelector,omitempty"`
 	// PublicURL is the door's address as browsers use it. Sign-in flows
 	// come back to it, at /auth/callback, and its origin is the only one
 	// the door's routes take. The admin exposes the door's Service
@@ -136,6 +145,12 @@ type VdiDoorStatus struct {
 	// expose at publicURL.
 	// +optional
 	Service string `json:"service,omitempty"`
+	// Namespaces are those the door serves now: named or selected, and
+	// its account bound there. The door reads them, live, from the Secret
+	// <door>-served the manager writes in its namespace.
+	// +optional
+	// +listType=set
+	Namespaces []string `json:"namespaces,omitempty"`
 	// +optional
 	// +listType=map
 	// +listMapKey=type
@@ -146,7 +161,7 @@ type VdiDoorStatus struct {
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:scope=Cluster
 // +kubebuilder:printcolumn:name="Namespace",type=string,JSONPath=`.spec.namespace`
-// +kubebuilder:printcolumn:name="Serves",type=string,JSONPath=`.spec.namespaces`
+// +kubebuilder:printcolumn:name="Serves",type=string,JSONPath=`.status.namespaces`
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Service",type=string,JSONPath=`.status.service`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

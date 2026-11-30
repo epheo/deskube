@@ -9,6 +9,9 @@
 # would take.
 # The served namespaces are asked cluster wide, not one by one: CEL
 # allows two authorizer checks per expression, about thirty a policy.
+# A namespaceSelector is asked the same. A namespace labeled later is
+# never asked here: the label is the authorization, and only who may
+# update a Namespace sets one.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

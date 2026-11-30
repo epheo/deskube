@@ -248,6 +248,7 @@ var _ = Describe("Browser play", Ordered, func() {
 		}
 		Expect(k8sClient.Create(ctx, door)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, door))).To(Succeed()) })
+		served(door, serves...)
 	}
 	samePolicy := func(name string, want networkingv1.NetworkPolicySpec) bool {
 		GinkgoHelper()
@@ -279,7 +280,7 @@ var _ = Describe("Browser play", Ordered, func() {
 		newDoor("far", "door-far", "finance")
 	})
 
-	It("takes a door's namespaces as DNS labels, at least one, and its name as one", func() {
+	It("takes a door's namespaces as DNS labels, or a selector, and its name as one", func() {
 		refused := func(door *vdiv1alpha1.VdiDoor) {
 			GinkgoHelper()
 			Expect(apierrors.IsInvalid(k8sClient.Create(ctx, door, client.DryRunAll))).To(BeTrue(), door.Name)
@@ -291,6 +292,42 @@ var _ = Describe("Browser play", Ordered, func() {
 			}
 		}
 		refused(door("none", doorNS))
+		emptyList := door("empty-list", doorNS)
+		emptyList.Spec.Namespaces = []string{}
+		refused(emptyList)
+		// Empty, a selector would select every namespace.
+		everywhere := door("everywhere", doorNS)
+		everywhere.Spec.NamespaceSelector = &metav1.LabelSelector{}
+		refused(everywhere)
+		selected := door("selected", doorNS)
+		selected.Spec.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{vdiv1alpha1.DoorLabel: "selected"}}
+		Expect(k8sClient.Create(ctx, selected, client.DryRunAll)).To(Succeed())
+		expressed := door("expressed", doorNS, ns)
+		expressed.Spec.NamespaceSelector = &metav1.LabelSelector{MatchExpressions: []metav1.LabelSelectorRequirement{{
+			Key: "team", Operator: metav1.LabelSelectorOpExists,
+		}}}
+		Expect(k8sClient.Create(ctx, expressed, client.DryRunAll)).To(Succeed())
+		selecting := func(name string, exprs ...metav1.LabelSelectorRequirement) *vdiv1alpha1.VdiDoor {
+			d := door(name, doorNS)
+			d.Spec.NamespaceSelector = &metav1.LabelSelector{MatchExpressions: exprs}
+			return d
+		}
+		// Each of these alone selects nearly every namespace, or none
+		// parses.
+		refused(selecting("not-in", metav1.LabelSelectorRequirement{
+			Key: "team", Operator: metav1.LabelSelectorOpNotIn, Values: []string{"finance"},
+		}))
+		refused(selecting("absent", metav1.LabelSelectorRequirement{Key: "team", Operator: metav1.LabelSelectorOpDoesNotExist}))
+		refused(selecting("in-nothing",
+			metav1.LabelSelectorRequirement{Key: "team", Operator: metav1.LabelSelectorOpIn},
+		))
+		refused(selecting("exists-with", metav1.LabelSelectorRequirement{
+			Key: "team", Operator: metav1.LabelSelectorOpExists, Values: []string{"design"},
+		}))
+		Expect(k8sClient.Create(ctx, selecting("narrowed",
+			metav1.LabelSelectorRequirement{Key: "team", Operator: metav1.LabelSelectorOpIn, Values: []string{"design"}},
+			metav1.LabelSelectorRequirement{Key: "tier", Operator: metav1.LabelSelectorOpNotIn, Values: []string{"prod"}},
+		), client.DryRunAll)).To(Succeed())
 		refused(door("upper", doorNS, "Design"))
 		refused(door("dotted", "door.system", ns))
 		refused(door("twice", doorNS, ns, ns))
@@ -708,19 +745,22 @@ var _ = Describe("The desktop's watches", Ordered, func() {
 		}
 		Expect(k8sClient.Create(ctx, door)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, door))).To(Succeed()) })
+		// Named is not served: the door controller says served, once bound.
+		Consistently(doorPods, "1s").Should(BeEmpty())
+		served(door, ns)
 		Eventually(doorPods, soon).Should(ConsistOf("door-a/watching"))
 
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(door), door)).To(Succeed())
 		door.Spec.Namespace = "door-b"
 		Expect(k8sClient.Update(ctx, door)).To(Succeed())
 		Eventually(doorPods, soon).Should(ConsistOf("door-b/watching"))
 
-		// The namespace it no longer serves hears of it too.
-		door.Spec.Namespaces = []string{"design"}
-		Expect(k8sClient.Update(ctx, door)).To(Succeed())
+		// The namespace it no longer serves hears of it too: a status
+		// write, no new generation.
+		served(door, "design")
 		Eventually(doorPods, soon).Should(BeEmpty())
 
-		door.Spec.Namespaces = []string{"design", ns}
-		Expect(k8sClient.Update(ctx, door)).To(Succeed())
+		served(door, "design", ns)
 		Eventually(doorPods, soon).Should(ConsistOf("door-b/watching"))
 
 		Expect(k8sClient.Delete(ctx, door)).To(Succeed())
@@ -740,3 +780,17 @@ var _ = Describe("The desktop's watches", Ordered, func() {
 		Eventually(addresses, soon).Should(ConsistOf("10.128.7.2"))
 	})
 })
+
+// served writes what the door controller would: the namespaces a door
+// serves, in its status, which the desktops' policies follow.
+func served(door *vdiv1alpha1.VdiDoor, namespaces ...string) {
+	GinkgoHelper()
+	Eventually(func() error {
+		got := &vdiv1alpha1.VdiDoor{}
+		if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(door), got); err != nil {
+			return err
+		}
+		got.Status.Namespaces = namespaces
+		return k8sClient.Status().Update(ctx, got)
+	}).Should(Succeed())
+}

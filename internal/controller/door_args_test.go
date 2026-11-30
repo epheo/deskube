@@ -47,7 +47,7 @@ func TestDoorArgsPasteToken(t *testing.T) {
 		"a flow, asked for":   {vdiv1alpha1.VdiDoorSpec{OAuth: flow, PasteToken: ptr.To(true)}, "--paste-token=true"},
 		"no flow, turned off": {vdiv1alpha1.VdiDoorSpec{PasteToken: ptr.To(false)}, "--paste-token=false"},
 	} {
-		args := doorArgs(&vdiv1alpha1.VdiDoor{Spec: c.spec}, []string{"design"})
+		args := doorArgs(&vdiv1alpha1.VdiDoor{Spec: c.spec})
 		if !slices.Contains(args, c.want) {
 			t.Errorf("%s: args %v; want %s", name, args, c.want)
 		}

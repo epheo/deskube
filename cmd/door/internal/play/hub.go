@@ -119,6 +119,8 @@ const (
 	whyPairSlow  = "Pairing with the desktop took too long. Open it again."
 	whyPairStart = "The desktop's player does not answer yet. Open it again."
 	whyCrowded   = "You opened too many desktops at once: this one closed."
+	// WhyUnserved ends the links of a namespace the door no longer serves.
+	WhyUnserved = "This door no longer serves this desktop."
 )
 
 // Bounds per person and per pass: one person's links, streams or
@@ -495,6 +497,12 @@ func (h *Hub) DesktopChanged(key types.NamespacedName, v *vdiv1alpha1.VdiInstanc
 			h.endLocked(g, whyMoved)
 		}
 	}
+}
+
+// NamespaceGone ends every link to a desktop of ns, which the door no
+// longer serves: at once, not at the next re-check.
+func (h *Hub) NamespaceGone(ns string) {
+	h.endWhere(func(g *grant) bool { return g.cap.Namespace == ns }, WhyUnserved)
 }
 
 // keepEnded is how long an ended link still tells the player why.

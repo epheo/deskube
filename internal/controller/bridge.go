@@ -36,7 +36,9 @@ import (
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
@@ -61,7 +63,7 @@ const (
 )
 
 // Read alone, from the cache, to write each desktop's policy: a door's
-// spec says whose pods reach the bridges.
+// spec.namespace and status.namespaces say whose pods reach the bridges.
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdidoors,verbs=list;watch
 
 func (r *VdiInstanceReconciler) bridgeImage() string {
@@ -200,7 +202,8 @@ func bridgeServiceName(vdi *vdiv1alpha1.VdiInstance) string {
 // the door's namespace, labeled with its name. A door's label, not one
 // all doors share: another door in that namespace may serve others.
 // Doors are few, and a list field is not a selectable one: the list is
-// read whole.
+// read whole. Served is status.namespaces, as the door controller
+// resolved names and selector: what the door itself reads.
 func (r *VdiInstanceReconciler) doorPeers(
 	ctx context.Context, namespace string,
 ) ([]networkingv1.NetworkPolicyPeer, error) {
@@ -211,7 +214,7 @@ func (r *VdiInstanceReconciler) doorPeers(
 	slices.SortFunc(doors.Items, func(a, b vdiv1alpha1.VdiDoor) int { return strings.Compare(a.Name, b.Name) })
 	var peers []networkingv1.NetworkPolicyPeer
 	for _, door := range doors.Items {
-		if !door.DeletionTimestamp.IsZero() || !slices.Contains(door.Spec.Namespaces, namespace) {
+		if !door.DeletionTimestamp.IsZero() || !slices.Contains(door.Status.Namespaces, namespace) {
 			continue
 		}
 		peers = append(peers, networkingv1.NetworkPolicyPeer{
@@ -224,13 +227,22 @@ func (r *VdiInstanceReconciler) doorPeers(
 	return peers, nil
 }
 
+// doorServes is a change of the namespaces a door serves, which its
+// status says: no new generation.
+var doorServes = predicate.Funcs{
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		old, now := e.ObjectOld.(*vdiv1alpha1.VdiDoor), e.ObjectNew.(*vdiv1alpha1.VdiDoor)
+		return !slices.Equal(old.Status.Namespaces, now.Status.Namespaces)
+	},
+}
+
 // desktopsOfDoor names the desktops of the namespaces a door serves. An
 // update maps the old door too: a namespace it no longer serves closes
 // to its pods.
 func (r *VdiInstanceReconciler) desktopsOfDoor(ctx context.Context, obj client.Object) []reconcile.Request {
 	door := obj.(*vdiv1alpha1.VdiDoor)
 	var requests []reconcile.Request
-	for _, ns := range door.Spec.Namespaces {
+	for _, ns := range door.Status.Namespaces {
 		desktops := &vdiv1alpha1.VdiInstanceList{}
 		if err := r.List(ctx, desktops, client.InNamespace(ns)); err != nil {
 			logf.FromContext(ctx).Error(err, "cannot list the desktops a door serves", "door", door.Name, "namespace", ns)

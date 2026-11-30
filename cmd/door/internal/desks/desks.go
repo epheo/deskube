@@ -26,6 +26,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
+	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -43,6 +45,7 @@ import (
 	"k8s.io/client-go/util/flowcontrol"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 )
@@ -75,54 +78,174 @@ const (
 // Nothing in it reaches a person before their own token says they may
 // get it.
 type Desks struct {
-	// caches holds one cache a namespace: one the door may not list yet,
-	// a binding its admin holds the name of say, waits apart and is
-	// retried, and the others serve. A cache of them all waited on its
-	// every namespace.
+	cfg    *rest.Config
+	scheme *runtime.Scheme
+	// One client and one mapper for every namespace's cache: a cache's
+	// own made a discovery each, a label that brought ten namespaces ten.
+	httpClient *http.Client
+	mapper     meta.RESTMapper
+
+	// serveMu keeps one Serve at a time: caches are built outside mu, and
+	// two would build the same one.
+	serveMu sync.Mutex
+	mu      sync.RWMutex
+	// caches holds one cache a namespace: one the door may not list yet
+	// waits apart and is retried, and the others serve. A cache of them
+	// all waited on its every namespace, and could not grow or shrink.
 	caches     map[string]*nsCache
 	namespaces []string
-	served     map[string]bool
-	users      *users
-	rights     *Rights
-	rules      *rulesCache
-	now        func() time.Time
+	// run is Start's context, nil before: a cache made then starts at
+	// once.
+	run        context.Context
+	onDesktop  []func(types.NamespacedName, *vdiv1alpha1.VdiInstance)
+	onUnserved []func(ns string)
+	// first closes on the first Serve: until the door has read its served
+	// Secret, it knows no namespace to wait for.
+	first     chan struct{}
+	firstOnce sync.Once
+
+	users  *users
+	rights *Rights
+	rules  *rulesCache
+	now    func() time.Time
 }
 
-// New builds the cache for namespaces. cfg is the door's own; the
-// person's calls take only its address and CA.
+// New builds the cache for namespaces, none when the door follows its
+// served Secret. cfg is the door's own; the person's calls take only its
+// address and CA.
 func New(cfg *rest.Config, scheme *runtime.Scheme, namespaces []string, rightsTTL time.Duration) (*Desks, error) {
-	if len(namespaces) == 0 {
-		return nil, errors.New("the door serves no namespace")
+	hc, err := rest.HTTPClientFor(cfg)
+	if err != nil {
+		return nil, err
 	}
-	served := map[string]bool{}
-	caches := map[string]*nsCache{}
-	for _, ns := range namespaces {
-		c, err := newNSCache(cfg, scheme, ns)
-		if err != nil {
+	mapper, err := apiutil.NewDynamicRESTMapper(cfg, hc)
+	if err != nil {
+		return nil, err
+	}
+	d := &Desks{
+		cfg: cfg, scheme: scheme, httpClient: hc, mapper: mapper, caches: map[string]*nsCache{},
+		first: make(chan struct{}),
+		users: newUsers(cfg, scheme), rights: NewRights(rightsTTL), rules: newRulesCache(rightsTTL), now: time.Now,
+	}
+	if len(namespaces) > 0 {
+		if err := d.Serve(namespaces); err != nil {
 			return nil, err
 		}
-		served[ns], caches[ns] = true, c
 	}
-	u := newUsers(cfg, scheme)
-	ns := slices.Clone(namespaces)
-	slices.Sort(ns)
-	return &Desks{
-		caches: caches, namespaces: ns, served: served, users: u,
-		rights: NewRights(rightsTTL), rules: newRulesCache(rightsTTL), now: time.Now,
-	}, nil
+	return d, nil
 }
 
 type nsCache struct {
 	cache.Cache
+	ns     string
 	synced atomic.Bool
+	stop   context.CancelFunc
 }
 
-func newNSCache(cfg *rest.Config, scheme *runtime.Scheme, ns string) (*nsCache, error) {
+// Serve makes the door serve namespaces, and those alone: a cache starts
+// for each new one, and stops for each gone, whose links end at once. A
+// cache it could not build is in the error, and served on a later call.
+func (d *Desks) Serve(namespaces []string) error {
+	d.serveMu.Lock()
+	defer d.serveMu.Unlock()
+	want := map[string]bool{}
+	for _, ns := range namespaces {
+		want[ns] = true
+	}
+	d.mu.RLock()
+	var add []string
+	for ns := range want {
+		if d.caches[ns] == nil {
+			add = append(add, ns)
+		}
+	}
+	d.mu.RUnlock()
+	// Built outside mu: pages read on while a label brings namespaces.
+	built := map[string]*nsCache{}
+	var errs []error
+	for _, ns := range add {
+		c, err := newNSCache(d.cfg, d.scheme, ns, d.httpClient, d.mapper)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("serving %s: %w", ns, err))
+			continue
+		}
+		built[ns] = c
+	}
+	var gone []*nsCache
+	d.mu.Lock()
+	for ns, c := range d.caches {
+		if !want[ns] {
+			delete(d.caches, ns)
+			gone = append(gone, c)
+		}
+	}
+	for ns, c := range built {
+		if err := d.hook(c); err != nil {
+			errs = append(errs, fmt.Errorf("serving %s: %w", ns, err))
+			continue
+		}
+		d.caches[ns] = c
+	}
+	d.namespaces = slices.Sorted(maps.Keys(d.caches))
+	unserved := slices.Clone(d.onUnserved)
+	d.mu.Unlock()
+	// Out of the map first: no read, no Open, reaches it while its
+	// links end.
+	for _, c := range gone {
+		if c.stop != nil {
+			c.stop()
+		}
+		log.Printf("door: no longer serving %s", c.ns)
+		for _, fn := range unserved {
+			fn(c.ns)
+		}
+	}
+	d.firstOnce.Do(func() { close(d.first) })
+	return errors.Join(errs...)
+}
+
+// hook gives c every desktop hook, and starts it when the door runs.
+// Under d.mu, so no hook added meanwhile is missed.
+func (d *Desks) hook(c *nsCache) error {
+	for _, fn := range d.onDesktop {
+		if err := onDesktop(c, fn); err != nil {
+			return err
+		}
+	}
+	if d.run != nil {
+		d.start(c)
+	}
+	return nil
+}
+
+// start runs c until the door stops or no longer serves its namespace.
+// Under d.mu.
+func (d *Desks) start(c *nsCache) {
+	ctx, cancel := context.WithCancel(d.run)
+	c.stop = cancel
+	go func() {
+		if err := c.Start(ctx); err != nil {
+			log.Printf("door: cache of %s: %v", c.ns, err)
+		}
+	}()
+	go func() {
+		if c.WaitForCacheSync(ctx) {
+			c.synced.Store(true)
+			log.Printf("door: reading %s", c.ns)
+		}
+	}()
+}
+
+func newNSCache(
+	cfg *rest.Config, scheme *runtime.Scheme, ns string, hc *http.Client, mapper meta.RESTMapper,
+) (*nsCache, error) {
 	managed, err := labels.Parse(discoveryv1.LabelManagedBy + "=" + sliceManager)
 	if err != nil {
 		return nil, err
 	}
 	c, err := cache.New(cfg, cache.Options{
+		HTTPClient:        hc,
+		Mapper:            mapper,
 		Scheme:            scheme,
 		DefaultNamespaces: map[string]cache.Config{ns: {}},
 		DefaultTransform:  cache.TransformStripManagedFields(),
@@ -150,12 +273,14 @@ func newNSCache(cfg *rest.Config, scheme *runtime.Scheme, ns string) (*nsCache, 
 			return nil, err
 		}
 	}
-	return &nsCache{Cache: c}, nil
+	return &nsCache{Cache: c, ns: ns}, nil
 }
 
-// synced are the caches of the namespaces read so far. A read of
-// another would wait for its first list.
+// synced are the caches of the namespaces read so far, sorted. A read
+// of another would wait for its first list.
 func (d *Desks) synced() []*nsCache {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
 	out := make([]*nsCache, 0, len(d.namespaces))
 	for _, ns := range d.namespaces {
 		if c := d.caches[ns]; c.synced.Load() {
@@ -165,11 +290,18 @@ func (d *Desks) synced() []*nsCache {
 	return out
 }
 
-// Synced reports whether the door reads ns yet.
-func (d *Desks) Synced(ns string) bool {
-	c, ok := d.caches[ns]
-	return ok && c.synced.Load()
+// syncedCache is ns's cache, nil unless the door serves and reads it.
+func (d *Desks) syncedCache(ns string) *nsCache {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if c := d.caches[ns]; c != nil && c.synced.Load() {
+		return c
+	}
+	return nil
 }
+
+// Synced reports whether the door reads ns yet.
+func (d *Desks) Synced(ns string) bool { return d.syncedCache(ns) != nil }
 
 // sliceManager marks the EndpointSlices the manager writes.
 const sliceManager = "deskube.desku.be"
@@ -183,32 +315,24 @@ func (d *Desks) Slice(ctx context.Context, ns, name string) (*discoveryv1.Endpoi
 	return s, ok
 }
 
-// Start runs every namespace's cache until ctx ends. A namespace the
-// door may not list keeps retrying, with backoff, and serves once it
-// may.
+// Start runs every namespace's cache until ctx ends, and each served
+// later. A namespace the door may not list keeps retrying, with
+// backoff, and serves once it may.
 func (d *Desks) Start(ctx context.Context) error {
-	errs := make(chan error, len(d.caches))
-	for ns, c := range d.caches {
-		go func() { errs <- c.Start(ctx) }()
-		go func() {
-			if c.WaitForCacheSync(ctx) {
-				c.synced.Store(true)
-				log.Printf("door: reading %s", ns)
-			}
-		}()
+	d.mu.Lock()
+	d.run = ctx
+	for _, c := range d.caches {
+		d.start(c)
 	}
-	for range d.caches {
-		if err := <-errs; err != nil {
-			return err
-		}
-	}
+	d.mu.Unlock()
+	<-ctx.Done()
 	return nil
 }
 
 // WaitForSync waits for the first list of every namespace's watches.
 func (d *Desks) WaitForSync(ctx context.Context) bool {
 	for {
-		if len(d.synced()) == len(d.caches) {
+		if len(d.synced()) == len(d.Namespaces()) {
 			return true
 		}
 		select {
@@ -219,15 +343,22 @@ func (d *Desks) WaitForSync(ctx context.Context) bool {
 	}
 }
 
-// Settle waits up to grace for every namespace, and says which the door
-// does not read yet: it serves the others meanwhile.
+// Settle waits up to grace for the namespaces to serve, then for each
+// of them, and says which the door does not read yet: it serves the
+// others meanwhile.
 func (d *Desks) Settle(ctx context.Context, grace time.Duration) {
 	wctx, cancel := context.WithTimeout(ctx, grace)
 	defer cancel()
+	select {
+	case <-d.first:
+	case <-wctx.Done():
+		log.Printf("door: its served Secret is not read yet: serving no namespace until it is")
+		return
+	}
 	if d.WaitForSync(wctx) {
 		return
 	}
-	for _, ns := range d.namespaces {
+	for _, ns := range d.Namespaces() {
 		if !d.Synced(ns) {
 			log.Printf("door: cannot read %s yet: serving the others, and retrying", ns)
 		}
@@ -235,17 +366,32 @@ func (d *Desks) Settle(ctx context.Context, grace time.Duration) {
 }
 
 // Namespaces are the namespaces served, sorted.
-func (d *Desks) Namespaces() []string { return d.namespaces }
+func (d *Desks) Namespaces() []string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return slices.Clone(d.namespaces)
+}
 
 // OnDesktop calls fn with every desktop the cache sees change, and nil
-// for one deleted.
+// for one deleted, in every namespace served now or later.
 func (d *Desks) OnDesktop(fn func(key types.NamespacedName, now *vdiv1alpha1.VdiInstance)) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.onDesktop = append(d.onDesktop, fn)
 	for _, c := range d.caches {
 		if err := onDesktop(c, fn); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// OnUnserved calls fn with each namespace the door stops serving, once
+// no read reaches it.
+func (d *Desks) OnUnserved(fn func(ns string)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.onUnserved = append(d.onUnserved, fn)
 }
 
 func onDesktop(c cache.Cache, fn func(key types.NamespacedName, now *vdiv1alpha1.VdiInstance)) error {
@@ -428,7 +574,7 @@ func (d *Desks) claimsOf(ctx context.Context, user string) ([]vdiv1alpha1.VdiCla
 			return nil, err
 		}
 		for _, c := range list.Items {
-			if d.served[c.Namespace] && c.Spec.User == user && c.DeletionTimestamp.IsZero() {
+			if c.Namespace == nc.ns && c.Spec.User == user && c.DeletionTimestamp.IsZero() {
 				out = append(out, c)
 			}
 		}
@@ -453,7 +599,7 @@ func (d *Desks) desktopsOf(ctx context.Context, user string) ([]vdiv1alpha1.VdiI
 			return nil, err
 		}
 		for _, v := range list.Items {
-			if d.served[v.Namespace] && v.Spec.Owner == user {
+			if v.Namespace == nc.ns && v.Spec.Owner == user {
 				out = append(out, v)
 			}
 		}
@@ -478,10 +624,11 @@ func compare(a, b string) int {
 }
 
 func (d *Desks) cached(ctx context.Context, ns, name string, obj client.Object) (bool, error) {
-	if !d.Synced(ns) {
+	c := d.syncedCache(ns)
+	if c == nil {
 		return false, nil
 	}
-	err := d.caches[ns].Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, obj)
+	err := c.Get(ctx, types.NamespacedName{Namespace: ns, Name: name}, obj)
 	if apierrors.IsNotFound(err) {
 		return false, nil
 	}
