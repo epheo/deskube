@@ -57,6 +57,17 @@ for rule in syscalls:
     if rule["action"] == "SCMP_ACT_ALLOW" and "args" not in rule:
         rule["names"] = [n for n in rule["names"] if n not in refused]
 syscalls = [r for r in syscalls if r["names"]]
+
+# The kernel checks chroot's CAP_SYS_CHROOT in the caller's own user
+# namespace. The desktop holds none, so there it fails anyway; inside a
+# sandbox's nested namespace it holds it. Chromium's zygote chroots
+# there, and dies at start if seccomp refuses the call.
+NESTED = {"chroot"}
+for rule in syscalls:
+    if rule["action"] != "SCMP_ACT_ALLOW" and "args" not in rule:
+        rule["names"] = [n for n in rule["names"] if n not in NESTED]
+syscalls = [r for r in syscalls if r["names"]]
+syscalls.append({"action": "SCMP_ACT_ALLOW", "names": sorted(NESTED)})
 syscalls = [r for i, r in enumerate(syscalls) if r not in syscalls[:i]]
 
 spec = {"defaultAction": src["defaultAction"], "architectures": arches, "syscalls": syscalls}
