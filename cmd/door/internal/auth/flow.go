@@ -89,7 +89,9 @@ func NewOAuth(cfg FlowConfig, fetch Fetch) (*Flow, error) {
 	if err != nil {
 		return nil, err
 	}
-	f := &Flow{Key: "oauth", Label: cfg.Label, client: client, conf: oauthConfig(cfg)}
+	// osin takes no client without client authentication: a public
+	// OAuthClient presents its empty secret, as oc does.
+	f := &Flow{Key: "oauth", Label: cfg.Label, client: client, conf: oauthConfig(cfg, oauth2.AuthStyleInHeader)}
 	// A narrower token would see narrower rules: the page would hide
 	// what its person holds, and acts the apiserver lets them do fail.
 	if !contains(f.conf.Scopes, "user:full") {
@@ -113,7 +115,9 @@ func NewOIDC(issuer string, cfg FlowConfig) (*Flow, error) {
 	if err != nil {
 		return nil, err
 	}
-	conf := oauthConfig(cfg)
+	// A public client sends client_id alone, RFC 6749 2.3.1: an issuer
+	// may refuse an empty secret.
+	conf := oauthConfig(cfg, oauth2.AuthStyleInParams)
 	if !contains(conf.Scopes, "openid") {
 		conf.Scopes = append([]string{"openid"}, conf.Scopes...)
 	}
@@ -143,12 +147,12 @@ func NewOIDC(issuer string, cfg FlowConfig) (*Flow, error) {
 	return f, nil
 }
 
-func oauthConfig(cfg FlowConfig) oauth2.Config {
+func oauthConfig(cfg FlowConfig, public oauth2.AuthStyle) oauth2.Config {
 	// Never autodetected: a failed attempt retried in the other style
 	// presents a single-use code or refresh token twice.
 	style := oauth2.AuthStyleInHeader
 	if cfg.ClientSecret == "" {
-		style = oauth2.AuthStyleInParams
+		style = public
 	}
 	return oauth2.Config{
 		ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, RedirectURL: cfg.RedirectURL,
@@ -353,7 +357,8 @@ func (f *Flow) revoke(ctx context.Context, g Grant) error {
 		return nil
 	}
 	form := url.Values{"token": {token}, "token_type_hint": {hint}}
-	if f.conf.ClientSecret == "" {
+	basic := f.conf.Endpoint.AuthStyle == oauth2.AuthStyleInHeader
+	if !basic {
 		form.Set("client_id", f.conf.ClientID)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
@@ -361,7 +366,7 @@ func (f *Flow) revoke(ctx context.Context, g Grant) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	if f.conf.ClientSecret != "" {
+	if basic {
 		req.SetBasicAuth(url.QueryEscape(f.conf.ClientID), url.QueryEscape(f.conf.ClientSecret))
 	}
 	resp, err := f.client.Do(req)
