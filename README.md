@@ -1038,7 +1038,7 @@ Every call made for the person presents it.
 The door's account reads:
 
 - list and watch on vdipools, vdiclaims and vdiinstances, in each
-  namespace it serves: one cache, which serves every read, so no get;
+  namespace it serves: a cache each, which serves every read, so no get;
 - list and watch on endpointslices there, the cache holding only those
   the manager marks: the bridges' addresses.
 
