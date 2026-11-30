@@ -18,8 +18,10 @@ COPY cmd/door/ cmd/door/
 RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -a -o door ./cmd/door
 
 # The door reaches sign-in issuers over HTTPS: it needs the system's CAs.
+# The extracted bundle itself: Fedora's /etc/pki/tls/certs path is a
+# link the base image no longer carries.
 FROM scratch
-COPY --from=builder /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/certs/ca-certificates.crt
+COPY --from=builder /etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem /etc/ssl/certs/ca-certificates.crt
 COPY --from=builder /workspace/door /door
 USER 65532:65532
 
