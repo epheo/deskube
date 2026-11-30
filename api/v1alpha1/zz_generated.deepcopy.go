@@ -673,6 +673,11 @@ func (in *VdiInstanceStatus) DeepCopyInto(out *VdiInstanceStatus) {
 		*out = new(PairingStatus)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.Links != nil {
+		in, out := &in.Links, &out.Links
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.UnmetNeeds != nil {
 		in, out := &in.UnmetNeeds, &out.UnmetNeeds
 		*out = make([]string, len(*in))

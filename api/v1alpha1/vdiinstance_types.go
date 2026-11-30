@@ -289,6 +289,13 @@ type VdiInstanceStatus struct {
 	// unpairs this one.
 	// +optional
 	BridgeClient string `json:"bridgeClient,omitempty"`
+	// Links are the desktop's own address on each door that serves its
+	// namespace and has a publicURL, <publicURL>/desktops/<namespace>/<name>:
+	// a GitOps UI's Open, for whoever may read the desktop. URLs alone: a
+	// door's name is no owner's to read.
+	// +optional
+	// +listType=set
+	Links []string `json:"links,omitempty"`
 	// Restart is the last vdi.desku.be/restart annotation the operator
 	// rolled out, once the Deployment's pod template carries it. While
 	// the annotation holds another value, its restart is still to come.

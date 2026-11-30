@@ -17,11 +17,16 @@ limitations under the License.
 package controller
 
 import (
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/yaml"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 )
@@ -51,5 +56,71 @@ func TestDoorArgsPasteToken(t *testing.T) {
 		if !slices.Contains(args, c.want) {
 			t.Errorf("%s: args %v; want %s", name, args, c.want)
 		}
+	}
+}
+
+// The OpenShift template agrees with itself and with the door: one host
+// throughout, the callback under publicURL, the Route to the door's
+// Service port, the OAuthClient the door names.
+func TestDoorOpenShiftTemplate(t *testing.T) {
+	dir := filepath.Join("..", "..", "config", "samples", "door-openshift")
+	ns := &corev1.Namespace{}
+	if err := readManifest(filepath.Join(dir, "namespace.yaml"), ns); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "door.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var client, route map[string]any
+	door := &vdiv1alpha1.VdiDoor{}
+	for _, doc := range strings.Split(string(data), "\n---\n") {
+		var kind struct {
+			Kind string `json:"kind"`
+		}
+		if err := yaml.Unmarshal([]byte(doc), &kind); err != nil {
+			t.Fatal(err)
+		}
+		switch kind.Kind {
+		case "OAuthClient":
+			err = yaml.Unmarshal([]byte(doc), &client)
+		case "Route":
+			err = yaml.Unmarshal([]byte(doc), &route)
+		case "VdiDoor":
+			err = yaml.Unmarshal([]byte(doc), door)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if client == nil || route == nil || door.Name == "" {
+		t.Fatalf("door.yaml lacks the OAuthClient, the Route or the VdiDoor")
+	}
+	host := strings.TrimPrefix(door.Spec.PublicURL, "https://")
+	get := func(m map[string]any, path ...string) any {
+		for _, p := range path[:len(path)-1] {
+			m, _ = m[p].(map[string]any)
+		}
+		return m[path[len(path)-1]]
+	}
+	for what, c := range map[string]struct{ got, want any }{
+		"the door's namespace":      {door.Spec.Namespace, ns.Name},
+		"the Route's namespace":     {get(route, "metadata", "namespace"), ns.Name},
+		"the Route's host":          {get(route, "spec", "host"), host},
+		"the Route's Service":       {get(route, "spec", "to", "name"), door.Name},
+		"the Route's port":          {get(route, "spec", "port", "targetPort"), doorPortName},
+		"the Route's TLS":           {get(route, "spec", "tls", "termination"), "edge"},
+		"the Route's plain HTTP":    {get(route, "spec", "tls", "insecureEdgeTerminationPolicy"), "Redirect"},
+		"the OAuthClient":           {get(client, "metadata", "name"), door.Spec.OAuth.ClientID},
+		"the OAuthClient's grant":   {get(client, "grantMethod"), "auto"},
+		"the OAuthClient's secret":  {get(client, "secret"), nil},
+		"the door's selector label": {door.Spec.NamespaceSelector.MatchLabels[vdiv1alpha1.DoorLabel], door.Name},
+	} {
+		if c.got != c.want {
+			t.Errorf("%s is %v; want %v", what, c.got, c.want)
+		}
+	}
+	if uris, _ := client["redirectURIs"].([]any); len(uris) != 1 || uris[0] != door.Spec.PublicURL+"/auth/callback" {
+		t.Errorf("the OAuthClient redirects to %v; the door comes back to %s/auth/callback", uris, door.Spec.PublicURL)
 	}
 }

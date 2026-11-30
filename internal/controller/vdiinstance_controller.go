@@ -1038,6 +1038,11 @@ func (r *VdiInstanceReconciler) updateStatus(
 	// The template as it stands: turned on during a session, the agent
 	// starts with the next pod, and no door offers it before.
 	vdi.Status.Clipboard = vdi.Status.Bridge != "" && clipboardOn(settings) && agentStarts(&dep.Spec.Template)
+	links, err := r.doorLinks(ctx, vdi)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	vdi.Status.Links = links
 
 	pod, err := r.findPod(ctx, vdi)
 	if err != nil {

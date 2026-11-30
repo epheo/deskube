@@ -21,6 +21,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -46,6 +47,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/config"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	"sigs.k8s.io/yaml"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 	"github.com/epheo/deskube/internal/sunshine"
@@ -339,6 +341,17 @@ var _ = Describe("Browser play", Ordered, func() {
 		sample := &vdiv1alpha1.VdiDoor{}
 		Expect(readManifest(filepath.Join("..", "..", "config", "samples", "vdi_v1alpha1_vdidoor.yaml"), sample)).To(Succeed())
 		Expect(k8sClient.Create(ctx, sample, client.DryRunAll)).To(Succeed())
+		// The OpenShift template's door, as its README applies it.
+		template, err := os.ReadFile(filepath.Join("..", "..", "config", "samples", "door-openshift", "door.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		openshift := &vdiv1alpha1.VdiDoor{}
+		for _, doc := range strings.Split(string(template), "\n---\n") {
+			if strings.Contains(doc, "kind: VdiDoor") {
+				Expect(yaml.Unmarshal([]byte(doc), openshift)).To(Succeed())
+			}
+		}
+		Expect(openshift.Name).NotTo(BeEmpty())
+		Expect(k8sClient.Create(ctx, openshift, client.DryRunAll)).To(Succeed())
 	})
 
 	It("runs the bridge beside a desktop, its state in the pod alone", func() {
@@ -738,33 +751,78 @@ var _ = Describe("The desktop's watches", Ordered, func() {
 		Eventually(doorPods, "10s").Should(BeEmpty())
 	})
 
-	It("follows a door made, moved, narrowed and deleted", func() {
+	It("follows a door made, moved, narrowed and deleted, its policy and its links", func() {
+		links := func(g Gomega) []string {
+			v := &vdiv1alpha1.VdiInstance{}
+			g.Expect(k8sClient.Get(ctx, key, v)).To(Succeed())
+			return v.Status.Links
+		}
+		link := func(urls ...string) []string {
+			out := make([]string, 0, len(urls))
+			for _, u := range urls {
+				out = append(out, u+"/desktops/"+ns+"/"+key.Name)
+			}
+			return out
+		}
 		door := &vdiv1alpha1.VdiDoor{
 			ObjectMeta: metav1.ObjectMeta{Name: "watching"},
-			Spec:       vdiv1alpha1.VdiDoorSpec{Namespace: "door-a", Namespaces: []string{ns}},
+			Spec: vdiv1alpha1.VdiDoorSpec{
+				Namespace: "door-a", Namespaces: []string{ns}, PublicURL: "https://desks.example.org/",
+			},
 		}
 		Expect(k8sClient.Create(ctx, door)).To(Succeed())
 		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, door))).To(Succeed()) })
 		// Named is not served: the door controller says served, once bound.
 		Consistently(doorPods, "1s").Should(BeEmpty())
+		Expect(links(Default)).To(BeEmpty())
 		served(door, ns)
 		Eventually(doorPods, soon).Should(ConsistOf("door-a/watching"))
+		Eventually(links, soon).Should(Equal(link("https://desks.example.org")))
 
 		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(door), door)).To(Succeed())
 		door.Spec.Namespace = "door-b"
+		door.Spec.PublicURL = "https://studio.example.org"
 		Expect(k8sClient.Update(ctx, door)).To(Succeed())
 		Eventually(doorPods, soon).Should(ConsistOf("door-b/watching"))
+		Eventually(links, soon).Should(Equal(link("https://studio.example.org")))
 
 		// The namespace it no longer serves hears of it too: a status
 		// write, no new generation.
 		served(door, "design")
 		Eventually(doorPods, soon).Should(BeEmpty())
+		Eventually(links, soon).Should(BeEmpty())
 
 		served(door, "design", ns)
 		Eventually(doorPods, soon).Should(ConsistOf("door-b/watching"))
+		Eventually(links, soon).Should(Equal(link("https://studio.example.org")))
+
+		By("two doors at one address: one link, the status still written; a third, sorted")
+		// The twin first, and seen: every status write after it carries a
+		// repeat unless the manager writes each link once.
+		pods := make([]string, 1, 3)
+		pods[0] = "door-b/watching"
+		for _, d := range []struct{ name, url string }{
+			{"twin", "https://studio.example.org/"}, {"aside", "https://aside.example.org"},
+		} {
+			other := &vdiv1alpha1.VdiDoor{
+				ObjectMeta: metav1.ObjectMeta{Name: d.name},
+				Spec:       vdiv1alpha1.VdiDoorSpec{Namespace: "door-c", Namespaces: []string{ns}, PublicURL: d.url},
+			}
+			Expect(k8sClient.Create(ctx, other)).To(Succeed())
+			DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, other))).To(Succeed()) })
+			served(other, ns)
+			pods = append(pods, "door-c/"+d.name)
+			Eventually(doorPods, soon).Should(ConsistOf(pods))
+		}
+		Eventually(links, soon).Should(Equal(link("https://aside.example.org", "https://studio.example.org")))
+		for _, name := range []string{"twin", "aside"} {
+			Expect(k8sClient.Delete(ctx, &vdiv1alpha1.VdiDoor{ObjectMeta: metav1.ObjectMeta{Name: name}})).To(Succeed())
+		}
+		Eventually(links, soon).Should(Equal(link("https://studio.example.org")))
 
 		Expect(k8sClient.Delete(ctx, door)).To(Succeed())
 		Eventually(doorPods, soon).Should(BeEmpty())
+		Eventually(links, soon).Should(BeEmpty())
 	})
 
 	It("moves the endpoints with its own pod's readiness and restart", func() {

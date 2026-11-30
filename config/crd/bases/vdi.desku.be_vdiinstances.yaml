@@ -1368,6 +1368,16 @@ spec:
                   desktop became Ready.
                 format: date-time
                 type: string
+              links:
+                description: |-
+                  Links are the desktop's own address on each door that serves its
+                  namespace and has a publicURL, <publicURL>/desktops/<namespace>/<name>:
+                  a GitOps UI's Open, for whoever may read the desktop. URLs alone: a
+                  door's name is no owner's to read.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               observedGeneration:
                 format: int64
                 type: integer

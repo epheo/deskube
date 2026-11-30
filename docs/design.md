@@ -1386,6 +1386,16 @@ each one: see The door.
 - The pass lists every door from the cache and keeps those whose
   `status.namespaces` names the namespace: a list is no selectable
   field, and doors are few.
+- From the same doors, those with a `publicURL`, the desktop's
+  `status.links`: the door's address of that desktop,
+  `<publicURL>/desktops/<namespace>/<desktop>`. A GitOps UI shows Open
+  from it, to whoever may read the desktop: nobody needs to read doors.
+  URLs alone, a set: a door's name would tell an owner what RBAC does
+  not let them get. Sorted, so a pass writes no new order, and each
+  once: two doors at one publicURL would repeat it, and the API server
+  refuses a set with a repeat, the whole status write with it. It
+  follows the same events as the policy: a new generation, a publicURL
+  changed say, or a new `status.namespaces`.
 - The status, not the spec: the door controller resolves names and
   selector there, once bound, and the door reads the same list. One
   resolver, one answer.
@@ -2114,6 +2124,12 @@ that Secret, by name. Nothing cluster wide.
   every stream goes through it.
 - Exposure is the admin's: TLS, a name and a router are theirs to
   choose. `status.service` names what to expose.
+- On OpenShift, `config/samples/door-openshift` is that admin's once:
+  the namespace, a public OAuthClient, the ingress CA the door trusts
+  the OAuth route by, the VdiDoor with a namespace selector, and a
+  Route, edge TLS. Applied with the admin's own rights, outside git:
+  the manager writes no Route, which would take reading every Route's
+  TLS key cluster wide, and an OAuthClient is cluster scoped.
 - The manager holds every rule of the reader role, so RBAC lets it bind
   the role with no bind on it. `TestDoorRoleNames` holds the name to
   config/default's prefix, and both.

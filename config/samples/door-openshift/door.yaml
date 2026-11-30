@@ -1,0 +1,55 @@
+# A door on OpenShift, applied once by a cluster admin, outside git.
+# Its one input is the door's host: replace desks.apps.example.com, as
+# the README's "Set up a door on OpenShift" does with sed.
+# Before it: namespace.yaml, and the ConfigMap ingress-ca in it.
+---
+# OpenShift's sign-in. No secret: a public client, which PKCE protects.
+# A secret stays an option, kept out of git: see the README.
+apiVersion: oauth.openshift.io/v1
+kind: OAuthClient
+metadata:
+  name: deskube-door
+grantMethod: auto
+redirectURIs:
+- https://desks.apps.example.com/auth/callback
+---
+# The door. It serves every namespace labeled vdi.desku.be/door=door:
+# oc label namespace <namespace> vdi.desku.be/door=door
+apiVersion: vdi.desku.be/v1alpha1
+kind: VdiDoor
+metadata:
+  name: door
+spec:
+  namespace: deskube-door
+  namespaceSelector:
+    matchLabels:
+      vdi.desku.be/door: door
+  publicURL: https://desks.apps.example.com
+  oauth:
+    clientID: deskube-door
+    # The OAuth server's route is served with the ingress certificate,
+    # self-signed by default: the door trusts its CA.
+    ca:
+      name: ingress-ca
+      key: ca-bundle.crt
+---
+# Where browsers reach the door: TLS ended at the router with its
+# default certificate, plain HTTP redirected. The door's Service, port
+# 8080, named door.
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: door
+  namespace: deskube-door
+spec:
+  host: desks.apps.example.com
+  to:
+    kind: Service
+    name: door
+    weight: 100
+  port:
+    targetPort: door
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None
