@@ -105,7 +105,7 @@ func main() {
 			"Its config must keep ice_servers empty and first_login_create_admin off. "+
 			"A change restarts every such desktop, each once its session ends.")
 	var doorImage string
-	flag.StringVar(&doorImage, "door-image", "",
+	flag.StringVar(&doorImage, "door-image", controller.DefaultDoorImage,
 		"Image of the door, ghcr.io/epheo/deskube-door, pinned by digest, that the manager runs for each VdiDoor. "+
 			"Empty, no door runs and each says so.")
 	flag.Parse()

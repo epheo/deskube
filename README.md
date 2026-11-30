@@ -896,10 +896,10 @@ In `spec.namespace` the operator makes, each named after the door:
 - a Secret `<door>-session`, a random key for the cookie, CSRF tokens
   and links, kept: a new one signs everyone out.
 
-- `--door-image` names the image, pinned by digest. CI publishes
-  `ghcr.io/epheo/deskube-door` for each commit on main and prints its
-  digest. Without it no door runs, and each says so: Ready False,
-  `NoImage`.
+- `--door-image` names the image, pinned by digest: by default the
+  door of this release. CI publishes `ghcr.io/epheo/deskube-door` for
+  each commit on main and prints its digest. Set empty, no door runs,
+  and each says so: Ready False, `NoImage`.
 - An object of a door's name it did not make is left alone: Ready
   False, `NameTaken`.
 - A served namespace whose admin holds the binding's name is left
@@ -1460,10 +1460,8 @@ cluster: the deskube-images README.
   to 10 seconds: its ReplicaSet starts the next one while the old one
   terminates, and on one node both mount the ReadWriteOnce home.
   Restart with `vdi.desku.be/restart` instead.
-- The door ran on no cluster yet: proven in envtest, and against a
-  fake of the bridge's API as deskube-images' bridge-e2e.sh drives the
-  real one.
-- `--door-image` has no default until CI has published the door once.
+- The door ran on one cluster: a single node OpenShift, CPU only,
+  driven in headless Chromium.
 - The door runs one replica: two would each hold their own sessions.
 - A proxy in front of the door that logs paths logs the player's
   links: who opened which desktop, and a link copied from that log
