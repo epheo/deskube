@@ -158,8 +158,11 @@ func TestKeepNamespaceGroups(t *testing.T) {
 		got.Annotations[annotationUIDRange] != "1000680000/10000" {
 		t.Errorf("annotations kept: %v", got.Annotations)
 	}
-	if got.Labels != nil || got.ManagedFields != nil || got.Name != "team" {
-		t.Errorf("kept more than the groups: %+v", got.ObjectMeta)
+	if got.ManagedFields != nil || got.Name != "team" {
+		t.Errorf("kept managed fields, or lost the name: %+v", got.ObjectMeta)
+	}
+	if len(got.Labels) != 1 || got.Labels["team"] != "a" {
+		t.Errorf("labels kept: %v", got.Labels)
 	}
 }
 

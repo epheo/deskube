@@ -146,7 +146,7 @@ its replicas alone patched, and the pod's GPU share and CPU go.
 An idle stop is decided by a pass that reads the session, which ends
 early here: none is decided while the annotation does not parse.
 The manager reads namespaces as metadata, from its cache, and keeps
-their two annotations alone. A change of either wakes the namespace's
+their labels and these two annotations alone. A change of either wakes the namespace's
 desktops.
 
 ### Pairing

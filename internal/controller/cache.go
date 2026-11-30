@@ -39,7 +39,7 @@ import (
 // Unfiltered, they hold every Secret and Pod in the cluster.
 // Read anything else through the APIReader.
 // Nodes stay whole: they are few, and their addresses are needed.
-// Namespaces are all held, as metadata, two annotations of each.
+// Namespaces are all held, as metadata: labels, and two annotations.
 func CacheByObject() map[client.Object]cache.ByObject {
 	made := cache.ByObject{Label: labels.SelectorFromSet(labels.Set{labelManagedBy: managedBy})}
 	desktop, err := labels.NewRequirement(labelInstance, selection.Exists, nil)

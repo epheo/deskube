@@ -166,11 +166,11 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		Eventually(func() error { return cached.Get(ctx, key("cached-claims"), &rbacv1.RoleBinding{}) }).Should(Succeed())
 	})
 
-	It("holds every namespace as metadata, its groups alone", func() {
+	It("holds every namespace as metadata, its labels and groups", func() {
 		const project = "vdi-cache-project"
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 			Name:   project,
-			Labels: map[string]string{"team": "design"},
+			Labels: map[string]string{"vdi-cache": "selected"},
 			Annotations: map[string]string{
 				annotationSupplementalGroups: "1000680000/10000", "openshift.io/description": "design",
 			},
@@ -179,9 +179,16 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		held.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Namespace"))
 		Eventually(func() error { return cached.Get(ctx, client.ObjectKey{Name: project}, held) }).Should(Succeed())
 		Expect(held.Annotations).To(Equal(map[string]string{annotationSupplementalGroups: "1000680000/10000"}))
-		Expect(held.Labels).To(BeEmpty())
+		Expect(held.Labels).To(HaveKeyWithValue("vdi-cache", "selected"))
 		Expect(held.ManagedFields).To(BeEmpty())
 		Expect(r.desktopFSGroup(ctx, project)).To(Equal(int64(1000680000)))
+
+		// A door's namespaceSelector resolves through the same informer.
+		selected := &metav1.PartialObjectMetadataList{}
+		selected.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("NamespaceList"))
+		Expect(cached.List(ctx, selected, client.MatchingLabels{"vdi-cache": "selected"})).To(Succeed())
+		Expect(selected.Items).To(HaveLen(1))
+		Expect(selected.Items[0].Name).To(Equal(project))
 	})
 
 	It("finds a desktop's claims through the cache's index, as the manager does", func() {
