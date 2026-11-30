@@ -46,6 +46,24 @@ func TestGiveBackSaysWhatTheClaimHolds(t *testing.T) {
 	}
 }
 
+// A confirm exists for restart and give back alone: any other act, on a
+// row with no claim, is refused, never a crash.
+func TestConfirmOfAnotherActRefused(t *testing.T) {
+	r := newRig(t)
+	_, c := r.signedIn(t)
+	r.desks.view.Rows = []desks.Row{{Namespace: "ns", Name: "alice-desk", UID: "au", Stop: true, Restart: true}}
+	for _, act := range []string{"stop", "start", "open", "claim", "", "giveback"} {
+		res, _ := r.do(t, http.MethodGet, "/desktops/confirm?act="+act+"&ns=ns&uid=au&claimuid=", "", nil, c)
+		if res.StatusCode != http.StatusNotFound {
+			t.Errorf("a confirm of %q answered %s", act, res.Status)
+		}
+	}
+	res, _ := r.do(t, http.MethodGet, "/desktops/confirm?act=restart&ns=ns&uid=au&claimuid=", "", nil, c)
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("a confirm of restart answered %s", res.Status)
+	}
+}
+
 // What the page says after an act is the door's own words: a link
 // chooses none of them.
 func TestSaidTakesNoWordsFromTheLink(t *testing.T) {
