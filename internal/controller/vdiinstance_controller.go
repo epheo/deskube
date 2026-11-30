@@ -206,6 +206,7 @@ func (r *VdiInstanceReconciler) reconcile(
 		return ctrl.Result{}, err
 	}
 	settings := resolve(vdi, class)
+	vdi.Status.GPU = extendedResources(settings.Resources)
 
 	if vdi.Status.BasePort == 0 {
 		base, err := r.chooseBasePort(ctx, vdi, &settings)
@@ -1077,6 +1078,9 @@ func (r *VdiInstanceReconciler) updateStatus(
 	} else {
 		setCondition(vdi, ConditionStreamingReady, false, "PodNotReady", "")
 	}
+	if stampSession(vdi) {
+		r.readStream(ctx, vdi)
+	}
 
 	ready := podReady && streaming && host != ""
 	reason = "Aggregate"
@@ -1109,6 +1113,41 @@ func (r *VdiInstanceReconciler) updateStatus(
 		return ctrl.Result{RequeueAfter: requeueReady}, nil
 	default:
 		return ctrl.Result{RequeueAfter: requeueStarting}, nil
+	}
+}
+
+// stampSession keeps sessionSince from the first pass that reads busy,
+// and says when that is this one.
+func stampSession(vdi *vdiv1alpha1.VdiInstance) (began bool) {
+	switch {
+	case vdi.Status.SessionState != sessionBusy:
+		vdi.Status.SessionSince, vdi.Status.Stream = nil, nil
+	case vdi.Status.SessionSince == nil:
+		now := metav1.Now()
+		vdi.Status.SessionSince = &now
+		return true
+	}
+	return false
+}
+
+// readStream reads the session's stream once: Sunshine's log holds
+// every session since it started, and grows. A session caught busy
+// before Sunshine logged its start, or reconnected while busy, keeps
+// what that one read said.
+func (r *VdiInstanceReconciler) readStream(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) {
+	api, _, detail := r.adminAPI(ctx, vdi)
+	var stream *sunshine.Stream
+	var err error
+	if api != nil {
+		stream, err = api.LastStream(ctx)
+	}
+	if stream == nil {
+		logf.FromContext(ctx).V(1).Info("no stream read from Sunshine's log", "detail", detail, "error", errString(err))
+		return
+	}
+	vdi.Status.Stream = &vdiv1alpha1.StreamStatus{
+		Encoder: stream.Encoder, GPU: stream.GPU, Bitrate: stream.Bitrate,
+		Width: stream.Width, Height: stream.Height, FPS: stream.FPS,
 	}
 }
 

@@ -87,6 +87,14 @@ type VdiClaimStatus struct {
 	// the time it last got Ready count when later still.
 	// +optional
 	LastUsed *metav1.Time `json:"lastUsed,omitempty"`
+	// ReleaseAt is when the pool deletes the claim, its desktop and its
+	// home: lastUsed, or the desktop's last session or return to Ready
+	// when later, plus the pool's releaseAfter. Absent while nothing
+	// would: no releaseAfter, a Shared pool, a session, or a desktop
+	// wanted running and not Ready. Past, it waits on Sunshine to say
+	// the desktop is free.
+	// +optional
+	ReleaseAt *metav1.Time `json:"releaseAt,omitempty"`
 	// ObservedGeneration stays empty until the claim's pool, or its
 	// desktop, has seen it.
 	// +optional

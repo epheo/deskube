@@ -336,7 +336,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 	status := func(name string) vdiv1alpha1.VdiClaimStatus {
 		GinkgoHelper()
 		s := getClaim(name).Status
-		s.LastUsed = nil
+		s.LastUsed, s.ReleaseAt = nil, nil
 		return s
 	}
 	lastUsed := func(name string) time.Time {

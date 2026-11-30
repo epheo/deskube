@@ -53,6 +53,7 @@ type PairingClient interface {
 	UnpairClient(ctx context.Context, uuid string) (bool, error)
 	PairedClients(ctx context.Context) ([]sunshine.PairedClient, error)
 	ChangePassword(ctx context.Context, next string) error
+	LastStream(ctx context.Context) (*sunshine.Stream, error)
 }
 
 // NewPairingClient builds the admin API client for one desktop.

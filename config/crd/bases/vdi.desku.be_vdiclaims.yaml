@@ -153,6 +153,16 @@ spec:
                   waits for a seat.
                 format: int32
                 type: integer
+              releaseAt:
+                description: |-
+                  ReleaseAt is when the pool deletes the claim, its desktop and its
+                  home: lastUsed, or the desktop's last session or return to Ready
+                  when later, plus the pool's releaseAfter. Absent while nothing
+                  would: no releaseAfter, a Shared pool, a session, or a desktop
+                  wanted running and not Ready. Past, it waits on Sunshine to say
+                  the desktop is free.
+                format: date-time
+                type: string
             type: object
         required:
         - spec

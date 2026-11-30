@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,6 +69,14 @@ type fakeSunshine struct {
 	// through as with another is refused.
 	password  string
 	changeErr error
+	// log is Sunshine's log file; streamReads counts its reads.
+	log         string
+	streamReads int
+}
+
+func (f *fakeSunshine) LastStream(context.Context) (*sunshine.Stream, error) {
+	f.streamReads++
+	return sunshine.ParseStream(strings.NewReader(f.log))
 }
 
 func (f *fakeSunshine) ChangePassword(_ context.Context, next string) error {
@@ -135,6 +144,13 @@ func (l *fakeLogin) PairedClients(ctx context.Context) ([]sunshine.PairedClient,
 		return nil, err
 	}
 	return l.f.PairedClients(ctx)
+}
+
+func (l *fakeLogin) LastStream(ctx context.Context) (*sunshine.Stream, error) {
+	if err := l.refused(); err != nil {
+		return nil, err
+	}
+	return l.f.LastStream(ctx)
 }
 
 func (l *fakeLogin) ChangePassword(ctx context.Context, next string) error {
