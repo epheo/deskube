@@ -27,3 +27,38 @@ jobs:
         run: git diff --exit-code
       - name: Lint
         run: make lint
+
+  # What release.yaml checks that needs no registry: docs/release.md.
+  release:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: VERSION is semver, with its notes
+        run: |
+          version=$(make -s version)
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::VERSION $version is not semver"
+            exit 1
+          fi
+          if [ ! -s "docs/releases/$version.md" ]; then
+            echo "::error::docs/releases/$version.md is missing: a tag v$version would not release"
+            exit 1
+          fi
+      # Digests of no image: the render and its checks, not the registry.
+      - name: The install manifest pins every image
+        run: |
+          zero=sha256:$(printf '0%.0s' {1..64})
+          make build-installer IMG="ghcr.io/epheo/deskube@$zero" DOOR_IMG="ghcr.io/epheo/deskube-door@$zero"
+      - name: An image by tag is refused
+        run: |
+          zero=sha256:$(printf '0%.0s' {1..64})
+          if make build-installer IMG=ghcr.io/epheo/deskube:main DOOR_IMG="ghcr.io/epheo/deskube-door@$zero"; then
+            echo "::error::build-installer took an operator image by tag"
+            exit 1
+          fi
