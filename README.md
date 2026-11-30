@@ -37,7 +37,37 @@ ports, so the pod and the Service use the same numbers.
 Base port 31989 gives: 31984 https, 31989 http, 31990 web UI,
 31998 video, 31999 control, 32000 audio, 32010 rtsp.
 
+## Install
+
+A release is one manifest, `install.yaml`:
+
+    oc apply -f https://github.com/epheo/deskube/releases/download/v0.1.0/install.yaml
+
+- It holds the CRDs, the manager in `deskube-system`, its RBAC, the
+  roles of `config/rbac`, and the admission policies of
+  `config/policy`.
+- The policies are not optional: without them owners pair with each
+  other's desktops, see Pairing.
+- They need Kubernetes 1.30 or later, OpenShift 4.17 or later.
+- Every image in it is pinned by digest: the operator and the door
+  built from the release's tag, the web bridge the code pins.
+- The release checked, before it was published, that those images
+  were built from its tag: its notes list them.
+- `SHA256SUMS` sits beside it: `sha256sum -c SHA256SUMS` once both
+  are downloaded.
+- Never `oc delete -f` it: deleting the CRDs deletes every desktop and
+  pool, homes included.
+
+To upgrade, read the next release's notes, then apply its manifest.
+An install made with `make deploy` takes a release's manifest the same
+way: same names, same namespace.
+
+No OLM bundle: OLM can install neither the admission policies nor
+DeskuBe's RBAC as it is. See `docs/release.md`.
+
 ## Quick start
+
+From a release, install it as above and start at step 3.
 
 1. Pick the operator image. For every commit on main, CI publishes
    `ghcr.io/epheo/deskube:sha-<first 7 characters of the commit>` and
@@ -896,10 +926,11 @@ In `spec.namespace` the operator makes, each named after the door:
 - a Secret `<door>-session`, a random key for the cookie, CSRF tokens
   and links, kept: a new one signs everyone out.
 
-- `--door-image` names the image, pinned by digest: by default the
-  door of this release. CI publishes `ghcr.io/epheo/deskube-door` for
-  each commit on main and prints its digest. Set empty, no door runs,
-  and each says so: Ready False, `NoImage`.
+- `--door-image` names the image, pinned by digest. A release's
+  `install.yaml` sets it to the door built from its tag; unset, the
+  code's pin, a door of main. CI publishes `ghcr.io/epheo/deskube-door`
+  for each commit on main and prints its digest. Set empty, no door
+  runs, and each says so: Ready False, `NoImage`.
 - An object of a door's name it did not make is left alone: Ready
   False, `NameTaken`.
 - A served namespace whose admin holds the binding's name is left
@@ -1377,6 +1408,10 @@ once:
     make test                  # envtest
     make lint
     hack/e2e-operator.sh       # a desktop, pairing, a stream, a claim's stop and start, on a cluster
+    make build-installer IMG=<image>@sha256:<digest> DOOR_IMG=<image>@sha256:<digest>
+                               # dist/install.yaml, as a release renders it
+
+Releasing: `docs/release.md`.
 
 Desktop images: github.com/epheo/deskube-images.
 `hack/e2e-operator.sh` streams with its `deskube-moonlight-cli` image.
@@ -1477,6 +1512,8 @@ cluster: the deskube-images README.
   WebSocket do, as the browser decides: a SameSite=None cookie for the
   door's host, or a client certificate the ingress asks for, rides on
   them. The door strips Cookie and Authorization before the bridge.
+- No OLM bundle, see `docs/release.md`. A release's images are not
+  signed, and are built for linux/amd64 only.
 
 ## License
 
