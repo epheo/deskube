@@ -1278,6 +1278,53 @@ One change: it allows `chroot`. The kernel checks its capability in
 the caller's own user namespace, so it fails in the desktop's and
 works only inside a nested one, where Chromium's sandbox needs it.
 
+## What an image needs
+
+An image names the spec fields it needs true, comma separated, in its
+label `vdi.desku.be/needs` and its variable `DESKUBE_NEEDS`.
+deskube-images sets `nestedSandboxes` on Brave and Steam.
+Its session checks each at start.
+One unmet, it starts nothing, writes `unmet-needs: <fields>` as its
+termination message, and exits.
+The manager reads that from the pod's status alone, never from the
+image or its registry:
+
+- `status.unmetNeeds` lists the fields, those the manager knows:
+  `nestedSandboxes` for now.
+- PodReady is False, reason `ImageNeedsUnmet`, and its message says who
+  acts: "the image needs nestedSandboxes: an admin sets it true on the
+  desktop or its class", or "on its class" for a pool's desktop.
+- The phase is Failed. The door shows that message to the desktop's
+  person.
+
+An admin acts on it, not the owner:
+
+- The owner fields policy refuses an owner's change to
+  `spec.nestedSandboxes`.
+- A pool's desktop takes it from its class alone: the pool fields
+  policy refuses it on the desktop.
+
+Before granting it:
+
+- Check the image's `vdi.desku.be/needs` label, with
+  `skopeo inspect` for one. Whatever runs in the desktop can write the
+  termination message: a forged report could steer an admin into
+  widening the pod.
+- `nestedSandboxes` widens the pod: its own user namespace, an
+  unmasked `/proc`, and on OpenShift the `nested-container` SCC. See
+  Desktops that run sandboxes.
+
+Then set it true on the desktop or its class. That restarts the
+desktop.
+The report clears once a pod is ready, or a new pod has not stopped.
+An image that names nothing starts as before.
+
+The check proves `unshare -U` alone.
+A profile an admin gives with `--sandbox-seccomp-profile` that refuses
+`chroot` passes it: Brave's sandbox still aborts behind a black stream,
+and nothing reports it.
+DeskuBe's built in profile allows `chroot`.
+
 ## Status
 
 `status.phase` is Provisioning, Starting, Ready, Stopping, Stopped, or Failed.
@@ -1290,6 +1337,9 @@ namespace's groups annotation does not parse, see The desktop's group.
 Until an admin fixes it the pod template stays as it is, and nothing
 starts. A stop still goes through: the Deployment scales to 0, its
 replicas alone changed.
+PodReady is False, reason `ImageNeedsUnmet`, while the image needs a
+field true that the desktop lacks, see What an image needs.
+`status.unmetNeeds` lists those fields.
 Ready is False, reason `EndpointsPending`, until the Services'
 endpoints name the desktop's pod.
 BridgeClient is False while the web bridge's new client is not
