@@ -1810,7 +1810,11 @@ of the account to the reader role in each namespace served,
   into `spec.namespace` and the served namespaces with its own rights,
   so the policy asks what writing them by hand takes: create on the
   four kinds there, get on each named Secret and ConfigMap, create on
-  RoleBindings and every rule of the reader role. The served
+  RoleBindings and every rule of the reader role, and create on
+  NetworkPolicies: the desktops' policies admit every pod of
+  `spec.namespace` labeled with the door's name to their bridges,
+  which believe the user header. An author who may make pods there,
+  and RoleBindings, streamed any desktop as anyone. The served
   namespaces cluster wide: an authorizer check costs about a third of
   an expression's budget, so one per namespace would cap the list at
   two. `TestDoorPolicyAsksWhatTheReaderRoleGrants` holds the policy to
