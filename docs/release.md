@@ -17,6 +17,12 @@ A release is a tag `v<VERSION>` on main, VERSION from the Makefile.
 - Its notes: `docs/releases/<VERSION>.md`, then the three images.
 - The images `ghcr.io/epheo/deskube:<VERSION>` and
   `ghcr.io/epheo/deskube-door:<VERSION>`.
+- Build provenance attestations of both images and of `install.yaml`,
+  signed through Sigstore as `release.yaml` at the tag. On ghcr beside
+  the images, and in the repository's attestations:
+
+      gh attestation verify install.yaml --repo epheo/deskube
+      gh attestation verify oci://ghcr.io/epheo/deskube@sha256:<digest> --repo epheo/deskube
 
 ## Turning it on
 
@@ -29,7 +35,8 @@ Or Settings, Secrets and variables, Actions, Variables.
 
 Off, a tag runs every job but publish: it pushes its images, checks
 them, renders the manifest and keeps it as the run's artifact
-`release`, 14 days. No GitHub release.
+`release`, 14 days, and attests them. No GitHub release.
+A public repository's attestations go to Sigstore's public log.
 A tag pushed with it off is a rehearsal.
 
 0.1.0 goes in two steps:
@@ -71,7 +78,8 @@ A version with a hyphen, `0.2.0-rc.1`, is published as a prerelease.
 | version | The tag's commit is on main; the tag is `v$(make version)`; the notes exist. Before any image is pushed. | Nothing. |
 | images | `images.yaml`, called: builds the operator and the door, outputs their digests. | `ghcr.io/epheo/deskube:<VERSION>` and `deskube-door:<VERSION>`, with the variable off too. |
 | manifest | `make build-installer` with those digests. `hack/release-verify.sh`: each image's labels name the tag's commit and the version, `<image>:<VERSION>` is the digest pinned, and the bridge resolves, as deskube-images built it. | The run's artifact. |
-| publish | Only on a v tag, with `DESKUBE_PUBLISH` true. | The GitHub release `v<VERSION>`: `install.yaml`, `SHA256SUMS`, the notes. |
+| attest | `actions/attest-build-provenance` on the two digests and `install.yaml`, once manifest has checked them. The only job with id-token and attestations write. | Three attestations: two on ghcr beside the images, all three in the repository's attestations and Sigstore's public log, with the variable off too. |
+| publish | Only on a v tag, with `DESKUBE_PUBLISH` true, after attest. | The GitHub release `v<VERSION>`: `install.yaml`, `SHA256SUMS`, the notes. |
 
 A tag builds its images once, in the release run: `images.yaml` no
 longer runs on v tags.
@@ -170,6 +178,7 @@ Until both change there is no bundle and no catalog image.
 
 ## Not yet
 
-- Images are not signed.
+- Images carry no cosign signature: a node's signature policy, CRI-O's
+  on OpenShift, reads signatures, not GitHub attestations.
 - Images are built for linux/amd64 only.
 - A release is not installed on a cluster before it is published.
