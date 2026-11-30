@@ -156,7 +156,8 @@ func TestForeignOriginRefused(t *testing.T) {
 	csrf := url.Values{"csrf": {r.store.CSRF(sess)}}
 	routes := []struct{ method, path string }{
 		{http.MethodGet, "/"}, {http.MethodGet, "/desktops/list"}, {http.MethodPost, "/desktops/start"},
-		{http.MethodPost, "/api/play/x/keep"}, {http.MethodPost, "/signout"}, {http.MethodPost, "/auth/token"},
+		{http.MethodPost, "/api/play/x/keep"}, {http.MethodPost, "/api/play/x/resize"},
+		{http.MethodPost, "/signout"}, {http.MethodPost, "/auth/token"},
 		{http.MethodGet, "/signin"},
 	}
 	for _, route := range routes {
@@ -355,6 +356,7 @@ func (pairedBridge) BeginPairing(context.Context, *vdiv1alpha1.VdiInstance) (str
 func (pairedBridge) Entry(context.Context, *vdiv1alpha1.VdiInstance) (string, error) {
 	return "stream.html?hostId=1", nil
 }
+func (pairedBridge) CloseApp(context.Context, *vdiv1alpha1.VdiInstance) error { return nil }
 
 func TestOpenShowsThePlayer(t *testing.T) {
 	keys, _ := auth.NewKeys(auth.RandomSecret())

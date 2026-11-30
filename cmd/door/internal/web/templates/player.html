@@ -12,7 +12,8 @@
   {{if .Card}}{{if .Card.Clipboard}}<span class="dim" id="clip-said" role="status"></span>
   <button class="quiet small" type="button" id="paste">Paste into desktop</button>
   <button class="quiet small" type="button" id="copy">Copy from desktop</button>{{end}}{{end}}
-  <button class="quiet small" type="button" id="fullscreen">Full screen</button>
+  <span class="dim" id="size-said" role="status"></span>
+  <button class="primary small" type="button" id="fullscreen">Full screen</button>
   <button class="quiet small" type="button" id="leave">Leave</button>
   {{if .Card}}{{if .Card.Stop}}<form method="post" action="/desktops/stop">
     <input type="hidden" name="csrf" value="{{.CSRF}}">{{template "fields" .Card.Fields}}
@@ -34,7 +35,7 @@
       </form>
     </div>
   </div>
-  <iframe id="screen" title="{{.Status.Desktop}}" sandbox="allow-scripts" allow="fullscreen; autoplay; gamepad" referrerpolicy="no-referrer" hidden></iframe>
+  <iframe id="screen" title="{{.Status.Desktop}}" sandbox="allow-scripts" allow="autoplay; gamepad" referrerpolicy="no-referrer" hidden></iframe>
 </main>
 </body>
 </html>

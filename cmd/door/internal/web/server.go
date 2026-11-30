@@ -90,6 +90,8 @@ const unreachable = "The door could not reach the cluster. Try again in a moment
 // keyWhy is where a script's answer says what went wrong.
 const keyWhy = "why"
 
+const keySignIn = "signIn"
+
 // csrfHeader carries the CSRF token of a script's call.
 const csrfHeader = "X-Door-CSRF"
 
@@ -289,7 +291,7 @@ func (s *Server) api(h handler) http.HandlerFunc {
 			if words == "" {
 				words = "You are not signed in."
 			}
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"signIn": signInURL(why, ""), keyWhy: words})
+			writeJSON(w, http.StatusUnauthorized, map[string]string{keySignIn: signInURL(why, ""), keyWhy: words})
 			return
 		}
 		if !s.cfg.Store.CheckCSRF(sess, r.Header.Get(csrfHeader)) {
@@ -298,6 +300,16 @@ func (s *Server) api(h handler) http.HandlerFunc {
 		}
 		h(w, r, sess)
 	}
+}
+
+// rejected ends a session whose token the cluster refuses, and answers
+// a script's call with where to sign in again.
+func (s *Server) rejected(w http.ResponseWriter, sess *auth.Session) {
+	s.cfg.Store.End(sess, auth.Rejected)
+	auth.ClearCookie(w)
+	writeJSON(w, http.StatusUnauthorized, map[string]string{
+		keySignIn: signInURL(auth.Rejected, ""), keyWhy: auth.Rejected.Words(),
+	})
 }
 
 func signInURL(why auth.Reason, ret string) string {

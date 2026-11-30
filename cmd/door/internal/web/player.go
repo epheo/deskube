@@ -18,10 +18,12 @@ package web
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"time"
 
 	"github.com/epheo/deskube/cmd/door/internal/auth"
+	"github.com/epheo/deskube/cmd/door/internal/desks"
 	"github.com/epheo/deskube/cmd/door/internal/play"
 )
 
@@ -70,16 +72,34 @@ func (s *Server) playAPI(w http.ResponseWriter, r *http.Request, sess *auth.Sess
 		if err = s.cfg.Hub.Leave(sess, id); err == nil {
 			st, err = s.cfg.Hub.Status(sess, id)
 		}
+	case "resize":
+		st, err = s.cfg.Hub.Resize(r.Context(), sess, id)
 	default:
 		http.NotFound(w, r)
 		return
 	}
-	if errors.Is(err, play.ErrNoGrant) {
+	switch {
+	case err == nil:
+	case errors.Is(err, play.ErrNoGrant):
 		writeJSON(w, http.StatusNotFound, map[string]string{keyWhy: "This desktop link is gone. Open the desktop again."})
 		return
-	}
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{keyWhy: err.Error()})
+	case errors.Is(err, desks.ErrUnauthorized):
+		s.rejected(w, sess)
+		return
+	case errors.Is(err, desks.ErrNotYours):
+		writeJSON(w, http.StatusNotFound, map[string]string{keyWhy: "You may no longer use this desktop."})
+		return
+	case errors.Is(err, play.ErrBridgeAway):
+		writeJSON(w, http.StatusBadGateway, map[string]string{
+			keyWhy: "The desktop's player does not answer yet. Try again in a moment.",
+		})
+		return
+	case errors.Is(err, play.ErrNoBridge):
+		writeJSON(w, http.StatusConflict, map[string]string{keyWhy: "Browser play is not set up for this desktop."})
+		return
+	default:
+		log.Printf("door: %s of a desktop link: %v", r.PathValue("verb"), err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{keyWhy: unreachable})
 		return
 	}
 	writeJSON(w, http.StatusOK, playReply{Status: st, SignInLeft: int64(time.Until(st.SignInEnds) / time.Second)})

@@ -92,11 +92,7 @@ func (s *Server) clipboardFailed(w http.ResponseWriter, sess *auth.Session, verb
 	code, why := http.StatusInternalServerError, unreachable
 	switch {
 	case errors.Is(err, desks.ErrUnauthorized):
-		s.cfg.Store.End(sess, auth.Rejected)
-		auth.ClearCookie(w)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{
-			"signIn": signInURL(auth.Rejected, ""), keyWhy: auth.Rejected.Words(),
-		})
+		s.rejected(w, sess)
 		return
 	case errors.Is(err, desks.ErrNotYours):
 		code, why = http.StatusNotFound, "You may no longer use this desktop."
