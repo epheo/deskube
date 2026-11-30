@@ -109,8 +109,47 @@ jobs:
           path: dist/
           retention-days: 14
 
+  # Build provenance of what manifest verified, signed as this run:
+  # gh attestation verify, docs/release.md. With publishing off too, as
+  # the images are pushed then too.
+  attest:
+    needs: [images, manifest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The images' attestations go to ghcr beside them.
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release
+          path: dist
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # No storage record: it would take artifact-metadata write.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/deskube
+          subject-digest: ${{ needs.images.outputs.operator }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/${{ github.repository_owner }}/deskube-door
+          subject-digest: ${{ needs.images.outputs.door }}
+          push-to-registry: true
+          create-storage-record: false
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/install.yaml
+
   publish:
-    needs: [version, manifest]
+    needs: [version, manifest, attest]
     if: vars.DESKUBE_PUBLISH == 'true' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

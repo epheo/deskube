@@ -55,6 +55,10 @@ A release is one manifest, `install.yaml`:
   were built from its tag: its notes list them.
 - `SHA256SUMS` sits beside it: `sha256sum -c SHA256SUMS` once both
   are downloaded.
+- The release run attests the build provenance of the manifest and of
+  the operator and door images:
+  `gh attestation verify install.yaml --repo epheo/deskube`, and
+  `gh attestation verify oci://<image>@sha256:<digest> --repo epheo/deskube`.
 - Never `oc delete -f` it: deleting the CRDs deletes every desktop and
   pool, homes included.
 
@@ -1514,8 +1518,9 @@ cluster: the deskube-images README.
   WebSocket do, as the browser decides: a SameSite=None cookie for the
   door's host, or a client certificate the ingress asks for, rides on
   them. The door strips Cookie and Authorization before the bridge.
-- No OLM bundle, see `docs/release.md`. A release's images are not
-  signed, and are built for linux/amd64 only.
+- No OLM bundle, see `docs/release.md`. A release's images carry a
+  build provenance attestation but no cosign signature, which a node's
+  signature policy would read. They are built for linux/amd64 only.
 
 ## License
 
