@@ -477,6 +477,92 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		Expect(cond.Message).To(Equal("pull access denied"))
 	})
 
+	It("says what its image needs and the pod lacks, until a pod runs without that stop", func() {
+		needy := &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: "needy", Namespace: testNS},
+			Spec: vdiv1alpha1.VdiInstanceSpec{
+				// No node ports: the windows later specs expect stay free.
+				Image: testImage, Expose: vdiv1alpha1.ExposeSpec{
+					ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer},
+				},
+			},
+		}
+		Expect(k8sClient.Create(ctx, needy)).To(Succeed())
+		reconcile("needy")
+		dep := &appsv1.Deployment{}
+		get("needy", dep)
+		desktop := dep.Spec.Template.Spec.Containers[0]
+		Expect(desktop.TerminationMessagePolicy).To(Equal(corev1.TerminationMessageReadFile))
+		Expect(desktop.TerminationMessagePath).To(Equal(corev1.TerminationMessagePathDefault))
+
+		// The kubelet: the session stopped at start, and restarts back off.
+		pod := desktopPod(testNS, "needy", "needy-0", "", false, func(p *corev1.Pod) { p.Spec.NodeName = "node-a" })
+		report := func(state corev1.ContainerState, message string) {
+			GinkgoHelper()
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+				Name: containerName, RestartCount: 3, State: state,
+				LastTerminationState: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+					ExitCode: 1, Reason: "Error", Message: message,
+				}},
+			}}
+			Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+			reconcile("needy")
+			get("needy", needy)
+		}
+		backOff := corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: "back-off 40s"}}
+		expectUnmet := func() {
+			GinkgoHelper()
+			Expect(needy.Status.UnmetNeeds).To(Equal([]string{"nestedSandboxes"}))
+			Expect(needy.Status.Phase).To(Equal(vdiv1alpha1.PhaseFailed))
+			cond := meta.FindStatusCondition(needy.Status.Conditions, ConditionPodReady)
+			Expect(cond.Status).To(Equal(metav1.ConditionFalse))
+			Expect(cond.Reason).To(Equal(reasonImageNeedsUnmet))
+			Expect(cond.Message).To(Equal("the image needs nestedSandboxes: an admin sets it true on the desktop or its class"))
+		}
+		report(backOff, "unmet-needs: nestedSandboxes, hostNetwork,nestedSandboxes\n")
+		expectUnmet()
+		// Between two restarts the container runs a moment.
+		report(corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}, "unmet-needs: nestedSandboxes\n")
+		expectUnmet()
+
+		// Whatever runs in the desktop may write the message: no other name gets through.
+		report(backOff, "unmet-needs: hostNetwork,<a href=x>\n")
+		Expect(needy.Status.UnmetNeeds).To(BeEmpty())
+		cond := meta.FindStatusCondition(needy.Status.Conditions, ConditionPodReady)
+		Expect(cond.Reason).To(Equal("CrashLoopBackOff"))
+		Expect(cond.Message).To(Equal("back-off 40s"))
+		Expect(needy.Status.Phase).To(Equal(vdiv1alpha1.PhaseFailed))
+
+		// A ready pod met them, whatever its last stop said.
+		report(backOff, "unmet-needs: nestedSandboxes\n")
+		expectUnmet()
+		ready := func(n int32) {
+			GinkgoHelper()
+			podUp(pod, podIP, n > 0)
+			get("needy", dep)
+			dep.Status.Replicas, dep.Status.ReadyReplicas = 1, n
+			Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		}
+		ready(1)
+		report(corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}, "unmet-needs: nestedSandboxes\n")
+		Expect(needy.Status.UnmetNeeds).To(BeEmpty())
+		Expect(meta.IsStatusConditionTrue(needy.Status.Conditions, ConditionPodReady)).To(BeTrue())
+		Expect(needy.Status.Phase).NotTo(Equal(vdiv1alpha1.PhaseFailed))
+
+		// The fix restarts the desktop: a new pod, which never stopped.
+		ready(0)
+		report(backOff, "unmet-needs: nestedSandboxes\n")
+		expectUnmet()
+		Expect(k8sClient.Delete(ctx, pod, client.GracePeriodSeconds(0))).To(Succeed())
+		desktopPod(testNS, "needy", "needy-1", "", false, func(p *corev1.Pod) { p.Spec.NodeName = "node-a" })
+		reconcile("needy")
+		get("needy", needy)
+		Expect(needy.Status.UnmetNeeds).To(BeEmpty())
+		Expect(needy.Status.Phase).To(Equal(vdiv1alpha1.PhaseStarting))
+		cond = meta.FindStatusCondition(needy.Status.Conditions, ConditionPodReady)
+		Expect(cond.Reason).NotTo(Equal(reasonImageNeedsUnmet))
+	})
+
 	It("gives a sandbox desktop its own identity and user namespace, and nothing more", func() {
 		Expect(k8sClient.Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: nestedSCCRole}})).To(Succeed())
 		// envtest runs no service account controller.

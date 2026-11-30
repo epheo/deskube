@@ -759,6 +759,9 @@ func fillPodSpec(
 		c.ImagePullPolicy = settings.ImagePullPolicy
 	}
 	c.Resources = settings.Resources
+	// The session writes there why it stopped, see unmetNeeds. The log's
+	// tail instead would carry any program's words into the status.
+	c.TerminationMessagePolicy = corev1.TerminationMessageReadFile
 	c.Env = []corev1.EnvVar{
 		{Name: "DESKUBE_NAME", Value: vdi.Name},
 		{Name: "DESKUBE_PORT", Value: strconv.Itoa(int(base))},
@@ -1042,7 +1045,7 @@ func (r *VdiInstanceReconciler) updateStatus(
 	}
 	// The readiness probe is Sunshine answering, so a ready pod streams.
 	podReady := dep.Status.ReadyReplicas > 0
-	reason, message := podState(pod)
+	reason, message := reportNeeds(vdi, pod, podReady)
 	setCondition(vdi, ConditionPodReady, podReady, reason, message)
 
 	host, err := r.clientHost(ctx, vdi, svc, pod)
@@ -1087,7 +1090,7 @@ func (r *VdiInstanceReconciler) updateStatus(
 		return ctrl.Result{}, err
 	}
 	running = running && !stopped
-	vdi.Status.Phase = phase(running, ready, pod)
+	vdi.Status.Phase = phase(running, ready, pod, len(vdi.Status.UnmetNeeds) > 0)
 
 	if err := r.Status().Update(ctx, vdi); err != nil {
 		return ctrl.Result{}, err
@@ -1250,7 +1253,7 @@ var failedWaiting = map[string]bool{
 	"InvalidImageName": true, "CreateContainerConfigError": true, "CreateContainerError": true,
 }
 
-func phase(running, ready bool, pod *corev1.Pod) vdiv1alpha1.VdiInstancePhase {
+func phase(running, ready bool, pod *corev1.Pod, unmetNeeds bool) vdiv1alpha1.VdiInstancePhase {
 	switch {
 	case !running && pod != nil:
 		return vdiv1alpha1.PhaseStopping
@@ -1258,6 +1261,9 @@ func phase(running, ready bool, pod *corev1.Pod) vdiv1alpha1.VdiInstancePhase {
 		return vdiv1alpha1.PhaseStopped
 	case ready:
 		return vdiv1alpha1.PhaseReady
+	case unmetNeeds:
+		// Between restarts the container runs a moment: its state alone reads Starting.
+		return vdiv1alpha1.PhaseFailed
 	case pod == nil || pod.Spec.NodeName == "":
 		return vdiv1alpha1.PhaseProvisioning
 	}
