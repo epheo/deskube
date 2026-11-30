@@ -1818,6 +1818,26 @@ none. RBAC and the policies of `config/policy` decide, as for `oc`.
 - The door's pages: `frame-ancestors 'none'`, scripts and styles from
   the door only.
 
+### A desktop's address
+
+`GET /desktops/{ns}/{name}`: a link per desktop, for an admin to hand
+out and for a GitOps UI's Open.
+
+- The person's whole list, read as the list is, then filtered to that
+  desktop's rows: its own, and a claim of theirs that names it. Same
+  checks, same card, same acts.
+- Read whole whatever the address names: not theirs, absent, and a
+  namespace not served cost the same, and answer the same 404 page.
+  The page echoes nothing of the address.
+- Signed out, the sign-in's return is the address, kept on the door as
+  every return is.
+- Its script reads `/desktops/list?ns=&name=`, the same filter. Signed
+  out there, its sign-in returns to the page.
+- Its forms carry `back=desktop`: Start, Stop and Restart come back to
+  it, by a path of the escaped namespace and name, two segments of the
+  door's whatever a form says. Give back goes to the list: nothing is
+  left to come back to.
+
 ### Play
 
 - The player frame is sandboxed without allow-same-origin: an opaque

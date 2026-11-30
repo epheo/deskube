@@ -32,7 +32,7 @@
       if (document.hidden) {
         return;
       }
-      fetch('/desktops/list', { credentials: 'same-origin' }).then(function (r) {
+      fetch(body.dataset.list || '/desktops/list', { credentials: 'same-origin' }).then(function (r) {
         if (r.status === 401) {
           location.href = r.headers.get('X-Door-Sign-In') || '/signin';
           return;

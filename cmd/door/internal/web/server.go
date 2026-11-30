@@ -119,6 +119,7 @@ func New(cfg Config) (*Server, error) {
 	m.HandleFunc("GET /{$}", s.page(s.desktops))
 	m.HandleFunc("GET /desktops/list", s.page(s.desktopList))
 	m.HandleFunc("GET /desktops/confirm", s.page(s.confirm))
+	m.HandleFunc("GET /desktops/{ns}/{name}", s.page(s.desktop))
 	m.HandleFunc("POST /desktops/{act}", s.form(s.act))
 	m.HandleFunc("GET /player/{id}", s.page(s.player))
 	m.HandleFunc("POST /api/play/{id}/{verb}", s.api(s.playAPI))
@@ -314,15 +315,20 @@ func signInURL(why auth.Reason, ret string) string {
 }
 
 func (s *Server) toSignIn(w http.ResponseWriter, r *http.Request, why auth.Reason) {
-	ret := ""
-	if r.Method == http.MethodGet && r.URL.Path != "/desktops/list" {
-		ret = r.URL.RequestURI()
-	}
 	if r.URL.Path == "/desktops/list" {
-		// The list's script reloads the page: a fragment is no page.
-		w.Header().Set("X-Door-Sign-In", signInURL(why, ""))
+		// The list's script reloads the page: a fragment is no page. A
+		// single desktop's list comes back to that desktop's page.
+		ret := ""
+		if at := listOf(r.URL.Query()); at != nil {
+			ret = desktopPath(at.Namespace, at.Name)
+		}
+		w.Header().Set("X-Door-Sign-In", signInURL(why, ret))
 		w.WriteHeader(http.StatusUnauthorized)
 		return
+	}
+	ret := ""
+	if r.Method == http.MethodGet {
+		ret = r.URL.RequestURI()
 	}
 	http.Redirect(w, r, signInURL(why, ret), http.StatusSeeOther)
 }

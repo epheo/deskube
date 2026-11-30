@@ -40,7 +40,7 @@ func (s *Server) player(w http.ResponseWriter, r *http.Request, sess *auth.Sessi
 		return
 	}
 	p := playerPage{frame: s.frame(sess), ID: r.PathValue("id"), Status: st}
-	if v, ok := s.view(w, r, sess); ok {
+	if v, ok := s.view(w, r, sess, nil); ok {
 		for i := range v.Cards {
 			if c := &v.Cards[i]; c.Namespace == st.Namespace && c.Name == st.Desktop {
 				p.Card = c

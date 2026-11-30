@@ -10,7 +10,7 @@
       {{end}}
     </ul>
     <div class="acts">
-      <a class="button quiet" href="/">Cancel</a>
+      <a class="button quiet" href="{{.Back}}">Cancel</a>
       <form method="post" action="/desktops/{{.Act}}">
         <input type="hidden" name="csrf" value="{{.CSRF}}">{{template "fields" .Fields}}
         <button class="{{if eq .Act "giveback"}}danger{{else}}primary{{end}}" type="submit">{{.Verb}}</button>
