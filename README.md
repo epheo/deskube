@@ -72,6 +72,8 @@ From a release, install it as above and start at step 3.
 1. Pick the operator image. For every commit on main, CI publishes
    `ghcr.io/epheo/deskube:sha-<first 7 characters of the commit>` and
    moves `:main` to it.
+   For a branch, `gh workflow run images.yaml --ref <branch>` publishes
+   its `sha-` tag alone: see `docs/release.md`.
    Deploy a `sha-` tag or a digest, not `:main`.
    The manager does not pull its image again when it restarts:
    a restart never waits on the registry, and a moving tag goes stale.

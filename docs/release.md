@@ -67,10 +67,38 @@ A version with a hyphen, `0.2.0-rc.1`, is published as a prerelease.
 
 A tag builds its images once, in the release run: `images.yaml` no
 longer runs on v tags.
-A tag's images carry no `sha-` tag, which names main's build of the
-commit and never moves, and no `latest`.
+A tag's images carry no `sha-` tag and no `latest`: their version
+alone.
 A second push of a tag waits for the run in progress: none is
 cancelled.
+Only a tag `v<semver>` starts a release: `v0.1.0`, `v0.2.0-rc.1`. Any
+other tag, `vtest-door.3` say, starts no workflow at all.
+
+## Test images of a branch
+
+Before a branch merges, its images for a test cluster:
+
+    gh workflow run images.yaml --repo epheo/deskube --ref <branch>
+
+- It builds the branch's head, and pushes
+  `ghcr.io/epheo/deskube:sha-<short>` and
+  `ghcr.io/epheo/deskube-door:sha-<short>` alone: no branch tag, no
+  `main`, no `latest`, no version.
+- `<short>` is the first 7 characters of the commit, as `make deploy`
+  takes it. The run's summary prints both digests.
+- Then, from a checkout of that commit: `make deploy`, or
+  `make deploy IMG=ghcr.io/epheo/deskube@sha256:<digest>`.
+- The door runs from `--door-image`, a pinned default otherwise. To
+  run the branch's door:
+
+      oc -n deskube-system patch deployment deskube-controller-manager --type=json \
+        -p '[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--door-image=ghcr.io/epheo/deskube-door@sha256:<digest>"}]'
+
+- GitHub dispatches a workflow only when main's copy has the trigger,
+  and runs the branch's copy: branch from main once this is merged.
+- Dispatched for a commit main has built, it pushes that commit's
+  `sha-` tag again, onto another digest of the same source.
+- A tag is no longer the way: it starts nothing.
 
 ## When a run fails
 
