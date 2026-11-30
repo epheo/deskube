@@ -1,0 +1,6 @@
+# The door's namespace. Keep it to cluster admins: a pod there labeled
+# vdi.desku.be/door=door reaches the web bridge of every desktop served.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: deskube-door

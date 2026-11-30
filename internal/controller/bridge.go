@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -225,6 +226,29 @@ func (r *VdiInstanceReconciler) doorPeers(
 		})
 	}
 	return peers, nil
+}
+
+// doorLinks are the desktop's address on every door that serves its
+// namespace, as doorPeers reads them, and has a publicURL to give.
+// Sorted, so a pass writes no new order, and each once: two doors at one
+// publicURL would repeat it, and a set with a repeat fails the whole
+// status write.
+func (r *VdiInstanceReconciler) doorLinks(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) ([]string, error) {
+	doors := &vdiv1alpha1.VdiDoorList{}
+	if err := r.List(ctx, doors); err != nil {
+		return nil, err
+	}
+	var links []string
+	for _, door := range doors.Items {
+		if !door.DeletionTimestamp.IsZero() || door.Spec.PublicURL == "" ||
+			!slices.Contains(door.Status.Namespaces, vdi.Namespace) {
+			continue
+		}
+		links = append(links, strings.TrimSuffix(door.Spec.PublicURL, "/")+"/desktops/"+
+			url.PathEscape(vdi.Namespace)+"/"+url.PathEscape(vdi.Name))
+	}
+	slices.Sort(links)
+	return slices.Compact(links), nil
 }
 
 // doorServes is a change of the namespaces a door serves, which its

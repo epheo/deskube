@@ -544,6 +544,37 @@ made again under the name refuses it, 422: the uid is immutable.
   after it ended: two pods listed then are not two desktops.
 - Deleting the pod by hand is no restart: see Known gaps.
 
+## Deleting
+
+A desktop, `VdiInstance`:
+
+- Its home, a PersistentVolumeClaim, is owned by it: a delete takes
+  the home with it.
+- The data outlives it only if the PersistentVolume's `reclaimPolicy`
+  is `Retain`.
+- With orphan propagation, `--cascade=orphan`, the home stays. Only a
+  desktop made again under that name, for the same owner, takes it
+  back: see A desktop made again under its name.
+
+A pool, `VdiPool`:
+
+- A delete is refused while it holds desktops, `HELD` above 0: an
+  admin's delete and an Argo CD prune alike.
+- Drain it first: `spec.closed: true`, then give back or release its
+  claims. Delete it once `HELD` reads 0: see Removing a pool.
+
+A class, `VdiClass`:
+
+- A delete is accepted. The class stays Terminating, by its finalizer,
+  until no desktop names it: a pool's desktops count.
+- A pool with no desktop does not hold it: once gone, the pool says
+  `ClassNotFound`.
+
+A namespace:
+
+- Deleting it takes everything in it: desktops, homes, pools and
+  claims. The pool policy lets a namespace being deleted through.
+
 ## Owners
 
 `spec.owner` names a Kubernetes user.
@@ -1044,6 +1075,58 @@ By hand, for development, with fixed namespaces in place of
   more. Random when unset.
 - `make build-door`, `make docker-build-door DOOR_IMG=<image>`.
 
+### Set up a door on OpenShift
+
+Once per cluster, by a cluster admin, outside git:
+`config/samples/door-openshift/`. Its one input is the door's host.
+It makes the namespace `deskube-door`, an OAuthClient
+`deskube-door`, the VdiDoor `door`, and a Route at the host.
+
+1. The host, under the cluster's apps domain:
+
+       DOOR_HOST=desks.$(oc get ingresses.config/cluster -o jsonpath='{.spec.domain}')
+
+2. The namespace:
+
+       oc apply -f config/samples/door-openshift/namespace.yaml
+
+3. The ingress CA: the OAuth server's route is served with the default
+   ingress certificate, self-signed unless an admin replaced it, and
+   the door must trust it:
+
+       oc -n openshift-config-managed get configmap default-ingress-cert \
+         -o jsonpath='{.data.ca-bundle\.crt}' > ca-bundle.crt
+       oc -n deskube-door create configmap ingress-ca --from-file=ca-bundle.crt
+       rm ca-bundle.crt
+
+4. The OAuthClient, the VdiDoor and the Route, at the host:
+
+       sed "s/desks.apps.example.com/$DOOR_HOST/g" config/samples/door-openshift/door.yaml \
+         | oc apply -f -
+
+5. Serve a namespace's desktops by labeling it:
+
+       oc label namespace design vdi.desku.be/door=door
+
+6. Check: `oc get vdidoor door` reads Ready True and lists `design`
+   under Serves. People sign in at `https://$DOOR_HOST`.
+
+- The OAuthClient has no secret: a public client, see Signing in.
+- A secret, if you want one, kept out of git:
+
+      SECRET=$(openssl rand -hex 32)
+      oc patch oauthclient deskube-door --type merge -p "{\"secret\":\"$SECRET\"}"
+      oc -n deskube-door create secret generic deskube-door-oauth --from-literal=secret="$SECRET"
+      oc patch vdidoor door --type merge \
+        -p '{"spec":{"oauth":{"clientSecret":{"name":"deskube-door-oauth","key":"secret"}}}}'
+      unset SECRET
+
+- The Route ends TLS at the router, with its default certificate, and
+  redirects plain HTTP. A certificate of your own goes in its `tls`.
+- `grantMethod: auto`: a person's first sign-in grants the door
+  `user:full`; `prompt` asks each person once.
+- Removing a label stops serving that namespace at once, see Doors.
+
 ### Signing in
 
 Any of three ways, each on by its fields of the VdiDoor, or by the
@@ -1422,6 +1505,11 @@ Never its PIN, nor the client's address.
 one.
 `status.bridgeClient` is the uuid of the web bridge's paired client.
 `status.clipboard` is true while a door may offer copy and paste.
+`status.links` are the desktop's own address on each door that serves
+its namespace and has a `publicURL`,
+`<publicURL>/desktops/<namespace>/<desktop>`, sorted, each once.
+Whoever may read the desktop reads them: a GitOps UI's Open. URLs
+alone: an owner may not read a door, nor its name.
 `status.clientsOf` marks the owner whose clients Sunshine holds
 paired, by a keyed hash, never the name, or is `before-owner`.
 
