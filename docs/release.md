@@ -30,8 +30,16 @@ Or Settings, Secrets and variables, Actions, Variables.
 Off, a tag runs every job but publish: it pushes its images, checks
 them, renders the manifest and keeps it as the run's artifact
 `release`, 14 days. No GitHub release.
-A tag pushed with it off is a rehearsal: delete the tag, and tag again
-once it is on.
+A tag pushed with it off is a rehearsal.
+
+0.1.0 goes in two steps:
+
+1. VERSION `0.1.0-rc.1`, its notes pointing at 0.1.0's. After merge,
+   tag `v0.1.0-rc.1` with `DESKUBE_PUBLISH` unset: images, render and
+   `release-verify.sh` run end to end on the runner, and publish no
+   release. Read the run's summary and its artifact.
+2. A one-line pull request, VERSION `0.1.0`. Then `DESKUBE_PUBLISH`
+   true, and tag `v0.1.0`.
 
 ## Cutting a release
 
