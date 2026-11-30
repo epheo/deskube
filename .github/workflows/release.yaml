@@ -6,7 +6,11 @@ name: release
 # renders the manifest, and publishes no release. See docs/release.md.
 on:
   push:
-    tags: ["v*"]
+    # v<semver> alone, prereleases included: a stray tag such as
+    # vtest-door.3 starts nothing.
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
 
 permissions:
   contents: read
