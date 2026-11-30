@@ -69,6 +69,10 @@ func (f *fakeDesktops) Desktop(_ context.Context, c desks.Caller, ns, name strin
 	return f.v.DeepCopy(), nil
 }
 
+func (f *fakeDesktops) DesktopNow(ctx context.Context, c desks.Caller, ns, name string) (*vdiv1alpha1.VdiInstance, error) {
+	return f.Desktop(ctx, c, ns, name)
+}
+
 func (f *fakeDesktops) RequestPairing(_ context.Context, c desks.Caller, _, _, pin string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

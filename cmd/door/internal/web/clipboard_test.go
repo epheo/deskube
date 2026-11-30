@@ -39,7 +39,7 @@ import (
 )
 
 // clipDesks is alice's desktop, as the cache and the apiserver say it:
-// each call counted.
+// each get past the rights cache counted.
 type clipDesks struct {
 	mu    sync.Mutex
 	v     *vdiv1alpha1.VdiInstance
@@ -48,10 +48,16 @@ type clipDesks struct {
 	asked int
 }
 
+func (c *clipDesks) DesktopNow(ctx context.Context, caller desks.Caller, ns, name string) (*vdiv1alpha1.VdiInstance, error) {
+	c.mu.Lock()
+	c.asked++
+	c.mu.Unlock()
+	return c.Desktop(ctx, caller, ns, name)
+}
+
 func (c *clipDesks) Desktop(_ context.Context, caller desks.Caller, ns, name string) (*vdiv1alpha1.VdiInstance, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.asked++
 	switch {
 	case c.err != nil:
 		return nil, c.err
@@ -300,8 +306,8 @@ func TestClipboardTakesText(t *testing.T) {
 	}
 }
 
-// Each call asks as the person, then, whatever they opened before: a
-// right revoked since, an owner of another name, the clipboard turned
+// Each call asks as the person, then, past the rights cache, whatever
+// they opened before: a right revoked since, an owner of another name, the clipboard turned
 // off, each refuses, and nothing reaches the agent.
 func TestClipboardAsksEachCall(t *testing.T) {
 	r := newClipRig(t)

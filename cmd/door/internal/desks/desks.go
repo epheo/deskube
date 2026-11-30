@@ -364,15 +364,24 @@ func mapErr(err error) error {
 	return err
 }
 
+// asking is how a right is asked: within the rights TTL from the cache,
+// or of the apiserver now.
+type asking bool
+
+const (
+	cachedRight asking = false
+	rightNow    asking = true
+)
+
 // may asks the apiserver, as the caller, whether they may verb the
 // resource, by name when one is given.
 func (d *Desks) may(
-	ctx context.Context, token string, cl client.Client, verb, resource, ns, name string,
+	ctx context.Context, token string, cl client.Client, how asking, verb, resource, ns, name string,
 ) (bool, error) {
 	attrs := authorizationv1.ResourceAttributes{
 		Group: vdiv1alpha1.GroupVersion.Group, Resource: resource, Verb: verb, Namespace: ns, Name: name,
 	}
-	ok, err := d.rights.Allowed(ctx, token, attrs, func(ctx context.Context) (bool, error) {
+	ask := func(ctx context.Context) (bool, error) {
 		review := &authorizationv1.SelfSubjectAccessReview{
 			Spec: authorizationv1.SelfSubjectAccessReviewSpec{ResourceAttributes: &attrs},
 		}
@@ -380,7 +389,12 @@ func (d *Desks) may(
 			return false, mapErr(err)
 		}
 		return review.Status.Allowed, nil
-	})
+	}
+	allowed := d.rights.Allowed
+	if how == rightNow {
+		allowed = d.rights.Fresh
+	}
+	ok, err := allowed(ctx, token, attrs, ask)
 	if err != nil {
 		return false, fmt.Errorf("asking whether you may %s %s: %w", verb, resource, err)
 	}
@@ -483,11 +497,22 @@ func (d *Desks) Desktop(ctx context.Context, c Caller, ns, name string) (*vdiv1a
 	if err != nil {
 		return nil, err
 	}
-	return d.desktop(ctx, c, token, cl, ns, name)
+	return d.desktop(ctx, c, token, cl, cachedRight, ns, name)
+}
+
+// DesktopNow is Desktop with every right asked of the apiserver now, past
+// the rights cache: for what must not outlive a revoked binding by the
+// cache's TTL, a clipboard call and a stream's re-check.
+func (d *Desks) DesktopNow(ctx context.Context, c Caller, ns, name string) (*vdiv1alpha1.VdiInstance, error) {
+	token, cl, err := d.as(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	return d.desktop(ctx, c, token, cl, rightNow, ns, name)
 }
 
 func (d *Desks) desktop(
-	ctx context.Context, c Caller, token string, cl client.Client, ns, name string,
+	ctx context.Context, c Caller, token string, cl client.Client, how asking, ns, name string,
 ) (*vdiv1alpha1.VdiInstance, error) {
 	v := &vdiv1alpha1.VdiInstance{}
 	found, err := d.cached(ctx, ns, name, v)
@@ -498,11 +523,11 @@ func (d *Desks) desktop(
 		return nil, ErrNotYours
 	}
 	if pool := pooledBy(v); pool != "" {
-		if _, err := d.holder(ctx, c, token, cl, v); err != nil {
+		if _, err := d.holder(ctx, c, token, cl, how, v); err != nil {
 			return nil, err
 		}
 	}
-	ok, err := d.may(ctx, token, cl, "get", "vdiinstances", ns, name)
+	ok, err := d.may(ctx, token, cl, how, "get", "vdiinstances", ns, name)
 	if err != nil {
 		return nil, err
 	}
@@ -514,7 +539,7 @@ func (d *Desks) desktop(
 
 // holder is the caller's claim that holds a pool's desktop.
 func (d *Desks) holder(
-	ctx context.Context, c Caller, token string, cl client.Client, v *vdiv1alpha1.VdiInstance,
+	ctx context.Context, c Caller, token string, cl client.Client, how asking, v *vdiv1alpha1.VdiInstance,
 ) (*vdiv1alpha1.VdiClaim, error) {
 	claims, err := d.claimsOf(ctx, c.Username())
 	if err != nil {
@@ -524,7 +549,7 @@ func (d *Desks) holder(
 		if claims[i].Namespace != v.Namespace || !holds(&claims[i], v) {
 			continue
 		}
-		ok, err := d.may(ctx, token, cl, "get", "vdiclaims", v.Namespace, claims[i].Name)
+		ok, err := d.may(ctx, token, cl, how, "get", "vdiclaims", v.Namespace, claims[i].Name)
 		if err != nil {
 			return nil, err
 		}
@@ -547,7 +572,7 @@ func (d *Desks) claim(
 	if !found || claim.Spec.User != c.Username() || claim.UID != uid || !claim.DeletionTimestamp.IsZero() {
 		return nil, ErrNotYours
 	}
-	ok, err := d.may(ctx, token, cl, "get", "vdiclaims", ns, name)
+	ok, err := d.may(ctx, token, cl, cachedRight, "get", "vdiclaims", ns, name)
 	if err != nil {
 		return nil, err
 	}

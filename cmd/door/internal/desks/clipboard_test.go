@@ -134,12 +134,14 @@ func (frameBridge) Entry(context.Context, *vdiv1alpha1.VdiInstance) (string, err
 
 // In Chromium, through the door's own player page: Paste into desktop
 // and Copy from desktop move text, through the address the manager
-// wrote alone, never through the frame; once the person's owner binding
-// goes, Copy from desktop is refused, the stream still open. Owners are
-// set once: losing the binding is how a desktop is taken.
+// wrote alone, never through the frame. Once the person's owner binding
+// goes, Copy from desktop is refused at once, past the rights cache, and
+// the stream ends within one re-check. Owners are set once: losing the
+// binding is how a desktop is taken.
 func TestBrowserClipboard(t *testing.T) {
 	ctx := context.Background()
-	d := newDoor(t)
+	// Rights kept an hour: whatever refuses after the loss asked past them.
+	d := newDoorTTL(t, time.Hour)
 	v := declaredDesktop(t, "alice-clip", "alice")
 	v.Status.Clipboard = true
 	if err := admin.Status().Update(ctx, v); err != nil {
@@ -193,12 +195,15 @@ func TestBrowserClipboard(t *testing.T) {
 	keys, _ := auth.NewKeys(auth.RandomSecret())
 	reviews := auth.NewSelfSubjectReviews(doorCfg, 100, 100)
 	store := auth.NewStore(keys, reviews, time.Hour)
-	// No re-check runs: the clipboard's own ask is what refuses.
+	const recheck = 2 * time.Second
 	hub := play.NewHub(play.Config{
 		Key: keys.Capability, Store: store, Desktops: d.desks, Bridge: frameBridge{target: target},
 		Clipboard: &play.Clipboards{Client: &http.Client{Transport: &http.Transport{DialContext: dial}}, Slices: d.desks.Slice},
-		TTL:       time.Hour, Ceiling: time.Hour, Recheck: time.Hour, PairTimeout: time.Minute,
+		TTL:       time.Hour, Ceiling: time.Hour, Recheck: recheck, PairTimeout: time.Minute,
 	})
+	runCtx, stop := context.WithCancel(ctx)
+	t.Cleanup(stop)
+	go hub.Run(runCtx)
 	srv, err := web.New(web.Config{
 		Title: "Studio", Keys: keys, Store: store, Reviewer: reviews, Desks: d.desks, Hub: hub, Paste: true,
 	})
@@ -279,7 +284,12 @@ func TestBrowserClipboard(t *testing.T) {
 	}
 	dialledMu.Unlock()
 
-	// alice loses the desktop: her owner binding goes.
+	// alice loses the desktop: her owner binding goes. Lost is when the
+	// apiserver itself first says so.
+	src := c.Eval(t, `document.getElementById('screen').src`)
+	if got := c.Await(t, `fetch(`+jsString(src)+`).then((r) => String(r.status))`); got != "200" {
+		t.Fatalf("the frame's address answers %s while the link holds", got)
+	}
 	if err := admin.Delete(ctx, &rbacv1.RoleBinding{
 		ObjectMeta: metav1.ObjectMeta{Name: "alice-clip-owner", Namespace: declared},
 	}); err != nil {
@@ -288,11 +298,12 @@ func TestBrowserClipboard(t *testing.T) {
 	t.Cleanup(func() { restoreOwnerBinding(t, "alice-clip", "alice") })
 	alice := d.signIn(t, "t-alice")
 	eventually(t, "alice's right gone", func() error {
-		if _, err := d.desks.Desktop(ctx, alice, declared, "alice-clip"); !errors.Is(err, desks.ErrNotYours) {
-			return fmt.Errorf("Desktop = %v", err)
+		if _, err := d.desks.DesktopNow(ctx, alice, declared, "alice-clip"); !errors.Is(err, desks.ErrNotYours) {
+			return fmt.Errorf("DesktopNow = %v", err)
 		}
 		return nil
 	})
+	lost := time.Now()
 	var gets int
 	agent.read(func(a *clipAgent) { gets, a.text = a.gets, "after the loss" })
 	if got := c.Await(t, `navigator.clipboard.writeText('before').then(() => 'put')`); got != "put" {
@@ -308,9 +319,53 @@ func TestBrowserClipboard(t *testing.T) {
 			t.Errorf("a refused copy reached the agent")
 		}
 	})
-	// The stream itself is the re-check's, which did not run.
-	if got := c.Eval(t, `document.getElementById('state').textContent`); got != "Ready" {
-		t.Errorf("the player says %s", got)
+
+	// The stream: its link ends at the next re-check, and its address
+	// reaches the bridge no more.
+	keep := `fetch('/api/play/' + encodeURIComponent(document.body.dataset.grant) + '/keep', {
+		method: 'POST', credentials: 'same-origin',
+		headers: { 'X-Door-CSRF': document.querySelector('meta[name="door-csrf"]').content }
+	}).then((r) => r.json()).then((j) => j.state + ': ' + (j.reason || ''))`
+	const ended = "ended: You may no longer use this desktop."
+	for got := c.Await(t, keep); got != ended; got = c.Await(t, keep) {
+		if time.Since(lost) > recheck+time.Second {
+			t.Fatalf("%s after the loss, past one re-check of %s, the link is %q", time.Since(lost).Round(time.Millisecond), recheck, got)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Logf("the link ended %s after the loss", time.Since(lost).Round(time.Millisecond))
+	if got := c.Await(t, `fetch(`+jsString(src)+`).then((r) => String(r.status))`); got == "200" {
+		t.Errorf("the frame's address still answers after the link ended")
+	}
+}
+
+// DesktopNow asks past the rights cache: within the cache's TTL of a
+// revoked binding, Desktop still says yes and DesktopNow no.
+func TestDesktopNowAsksPastTheCache(t *testing.T) {
+	ctx := context.Background()
+	d := newDoorTTL(t, time.Hour)
+	declaredDesktop(t, "alice-now", "alice")
+	alice := d.signIn(t, "t-alice")
+	if _, err := d.desks.Desktop(ctx, alice, declared, "alice-now"); err != nil {
+		t.Fatal(err)
+	}
+	if err := admin.Delete(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "alice-now-owner", Namespace: declared},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { restoreOwnerBinding(t, "alice-now", "alice") })
+	if _, err := d.desks.Desktop(ctx, alice, declared, "alice-now"); err != nil {
+		t.Fatalf("the cache forgot within its TTL, so this test proves nothing: %v", err)
+	}
+	eventually(t, "DesktopNow refused", func() error {
+		if _, err := d.desks.DesktopNow(ctx, alice, declared, "alice-now"); !errors.Is(err, desks.ErrNotYours) {
+			return fmt.Errorf("DesktopNow = %v", err)
+		}
+		return nil
+	})
+	if _, err := d.desks.Desktop(ctx, alice, declared, "alice-now"); err != nil {
+		t.Errorf("the cache forgot within its TTL, so this test proved nothing: %v", err)
 	}
 }
 

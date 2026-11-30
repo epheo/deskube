@@ -160,6 +160,10 @@ func (s slowDesktops) Desktop(ctx context.Context, c desks.Caller, ns, name stri
 	return s.fakeDesktops.Desktop(ctx, c, ns, name)
 }
 
+func (s slowDesktops) DesktopNow(ctx context.Context, c desks.Caller, ns, name string) (*vdiv1alpha1.VdiInstance, error) {
+	return s.Desktop(ctx, c, ns, name)
+}
+
 // One slow answer does not hold every other link's re-check, nor any
 // lapse.
 func TestRechecksRunAtOnce(t *testing.T) {

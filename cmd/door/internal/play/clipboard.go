@@ -175,12 +175,13 @@ func (c *Clipboards) Get(ctx context.Context, v *vdiv1alpha1.VdiInstance) ([]byt
 
 // clipboardOf is the caller's desktop ns/name, asked as them now: its
 // owner the person the cluster says they are, and a get on it by name.
-// Never on the word of an earlier Open: a binding revoked since holds.
+// Never on the word of an earlier Open or a cached right: a binding
+// revoked since holds.
 func (h *Hub) clipboardOf(ctx context.Context, s *auth.Session, ns, name string) (*vdiv1alpha1.VdiInstance, error) {
 	if h.cfg.Clipboard == nil {
 		return nil, ErrNoClipboard
 	}
-	v, err := h.cfg.Desktops.Desktop(ctx, s, ns, name)
+	v, err := h.cfg.Desktops.DesktopNow(ctx, s, ns, name)
 	if err != nil {
 		return nil, err
 	}

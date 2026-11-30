@@ -69,7 +69,13 @@ type door struct {
 
 func newDoor(t *testing.T) *door {
 	t.Helper()
-	d, err := desks.New(doorCfg, scheme, []string{pools, declared}, 200*time.Millisecond)
+	return newDoorTTL(t, 200*time.Millisecond)
+}
+
+// newDoorTTL is a door that keeps each right it was told for ttl.
+func newDoorTTL(t *testing.T, ttl time.Duration) *door {
+	t.Helper()
+	d, err := desks.New(doorCfg, scheme, []string{pools, declared}, ttl)
 	if err != nil {
 		t.Fatal(err)
 	}

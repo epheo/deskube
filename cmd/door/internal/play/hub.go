@@ -95,6 +95,8 @@ func (NoBridge) Entry(context.Context, *vdiv1alpha1.VdiInstance) (string, error)
 type Desktops interface {
 	// Desktop is the caller's desktop after the get as them.
 	Desktop(ctx context.Context, c desks.Caller, ns, name string) (*vdiv1alpha1.VdiInstance, error)
+	// DesktopNow is Desktop, never on a cached right.
+	DesktopNow(ctx context.Context, c desks.Caller, ns, name string) (*vdiv1alpha1.VdiInstance, error)
 	RequestPairing(ctx context.Context, c desks.Caller, ns, name, pin string) (string, error)
 	Cached(ctx context.Context, ns, name string) (*vdiv1alpha1.VdiInstance, bool)
 }
@@ -573,7 +575,8 @@ func (h *Hub) Recheck(ctx context.Context) {
 func (h *Hub) recheck(ctx context.Context, g *grant, now time.Time) {
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	v, err := h.cfg.Desktops.Desktop(cctx, g.sess, g.cap.Namespace, g.cap.Desktop)
+	// Now, not cached: a stream ends within one Recheck of a lost right.
+	v, err := h.cfg.Desktops.DesktopNow(cctx, g.sess, g.cap.Namespace, g.cap.Desktop)
 	switch {
 	case errors.Is(err, desks.ErrUnauthorized):
 		h.cfg.Store.End(g.sess, auth.Rejected)
