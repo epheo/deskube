@@ -90,6 +90,11 @@ func NewOAuth(cfg FlowConfig, fetch Fetch) (*Flow, error) {
 		return nil, err
 	}
 	f := &Flow{Key: "oauth", Label: cfg.Label, client: client, conf: oauthConfig(cfg)}
+	// A narrower token would see narrower rules: the page would hide
+	// what its person holds, and acts the apiserver lets them do fail.
+	if !contains(f.conf.Scopes, "user:full") {
+		f.conf.Scopes = append(f.conf.Scopes, "user:full")
+	}
 	f.discover = func(ctx context.Context) (oauth2.Endpoint, string, error) {
 		raw, err := fetch(ctx)
 		if err != nil {

@@ -1451,9 +1451,10 @@ cluster: the deskube-images README.
 - `--door-image` has no default until CI has published the door once.
 - The door runs one replica: two would each hold their own sessions.
 - A proxy in front of the door that logs paths logs the player's
-  links: who opened which desktop. A link opens one stream at a time,
-  and dies 3 minutes after its page closes. OpenShift's router logs
-  none by default.
+  links: who opened which desktop, and a link copied from that log
+  plays until it lapses, 3 minutes after its page closes, one stream at
+  a time. Whoever runs the ingress keeps `/play` paths out of its access
+  logs. OpenShift's router logs none by default.
 - The player's sandbox allows no pointer lock: a game that captures
   the mouse does not get it.
 

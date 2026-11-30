@@ -117,6 +117,9 @@ type Session struct {
 	nonce     string
 	expiry    time.Time
 	renewAt   time.Time
+	// signIns counts the session's sign-ins: a renewal begun before the
+	// last one renews a grant the session no longer holds.
+	signIns uint64
 	timer     *time.Timer
 	done      chan struct{}
 	reason    Reason
@@ -175,7 +178,7 @@ func (s *Session) renew(ctx context.Context) {
 	s.renewing.Lock()
 	defer s.renewing.Unlock()
 	s.mu.Lock()
-	g := s.grant
+	g, began := s.grant, s.signIns
 	due := g.renews() && !s.store.now().Before(s.renewAt) && s.reason == ""
 	s.mu.Unlock()
 	if !due {
@@ -186,13 +189,19 @@ func (s *Session) renew(ctx context.Context) {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
 	next, err := g.Renew(rctx, g.Refresh)
-	if next.Refresh != "" && next.Refresh != g.Refresh && !errors.Is(err, ErrGrantEnded) {
+	s.mu.Lock()
+	signedInSince := s.signIns != began
+	if !signedInSince && next.Refresh != "" && next.Refresh != g.Refresh && !errors.Is(err, ErrGrantEnded) {
 		// Kept at once: an issuer that rotates its refresh tokens took
 		// the old one back, and a review that fails below must not lose
 		// the new one.
-		s.mu.Lock()
 		s.grant.Refresh = next.Refresh
-		s.mu.Unlock()
+	}
+	s.mu.Unlock()
+	if signedInSince {
+		// A new sign-in came while this renewed the grant before it: its
+		// fresh grant stands, whatever this renewal says.
+		return
 	}
 	if err == nil {
 		// A renewal must name the same person: the cache of rights and
@@ -223,12 +232,15 @@ func (s *Session) renew(ctx context.Context) {
 		next.Revoke = g.Revoke
 	}
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.signIns != began {
+		return
+	}
 	if next.Refresh == "" {
 		next.Refresh = s.grant.Refresh
 	}
 	s.grant = next
 	s.renewAt = renewAt(s.store.now(), next.Expiry)
-	s.mu.Unlock()
 }
 
 // Revoke asks the issuer to revoke the session's grant, where it can:
@@ -337,7 +349,11 @@ func (st *Store) Start(user string, method Method, g Grant) *Session {
 		}
 	}
 	st.mu.Unlock()
+	// Under the lock End reads it with: a session that ends at once
+	// would read it unset.
+	s.mu.Lock()
 	s.timer = time.AfterFunc(s.expiry.Sub(now), func() { st.End(s, Expired) })
+	s.mu.Unlock()
 	// A sign-in loop of one person cannot fill the door's memory.
 	if len(mine) > maxSessionsPerUser {
 		slices.SortFunc(mine, func(a, b *Session) int { return a.Issued.Compare(b.Issued) })
@@ -361,6 +377,7 @@ func (st *Store) Extend(s *Session, method Method, g Grant) bool {
 		return false
 	}
 	s.method, s.grant = method, g
+	s.signIns++
 	s.nonce = randomString(32)
 	s.cookieSum = sha256.Sum256([]byte(s.nonce))
 	s.expiry = st.expiryOf(now, g)

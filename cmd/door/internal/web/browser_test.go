@@ -46,6 +46,11 @@ func browser(t *testing.T) string {
 			return p
 		}
 	}
+	// CI's runners carry Chrome: a skip there would hide the one test of
+	// what a browser sends.
+	if os.Getenv("CI") != "" {
+		t.Fatal("no Chromium on PATH in CI: set DOOR_TEST_BROWSER")
+	}
 	t.Skip("no Chromium on PATH: set DOOR_TEST_BROWSER")
 	return ""
 }
