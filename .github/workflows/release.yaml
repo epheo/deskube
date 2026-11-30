@@ -1,0 +1,130 @@
+name: release
+
+# A tag v<VERSION>, VERSION from the Makefile, cuts a release.
+# Off until the repository variable DESKUBE_PUBLISH is true: until then
+# a tag pushes its images, as images.yaml always did, checks them and
+# renders the manifest, and publishes no release. See docs/release.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+# A second push of the tag waits for the first run: a release half
+# published is worse than a late one.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    # Unlike the default shell, this one sets pipefail.
+    shell: bash
+
+jobs:
+  # Before any image is pushed under the tag's version.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # main's history, to tell the tag's commit is on it.
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - id: version
+        run: |
+          # Only what was reviewed and merged is released.
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_SHA is not on main"
+            exit 1
+          fi
+          version=$(make -s version)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the Makefile says VERSION $version: its tag is v$version, not $GITHUB_REF_NAME"
+            exit 1
+          fi
+          if [ ! -s "docs/releases/$version.md" ]; then
+            echo "::error::docs/releases/$version.md holds the release's notes, and is missing"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  images:
+    needs: version
+    uses: ./.github/workflows/images.yaml
+    permissions:
+      contents: read
+      packages: write
+
+  manifest:
+    needs: [version, images]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      OPERATOR: ghcr.io/${{ github.repository_owner }}/deskube@${{ needs.images.outputs.operator }}
+      DOOR: ghcr.io/${{ github.repository_owner }}/deskube-door@${{ needs.images.outputs.door }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Render the install manifest
+        run: make build-installer IMG="$OPERATOR" DOOR_IMG="$DOOR"
+      # skopeo ships on the runner image.
+      - name: Its images are this tag's builds, and the bridge resolves
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          skopeo login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
+          hack/release-verify.sh "$VERSION" "$GITHUB_SHA" dist/install.yaml > "$RUNNER_TEMP/images"
+      - name: Notes and checksums
+        env:
+          PUBLISH: ${{ vars.DESKUBE_PUBLISH }}
+        run: |
+          {
+            cat "docs/releases/$VERSION.md"
+            printf '\n## Images\n\nPinned by digest in install.yaml, and checked before this release:\n\n'
+            sed 's/^/    /' "$RUNNER_TEMP/images"
+          } > dist/notes.md
+          (cd dist && sha256sum install.yaml > SHA256SUMS)
+          if [ "$PUBLISH" != true ]; then
+            echo "DESKUBE_PUBLISH is not true: this run publishes no release." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          cat dist/notes.md dist/SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: dist/
+          retention-days: 14
+
+  publish:
+    needs: [version, manifest]
+    if: vars.DESKUBE_PUBLISH == 'true' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: dist
+      # A release already there is left as it is: delete it to publish again.
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          cd dist
+          prerelease=()
+          [[ $VERSION != *-* ]] || prerelease=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag "${prerelease[@]}" \
+            --title "DeskuBe $VERSION" --notes-file notes.md \
+            install.yaml SHA256SUMS
