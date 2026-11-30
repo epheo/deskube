@@ -1291,6 +1291,7 @@ Measured with podman, 1920x1080 at 60 fps over the WebSocket: 1.7 to
       namespace:   deskube-door               where its pods run
       namespaces:  [design]                   whose desktops it serves
       publicURL:   https://desks.example.com  where browsers reach it; a sign-in flow needs it
+      route:       {}                         the manager makes a Route at publicURL; OpenShift
       title:       Studio                     its pages' name
       oauth:       {clientID, clientSecret, scopes, ca, label}           OpenShift's OAuth server
       oidc:        {issuer, clientID, clientSecret, scopes, ca, label}   an issuer the apiserver trusts
@@ -1299,6 +1300,7 @@ Measured with podman, 1920x1080 at 60 fps over the WebSocket: 1.7 to
     VdiDoor status:
       service:     door                       the Service to expose
       conditions:  Ready, False with NoImage, NameTaken, Failed or Starting
+                   Routed, while route is set: Written, or False with RoutesUnavailable or NameTaken
 
 A door's pods reach desktops of other namespaces: VdiDoor is a
 platform admin's. Its viewer and editor roles are aggregated nowhere,
@@ -1955,6 +1957,35 @@ of the account to the reader role in each namespace served,
   every stream goes through it.
 - Exposure is the admin's: TLS, a name and a router are theirs to
   choose. `status.service` names what to expose.
+- Unless `spec.route` is set: then the manager makes a Route of the
+  door's name in `spec.namespace`, for a new user's first stream with
+  nothing to do by hand on OpenShift.
+  - Host from `publicURL`, which CEL then requires, with no port: a
+    Route serves 443. To the door's Service, port `door`. TLS `edge`,
+    the router's default certificate, `insecureEdgeTerminationPolicy:
+    Redirect`: the door's cookies are Secure, and a sign-in over plain
+    HTTP would loop.
+  - Only its own fields are written: a certificate an admin puts in
+    `tls` stays.
+  - Unstructured, `route.openshift.io/v1`: no openshift/api module, and
+    plain Kubernetes answers no match. Then `Routed` False,
+    `RoutesUnavailable`, and the pass ends with no error: nothing loops,
+    nothing retries until the door changes. No watch of Routes either:
+    one would fail to start where none are served.
+  - Rights: create, get, update, delete on routes, create and update
+    on `routes/custom-host`, which OpenShift asks of whoever sets or
+    changes a host. Cluster wide: RBAC cannot name `spec.namespace`
+    ahead. No list or watch: Routes carry TLS keys. `TestDoorRouteRights`
+    holds these verbs.
+  - The field removed: the Route of the door's making deleted, by name.
+    The door moved: its former Route deleted before its former Service,
+    found by the same list, or it would keep the host and the router
+    refuse the new one.
+  - A Route of the door's name it did not make: left alone, `Routed`
+    False, `NameTaken`. Ready does not wait on it: the door runs.
+  - The author policy asks, with `route`, create on Routes and on
+    `routes/custom-host` in `spec.namespace`.
+  - Deleted with the door, by its owner reference.
 - The manager holds every rule of the reader role, so RBAC lets it bind
   the role with no bind on it, and it holds nothing on
   clusterrolebindings. `TestDoorRoleNames` holds the name to
@@ -1994,6 +2025,11 @@ of the account to the reader role in each namespace served,
 - The specs run the controller in a manager with config/rbac's
   rights, its cache included, and ask the API server what the door's
   account may do: the served namespaces' list and watch, nothing else.
+  Their envtest serves no Route: `route` says `RoutesUnavailable`.
+  `TestDoorRoute` starts one of its own with a Route CRD standing in for
+  OpenShift's, and runs the controller with config/rbac's rights: the
+  Route made, an admin's certificate kept, a new host, a move, a taken
+  name, the field removed. The router's own checks are not there.
 
 ## Order of work
 

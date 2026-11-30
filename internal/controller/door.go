@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,7 +35,9 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -70,9 +73,18 @@ const (
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdidoors/status,verbs=update;patch
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdidoors/finalizers,verbs=update
 
+// A door's Route, when its spec asks: in spec.namespace, which RBAC
+// cannot name ahead, so cluster wide. Read by name, past the cache: no
+// list or watch, which would read every Route's TLS key. delete: the
+// field removed, or the door moved. custom-host: OpenShift asks it of
+// whoever sets or changes a Route's host.
+// +kubebuilder:rbac:groups=route.openshift.io,resources=routes,verbs=create;get;update;delete
+// +kubebuilder:rbac:groups=route.openshift.io,resources=routes/custom-host,verbs=create;update
+
 // DoorReconciler runs each VdiDoor: its pods in spec.namespace, labeled
 // with the door's name, which the desktops' policies admit to their
-// bridges, and its account's rights. Exposure stays the admin's.
+// bridges, and its account's rights. Exposure is the admin's, or a
+// Route when the spec asks.
 type DoorReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
@@ -129,7 +141,7 @@ func (r *DoorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	case r.Image == "":
 		cond.Reason, cond.Message = "NoImage", "the manager runs with no --door-image: no door runs"
 	case errors.As(err, &taken):
-		cond.Reason = "NameTaken"
+		cond.Reason = reasonNameTaken
 		cond.Message = fmt.Sprintf("%s %s/%s exists and is not this door's", taken.kind, taken.namespace, taken.name)
 		err = nil
 	case err != nil:
@@ -140,6 +152,10 @@ func (r *DoorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	default:
 		cond.Reason, cond.Message = "Starting", "its pod is not ready yet"
 	}
+	var routed *metav1.Condition
+	if deploy != nil && err == nil {
+		routed, err = r.expose(ctx, door)
+	}
 	before := door.DeepCopy()
 	door.Status.ObservedGeneration = door.Generation
 	door.Status.Service = ""
@@ -147,12 +163,18 @@ func (r *DoorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 		door.Status.Service = door.Name
 	}
 	meta.SetStatusCondition(&door.Status.Conditions, cond)
+	switch {
+	case door.Spec.Route == nil:
+		meta.RemoveStatusCondition(&door.Status.Conditions, condRouted)
+	case routed != nil:
+		meta.SetStatusCondition(&door.Status.Conditions, *routed)
+	}
 	served := metav1.Condition{
 		Type: "NamespacesServed", Status: metav1.ConditionTrue, ObservedGeneration: door.Generation,
 		Reason: "Bound", Message: "the door's account reads every namespace named",
 	}
 	if len(skipped) > 0 {
-		served.Status, served.Reason = metav1.ConditionFalse, "NameTaken"
+		served.Status, served.Reason = metav1.ConditionFalse, reasonNameTaken
 		served.Message = "RoleBinding " + doorBinding(door) + " exists and is not this door's in " +
 			strings.Join(skipped, ", ") + ": the door reads them once it is gone"
 	}
@@ -169,6 +191,99 @@ func (r *DoorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 }
 
 const takenRetry = time.Minute
+
+// condRouted says how the door's Route stands, while the spec asks for
+// one.
+const condRouted = "Routed"
+
+// reasonNameTaken is an object of the door's name it does not control.
+const reasonNameTaken = "NameTaken"
+
+// routeGVK is OpenShift's Route, written unstructured: no dependency on
+// openshift/api, and a cluster without it answers no match. The
+// manager's client reads unstructured objects from the API, never an
+// informer: no list or watch is asked.
+var routeGVK = schema.GroupVersionKind{Group: "route.openshift.io", Version: "v1", Kind: "Route"}
+
+func newRoute(name, namespace string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(routeGVK)
+	u.SetName(name)
+	u.SetNamespace(namespace)
+	return u
+}
+
+// publicHost is publicURL's host, which CEL keeps free of a port when
+// a route is asked for.
+func publicHost(door *vdiv1alpha1.VdiDoor) string {
+	u, err := url.Parse(door.Spec.PublicURL)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// fillRoute sets what the door needs of its Route, and only that: a
+// certificate an admin put in tls stays.
+func fillRoute(route *unstructured.Unstructured, door *vdiv1alpha1.VdiDoor) error {
+	for _, f := range []struct {
+		value any
+		path  []string
+	}{
+		{publicHost(door), []string{"host"}},
+		{map[string]any{"kind": "Service", "name": door.Name, "weight": int64(100)}, []string{"to"}},
+		{doorPortName, []string{"port", "targetPort"}},
+		{"edge", []string{"tls", "termination"}},
+		{"Redirect", []string{"tls", "insecureEdgeTerminationPolicy"}},
+		{"None", []string{"wildcardPolicy"}},
+	} {
+		if err := unstructured.SetNestedField(route.Object, f.value, append([]string{"spec"}, f.path...)...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// expose writes the door's Route while the spec asks for one, and
+// deletes the one it made once it no longer does. A cluster with no
+// Route API says so in the condition, and is not asked again until the
+// door changes: no error, so no retry.
+func (r *DoorReconciler) expose(ctx context.Context, door *vdiv1alpha1.VdiDoor) (*metav1.Condition, error) {
+	if door.Spec.Route == nil {
+		return nil, r.deleteRoute(ctx, door, door.Spec.Namespace)
+	}
+	c := &metav1.Condition{Type: condRouted, Status: metav1.ConditionFalse, ObservedGeneration: door.Generation}
+	route := newRoute(door.Name, door.Spec.Namespace)
+	where := "Route " + door.Spec.Namespace + "/" + door.Name
+	err := r.own(ctx, door, route, func() error { return fillRoute(route, door) })
+	var taken takenError
+	switch {
+	case meta.IsNoMatchError(err):
+		c.Reason = "RoutesUnavailable"
+		c.Message = "this cluster serves no route.openshift.io/v1 Route: expose Service " + door.Name + " another way"
+	case errors.As(err, &taken):
+		c.Reason, c.Message = reasonNameTaken, where+" exists and is not this door's"
+	case err != nil:
+		return nil, err
+	default:
+		c.Status, c.Reason = metav1.ConditionTrue, "Written"
+		c.Message = where + " sends https://" + publicHost(door) + " to the door, TLS ended at the router"
+	}
+	return c, nil
+}
+
+// deleteRoute deletes the door's Route in ns, if it made one there.
+func (r *DoorReconciler) deleteRoute(ctx context.Context, door *vdiv1alpha1.VdiDoor, ns string) error {
+	route := newRoute(door.Name, ns)
+	err := r.reader().Get(ctx, client.ObjectKeyFromObject(route), route)
+	if meta.IsNoMatchError(err) || apierrors.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return r.deleteMine(ctx, door, route)
+}
 
 type takenError struct{ kind, namespace, name string }
 
@@ -325,18 +440,35 @@ func (r *DoorReconciler) prune(ctx context.Context, door *vdiv1alpha1.VdiDoor) e
 	lists := []client.ObjectList{
 		&appsv1.DeploymentList{}, &corev1.ServiceList{}, &corev1.ServiceAccountList{}, &corev1.SecretList{},
 	}
+	var left []client.Object
 	for _, list := range lists {
 		if err := r.List(ctx, list, mine); err != nil {
 			return err
 		}
 		err := meta.EachListItem(list, func(o runtime.Object) error {
-			obj := o.(client.Object)
-			if obj.GetNamespace() == door.Spec.Namespace {
-				return nil
+			if obj := o.(client.Object); obj.GetNamespace() != door.Spec.Namespace {
+				left = append(left, obj)
 			}
-			return r.deleteMine(ctx, door, obj)
+			return nil
 		})
 		if err != nil {
+			return err
+		}
+	}
+	// Its Route first, found where the rest is: the manager may not list
+	// Routes. Left behind, it would hold the host, and the router refuse
+	// the new one.
+	routed := map[string]bool{}
+	for _, obj := range left {
+		if ns := obj.GetNamespace(); !routed[ns] {
+			routed[ns] = true
+			if err := r.deleteRoute(ctx, door, ns); err != nil {
+				return err
+			}
+		}
+	}
+	for _, obj := range left {
+		if err := r.deleteMine(ctx, door, obj); err != nil {
 			return err
 		}
 	}

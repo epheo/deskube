@@ -955,6 +955,7 @@ A VdiDoor runs one, see Doors:
       namespace: deskube-door
       namespaces: [design]
       publicURL: https://desks.example.com
+      route: {}
       oauth:
         clientID: deskube-door
         clientSecret: {name: deskube-door-oauth, key: secret}
@@ -966,7 +967,12 @@ In `spec.namespace` the operator makes, each named after the door:
   links live in the pod's memory, and two pods would each hold half;
 - a ClusterIP Service, port 8080 named `door`, in `status.service`. Exposing
   it at `publicURL`, by Route, HTTPRoute or Ingress, with TLS, is the
-  admin's;
+  admin's, unless `route` is set;
+- with `route: {}`, on OpenShift, a Route: `publicURL`'s host to the
+  Service's port `door`, TLS ended at the router with its default
+  certificate, plain HTTP redirected to HTTPS. A certificate an admin
+  adds to the Route's `tls` is kept. Removed with the field, or with
+  the door; moved with it. `publicURL` is needed, with no port;
 - a ServiceAccount, bound to `deskube-door-reader-role` in each
   namespace served, by `deskube-door-<door>`, and to nothing cluster
   wide. See Rights;
@@ -985,6 +991,11 @@ In `spec.namespace` the operator makes, each named after the door:
   others, and that one once the name is free, with no roll out.
 - A namespace no longer served loses the door's binding; a door moved
   leaves nothing behind.
+- `Routed` says how the Route stands while `route` is set: True,
+  `Written`; False, `RoutesUnavailable` where the cluster serves no
+  `route.openshift.io/v1` Route, plain Kubernetes say, and the manager
+  asks no more until the door changes; False, `NameTaken` where a Route
+  of the door's name is not its own. Neither holds the door up.
 - Ready once its pod is. Per door: 50m CPU and 64Mi requested, 512Mi
   of memory at most, no CPU limit: it relays every stream, and a
   throttled stream stutters.
@@ -1149,6 +1160,13 @@ The manager, to run doors, gains update on the status and finalizers
 of vdidoors. It binds the reader role with no bind on it: it holds every
 rule of that role, which RBAC asks of whoever binds one.
 
+For `route`, it gains create, get, update and delete on routes, and
+create and update on `routes/custom-host`, which OpenShift asks of
+whoever sets a Route's host. Cluster wide, as RBAC cannot name
+`spec.namespace` ahead. By name only: no list or watch, which would
+read every Route's TLS key. It finds a moved door's former Route where
+its former Service is.
+
 The manager writes a door with its own rights: a Deployment, a Secret
 and more in `spec.namespace`, a client Secret mounted from there and
 posted to the issuer the spec names, a binding of the reader role in
@@ -1165,7 +1183,10 @@ sets or changes a door's spec what doing that by hand would take:
   `spec.namespace` labeled with the door's name reaches the bridge of
   every desktop served, which believes the user its header names, and
   its clipboard agent, which asks nobody. By hand, letting pods in
-  takes writing those policies.
+  takes writing those policies;
+- with `route`, create on Routes and on `routes/custom-host` in
+  `spec.namespace`: the Route claims `publicURL`'s host on the
+  cluster's router.
 
 A change to anything but the spec, the garbage collector's included,
 is not asked. In practice VdiDoor is a platform admin's.

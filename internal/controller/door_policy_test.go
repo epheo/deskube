@@ -199,6 +199,19 @@ var _ = Describe("Door policy", Ordered, func() {
 		refused(dry(withOAuth), "only who may get Secret "+home+"/theirs may name it")
 		withOAuth.Spec.OAuth = oauth("mine")
 		Expect(dry(withOAuth)).To(Succeed())
+
+		By("a Route asks what making it by hand takes, in spec.namespace")
+		routed := door("routed", vdiv1alpha1.VdiDoorSpec{PublicURL: "https://desks.example.org", Route: &vdiv1alpha1.DoorRoute{}})
+		refused(dry(routed), "only who may create Routes in "+home)
+		grant("door-policy-routes", home, rbacv1.PolicyRule{
+			APIGroups: []string{"route.openshift.io"}, Resources: []string{"routes"}, Verbs: []string{"create"},
+		})
+		Eventually(func() error { return dry(routed) }, "10s").
+			Should(MatchError(ContainSubstring("only who may set a Route host in " + home)))
+		grant("door-policy-hosts", home, rbacv1.PolicyRule{
+			APIGroups: []string{"route.openshift.io"}, Resources: []string{"routes/custom-host"}, Verbs: []string{"create"},
+		})
+		Eventually(func() error { return dry(routed) }, "10s").Should(Succeed())
 	})
 
 	It("lets a change of anything but the spec through", func() {

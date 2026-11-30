@@ -49,6 +49,7 @@ const (
 // how people sign in to it.
 // +kubebuilder:validation:XValidation:rule="!(self.namespace in self.namespaces)",message="a door serves no namespace it runs in: whoever creates pods there could label one as the door"
 // +kubebuilder:validation:XValidation:rule="(!has(self.oauth) && !has(self.oidc)) || has(self.publicURL)",message="a sign-in flow comes back to publicURL: set it"
+// +kubebuilder:validation:XValidation:rule="!has(self.route) || (has(self.publicURL) && self.publicURL.matches('^https://[^/?#:@]+/?$'))",message="a Route serves publicURL's host on 443: set publicURL, with no port"
 type VdiDoorSpec struct {
 	// Namespace is where the door's pods run. Its pods labeled
 	// vdi.desku.be/door with the door's name reach the web bridge of
@@ -65,10 +66,15 @@ type VdiDoorSpec struct {
 	// PublicURL is the door's address as browsers use it. Sign-in flows
 	// come back to it, at /auth/callback, and its origin is the only one
 	// the door's routes take. The admin exposes the door's Service
-	// there, with a Route, an HTTPRoute or an Ingress.
+	// there, with a Route, an HTTPRoute or an Ingress, or sets route.
 	// +kubebuilder:validation:Pattern=`^https://[^/?#]+/?$`
 	// +optional
 	PublicURL string `json:"publicURL,omitempty"`
+	// Route, set, has the manager expose the door at publicURL with an
+	// OpenShift Route in namespace: edge TLS, plain HTTP redirected.
+	// Unset, exposure is the admin's.
+	// +optional
+	Route *DoorRoute `json:"route,omitempty"`
 	// Title names the door's pages, DeskuBe when empty.
 	// +kubebuilder:validation:MaxLength=64
 	// +optional
@@ -86,6 +92,12 @@ type VdiDoorSpec struct {
 	// +optional
 	PasteToken *bool `json:"pasteToken,omitempty"`
 }
+
+// DoorRoute is the Route the manager makes for a door, named after it:
+// publicURL's host to the door's Service, port door, TLS ended at the
+// router with its default certificate. A certificate an admin puts in
+// the Route's tls is kept. Empty: nothing to choose yet.
+type DoorRoute struct{}
 
 // DoorClient is the client a door is registered as at a sign-in
 // service. Secret and CA are keys of a Secret and a ConfigMap in the

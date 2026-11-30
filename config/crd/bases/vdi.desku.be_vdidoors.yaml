@@ -242,9 +242,15 @@ spec:
                   PublicURL is the door's address as browsers use it. Sign-in flows
                   come back to it, at /auth/callback, and its origin is the only one
                   the door's routes take. The admin exposes the door's Service
-                  there, with a Route, an HTTPRoute or an Ingress.
+                  there, with a Route, an HTTPRoute or an Ingress, or sets route.
                 pattern: ^https://[^/?#]+/?$
                 type: string
+              route:
+                description: |-
+                  Route, set, has the manager expose the door at publicURL with an
+                  OpenShift Route in namespace: edge TLS, plain HTTP redirected.
+                  Unset, exposure is the admin's.
+                type: object
               title:
                 description: Title names the door's pages, DeskuBe when empty.
                 maxLength: 64
@@ -259,6 +265,9 @@ spec:
               rule: '!(self.namespace in self.namespaces)'
             - message: 'a sign-in flow comes back to publicURL: set it'
               rule: (!has(self.oauth) && !has(self.oidc)) || has(self.publicURL)
+            - message: 'a Route serves publicURL''s host on 443: set publicURL, with
+                no port'
+              rule: '!has(self.route) || (has(self.publicURL) && self.publicURL.matches(''^https://[^/?#:@]+/?$''))'
           status:
             description: VdiDoorStatus says how the door's pods stand.
             properties:

@@ -333,6 +333,43 @@ var _ = Describe("Doors", Ordered, func() {
 			Expect(got.Spec.Template.Labels).NotTo(HaveKey(vdiv1alpha1.DoorLabel))
 			Expect(got.OwnerReferences).To(BeEmpty())
 		})
+
+		// This envtest serves no Route API, as plain Kubernetes: see
+		// TestDoorRoute for one that does.
+		It("says routes are unavailable where none are served, runs the door, and asks no more", func() {
+			Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiDoor{
+				ObjectMeta: metav1.ObjectMeta{Name: "unrouted"},
+				Spec: vdiv1alpha1.VdiDoorSpec{
+					Namespace: home, Namespaces: served[:1], PublicURL: "https://desks.example.org",
+					Route: &vdiv1alpha1.DoorRoute{},
+				},
+			})).To(Succeed())
+			routed := func(g Gomega) *metav1.Condition {
+				door := &vdiv1alpha1.VdiDoor{}
+				g.Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "unrouted"}, door)).To(Succeed())
+				return meta.FindStatusCondition(door.Status.Conditions, condRouted)
+			}
+			Eventually(func(g Gomega) string {
+				c := routed(g)
+				g.Expect(c).NotTo(BeNil())
+				return string(c.Status) + " " + c.Reason
+			}, "10s").Should(Equal("False RoutesUnavailable"))
+			Expect(reason("unrouted")(Default)).To(Equal("Starting"))
+
+			By("a pass ends with no error and no requeue: nothing loops")
+			direct := &DoorReconciler{Client: k8sClient, Scheme: scheme.Scheme, Image: image}
+			res, err := direct.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKey{Name: "unrouted"}})
+			Expect(err).NotTo(HaveOccurred())
+			Expect(res).To(Equal(ctrl.Result{}))
+
+			By("the field removed, the condition goes")
+			door := &vdiv1alpha1.VdiDoor{}
+			Expect(k8sClient.Get(ctx, client.ObjectKey{Name: "unrouted"}, door)).To(Succeed())
+			before := door.DeepCopy()
+			door.Spec.Route = nil
+			Expect(k8sClient.Patch(ctx, door, client.MergeFrom(before))).To(Succeed())
+			Eventually(routed, "10s").Should(BeNil())
+		})
 	})
 
 	It("runs no door without an image, and says so", func() {
@@ -360,6 +397,18 @@ var _ = Describe("Doors", Ordered, func() {
 		}
 		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, door, client.DryRunAll))).To(BeTrue())
 		door.Spec.PublicURL = "https://desks.example.org"
+		Expect(k8sClient.Create(ctx, door, client.DryRunAll)).To(Succeed())
+	})
+
+	It("needs publicURL, with no port, for a Route", func() {
+		door := &vdiv1alpha1.VdiDoor{
+			ObjectMeta: metav1.ObjectMeta{Name: "routeless"},
+			Spec:       vdiv1alpha1.VdiDoorSpec{Namespace: home, Namespaces: served[:1], Route: &vdiv1alpha1.DoorRoute{}},
+		}
+		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, door, client.DryRunAll))).To(BeTrue())
+		door.Spec.PublicURL = "https://desks.example.org:8443"
+		Expect(apierrors.IsInvalid(k8sClient.Create(ctx, door, client.DryRunAll))).To(BeTrue())
+		door.Spec.PublicURL = "https://desks.example.org/"
 		Expect(k8sClient.Create(ctx, door, client.DryRunAll)).To(Succeed())
 	})
 })

@@ -1,7 +1,8 @@
 # The manager runs each door with its own rights: a Deployment, a
 # ServiceAccount, a Secret and a Service in spec.namespace, the client
-# Secrets and CAs the spec names mounted there, and RoleBindings of the
-# door's reader role in every namespace it serves. Unchecked, the right
+# Secrets and CAs the spec names mounted there, RoleBindings of the
+# door's reader role in every namespace it serves, and a Route when
+# spec.route asks. Unchecked, the right
 # to write a VdiDoor was the right to have the manager do all that in
 # any namespace, kube-system included, and to post a Secret of that
 # namespace to an issuer of one's own: the manager as a confused deputy.
@@ -75,6 +76,19 @@ spec:
       variables.oidcCA == '' || authorizer.group('').resource('configmaps')
       .namespace(variables.home).name(variables.oidcCA).check('get').allowed()
     messageExpression: "'only who may get ConfigMap ' + variables.home + '/' + variables.oidcCA + ' may name it'"
+    reason: Forbidden
+  # spec.route: a Route in spec.namespace, publicURL's host claimed on
+  # the cluster's router. OpenShift asks custom-host of whoever sets a
+  # Route's host.
+  - expression: >-
+      !has(object.spec.route) || authorizer.group('route.openshift.io').resource('routes')
+      .namespace(variables.home).check('create').allowed()
+    messageExpression: "'only who may create Routes in ' + variables.home + ' may have the door make one'"
+    reason: Forbidden
+  - expression: >-
+      !has(object.spec.route) || authorizer.group('route.openshift.io').resource('routes').subresource('custom-host')
+      .namespace(variables.home).check('create').allowed()
+    messageExpression: "'only who may set a Route host in ' + variables.home + ' may have the door make one'"
     reason: Forbidden
   # The bindings in the served namespaces: what RBAC asks of whoever
   # makes one, create on rolebindings and every rule of its role.
