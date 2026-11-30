@@ -96,7 +96,7 @@ func (d *Desks) Claim(ctx context.Context, c Caller, ns, pool string) error {
 	if d.poolOf(ctx, ns, pool) == nil {
 		return ErrNotYours
 	}
-	use, err := d.may(ctx, token, cl, "use", "vdipools", ns, pool)
+	use, err := d.may(ctx, token, cl, cachedRight, "use", "vdipools", ns, pool)
 	if err != nil {
 		return err
 	}
@@ -141,7 +141,7 @@ func (d *Desks) SetDesktopRunning(ctx context.Context, c Caller, ns, name string
 	if err != nil {
 		return err
 	}
-	v, err := d.desktop(ctx, c, token, cl, ns, name)
+	v, err := d.desktop(ctx, c, token, cl, cachedRight, ns, name)
 	if err != nil {
 		return err
 	}
@@ -174,7 +174,7 @@ func (d *Desks) Restart(ctx context.Context, c Caller, ns, name string, uid type
 	if err != nil {
 		return err
 	}
-	v, err := d.desktop(ctx, c, token, cl, ns, name)
+	v, err := d.desktop(ctx, c, token, cl, cachedRight, ns, name)
 	if err != nil {
 		return err
 	}
@@ -222,7 +222,7 @@ func (d *Desks) RequestPairing(ctx context.Context, c Caller, ns, name, pin stri
 	if err != nil {
 		return "", err
 	}
-	if _, err := d.desktop(ctx, c, token, cl, ns, name); err != nil {
+	if _, err := d.desktop(ctx, c, token, cl, cachedRight, ns, name); err != nil {
 		return "", err
 	}
 	// Created, never applied: apply reads first, and a request carries

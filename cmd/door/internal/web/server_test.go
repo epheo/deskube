@@ -74,6 +74,9 @@ type noDesktops struct{}
 func (noDesktops) Desktop(context.Context, desks.Caller, string, string) (*vdiv1alpha1.VdiInstance, error) {
 	return nil, desks.ErrNotYours
 }
+func (noDesktops) DesktopNow(context.Context, desks.Caller, string, string) (*vdiv1alpha1.VdiInstance, error) {
+	return nil, desks.ErrNotYours
+}
 func (noDesktops) RequestPairing(context.Context, desks.Caller, string, string, string) (string, error) {
 	return "", desks.ErrNotYours
 }
@@ -329,6 +332,9 @@ func (oneDesktop) Desktop(_ context.Context, c desks.Caller, ns, name string) (*
 	v.Namespace, v.Name, v.UID, v.Spec.Owner = ns, name, "u", "alice"
 	v.Status.Phase = vdiv1alpha1.PhaseReady
 	return v, nil
+}
+func (o oneDesktop) DesktopNow(ctx context.Context, c desks.Caller, ns, name string) (*vdiv1alpha1.VdiInstance, error) {
+	return o.Desktop(ctx, c, ns, name)
 }
 func (oneDesktop) RequestPairing(context.Context, desks.Caller, string, string, string) (string, error) {
 	return "", nil

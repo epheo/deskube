@@ -93,3 +93,12 @@ func (r *Rights) Allowed(
 	}
 	return v.(bool), nil
 }
+
+// Fresh is ask's answer: no cached one, nor one in flight that began
+// before this call.
+func (r *Rights) Fresh(
+	ctx context.Context, _ string, _ authorizationv1.ResourceAttributes,
+	ask func(context.Context) (bool, error),
+) (bool, error) {
+	return ask(ctx)
+}

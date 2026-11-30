@@ -118,7 +118,7 @@ func (d *Desks) shown(
 		return false, err
 	}
 	return decide(st, verb, vdiv1alpha1.GroupVersion.Group, resource, name, func() (bool, error) {
-		return d.may(ctx, token, cl, verb, resource, ns, name)
+		return d.may(ctx, token, cl, cachedRight, verb, resource, ns, name)
 	})
 }
 

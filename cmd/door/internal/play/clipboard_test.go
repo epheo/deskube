@@ -336,15 +336,16 @@ func (f *fakeClipboard) Get(context.Context, *vdiv1alpha1.VdiInstance) ([]byte, 
 	return []byte(f.text), nil
 }
 
-// countingDesktops counts the gets as the person.
+// countingDesktops counts the gets as the person past the rights cache
+// alone: a cached one may predate a revoked binding.
 type countingDesktops struct {
 	*fakeDesktops
 	asked int
 }
 
-func (c *countingDesktops) Desktop(ctx context.Context, caller desks.Caller, ns, name string) (*vdiv1alpha1.VdiInstance, error) {
+func (c *countingDesktops) DesktopNow(ctx context.Context, caller desks.Caller, ns, name string) (*vdiv1alpha1.VdiInstance, error) {
 	c.asked++
-	return c.fakeDesktops.Desktop(ctx, caller, ns, name)
+	return c.Desktop(ctx, caller, ns, name)
 }
 
 // Each call asks as the person, then: an Open before it vouches for
