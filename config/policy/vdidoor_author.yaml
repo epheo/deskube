@@ -85,9 +85,10 @@ spec:
     message: only who may create RoleBindings in every namespace may name the namespaces a door serves
     reason: Forbidden
   # Every pod of spec.namespace labeled with the door's name reaches the
-  # bridge of every desktop served, past each desktop's NetworkPolicy,
-  # and the bridge believes the user its header names. By hand, letting
-  # pods in takes writing those policies.
+  # bridge and the clipboard agent of every desktop served, past each
+  # desktop's NetworkPolicy: the bridge believes the user its header
+  # names, the agent asks nobody. By hand, letting pods in takes writing
+  # those policies.
   - expression: >-
       authorizer.group('networking.k8s.io').resource('networkpolicies').check('create').allowed()
     message: >-
