@@ -48,7 +48,7 @@ One desktop for one owner.
       owner:       alice                         Kubernetes user, gets RBAC on this object
       running:     true                          declared power state; a claim stops it on top
       idleTimeout: 30m                           optional
-      expose:      {type: NodePort | LoadBalancer, basePort, host, webUI, browser}
+      expose:      {type: NodePort | LoadBalancer, basePort, host, webUI, browser, clipboard}
       stream:      {encoder: software | vaapi | nvenc, keyboardLayout}
       nestedSandboxes: false                    let Steam, Flatpak, podman sandbox themselves
       placement:   {nodeSelector, tolerations, affinity, priorityClassName, runtimeClassName}
@@ -66,6 +66,7 @@ One desktop for one owner.
       restart:      2026-11-28T10:00:00Z         the last vdi.desku.be/restart rolled out
       bridge:       alice-desk-bridge            the web bridge's Service, empty while off
       bridgeClient: <uuid>                       the web bridge's paired client
+      clipboard:    true                         a door may offer copy and paste
       conditions:   PodReady, StreamingReady, NetworkReady, Ready, SeccompFiltered, UpdatePending
 
 The controller owns, per instance:
@@ -246,7 +247,7 @@ A kind of desktop an admin offers, cluster scoped, like a StorageClass.
       resources:       {requests, limits}
       home:            {size, storageClassName}
       idleTimeout:     1h
-      expose:          {type, webUI, browser}   basePort and host belong to one desktop
+      expose:          {type, webUI, browser, clipboard}   basePort and host belong to one desktop
       stream:          {encoder, keyboardLayout}
       nestedSandboxes: false
       placement:       {nodeSelector, tolerations, affinity, priorityClassName, runtimeClassName}
@@ -263,9 +264,9 @@ basePort, host, owner and running exist on the instance only.
   other is a pod the API server refuses.
 - A placement field comes whole too: two nodeSelectors merged by key
   are a choice nobody made.
-- webUI, browser and nestedSandboxes are pointers, so false on an
-  instance overrides a class's true. A class's browser false holds:
-  see Browser play.
+- webUI, browser, clipboard and nestedSandboxes are pointers, so false
+  on an instance overrides a class's true. A class's browser or
+  clipboard false holds: see Browser play.
 - expose.type and home.size have no CRD default: a default reads as
   set on the instance and would beat the class. The operator applies
   NodePort and 20Gi.
@@ -1331,6 +1332,84 @@ each one: see The door.
   clients with it, not the former status: the former bridge's client
   stays paired, its key gone.
 
+### Copy and paste
+
+Moonlight's protocol carries no clipboard, so text goes beside the
+stream: from the door's page, through the door, to an agent in the
+desktop. Text only, UTF-8, 1 MiB at most each way, on a click: no sync.
+
+- The agent is in the desktop image, started by desk-session beside
+  Sunshine: it needs the session's Wayland socket, which desk-session
+  holds. A sidecar sharing XDG_RUNTIME_DIR would also see PipeWire and
+  D-Bus, and on wlroots any Wayland client may capture or inject.
+- It listens on 8091, its own port: the bridge is upstream's image.
+  A named port `clipboard` on the bridge Service and on its slice, not
+  a Service of its own: no ClusterIP more per desktop, and the door
+  reads the one slice it reads already.
+- It asks nobody who calls, as the bridge believes its header: only
+  the doors' pods reach it. The desktop's policy admits them to 8091
+  in the bridge's rule, the same peers; the closed policy admits
+  neither. Off, no port, no rule.
+- A desktop's programs read and write their clipboard already: the
+  agent adds no reach into the desktop. It buffers through /dev/shm,
+  and refuses a set where that is no tmpfs: the pod's Memory emptyDir
+  there stays.
+- `expose.clipboard`, a pointer: on when unset, a class's false a
+  ceiling, as browser. With browser play alone: the door's player is
+  its one client.
+- `DESKUBE_CLIPBOARD` in the desktop container, `on` or `off`, always
+  set: the agent starts on `on` alone, so no default decides. Off, it
+  does not start, not merely out of reach. A pod change, held while a
+  session runs.
+- `status.clipboard` follows the Deployment's template as it stands,
+  as status.restart does: turned on during a session, it stays false
+  until the pod runs the agent. Turned off, the port, the rule and the
+  status go at once; the agent with the next pod.
+- Neither owners nor doors read classes: the door offers the buttons
+  from `status.clipboard`, never an address.
+
+The door:
+
+- Two routes on its API, `POST /api/clipboard/<ns>/<name>/set` and
+  `.../read`, under the session's cookie, the CSRF header and the
+  Origin check of every route. Read is a POST too: an answer that
+  carries a password is no GET.
+- Their answers carry the door pages' headers: no-store, nosniff,
+  frame-ancestors 'none', the same CSP.
+- The body is bounded at 1 MiB before it is read, never parsed as a
+  form, and taken as text/plain in UTF-8 alone. So is the agent's
+  answer, whatever it says. No log line carries the text.
+- Each call asks as the person, then: the desktop's `spec.owner` is the
+  SelfSubjectReview's username, and a SelfSubjectAccessReview get on
+  it by name allows, through the rights cache, as Open asks. Never on
+  the word of an earlier Open: its link lives 3 minutes, re-checked
+  every 30 seconds, and a click asks now.
+- It dials the endpoint of the slice the manager wrote, its port
+  `clipboard`, 8091 TCP, IPv4 or IPv6: Address picks the bridge's
+  port by name and number the same way.
+- A call to the agent lasts 10 seconds at most: a program that owns
+  the clipboard may stream into it without end. The agent bounds its
+  own at 5.
+- The buttons are on the door's page, outside the frame: the frame's
+  opaque origin gets no clipboard permission. The page reads and
+  writes the browser's clipboard on the click, and hands the frame
+  nothing: no postMessage, nothing in its address.
+- Copy writes within the click, the text to come, by a ClipboardItem
+  of a promise: a browser lets a page write the clipboard only while a
+  click is fresh. writeText after the answer where ClipboardItem is
+  missing.
+
+Tests: envtest for the operator's port, rule, variable and status;
+Go tests for the routes; Chromium through the real page with a fake
+agent, paste and copy, then Copy from desktop refused once the owner's
+binding goes. Owners are set once: losing a desktop is losing its
+binding.
+
+Cost: one or two SelfSubjectAccessReviews per click, the desktop and
+the claim that holds it, kept 15 seconds per token: no watch, no right
+added. Per desktop: a port of a Service and of its slice, a port of a
+policy rule.
+
 ## Endpoints
 
 A Service that selects pods by `vdi.desku.be/instance` sends clients
@@ -1493,7 +1572,8 @@ Each desktop has a NetworkPolicy on its pod, ingress only:
 - The web port from any source with `expose.webUI`, or for a manager
   run with --probe-external, which comes in through a node port.
 - The bridge port, 8090, from the pods of the doors that serve the
-  namespace: see Doors.
+  namespace: see Doors. The clipboard's, 8091, in the same rule while
+  on: see Copy and paste.
 
 kustomize prefixes the manager's namespace, so the manager reads it
 from `POD_NAMESPACE`, set through the downward API.
@@ -1916,3 +1996,6 @@ of the account to the reader role in each namespace served,
 8. The door: sign in, your desktops, the player, and the operator
    running it for each VdiDoor. Proven in envtest, against a fake of
    the bridge's API; on no cluster yet.
+9. Copy and paste through the door, text only. Proven in envtest and
+   in Chromium against a fake agent; the agent in deskube-images.
+   Images and files later.

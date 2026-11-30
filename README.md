@@ -14,7 +14,7 @@ behalf.
     VdiInstance --> Deployment (one desktop pod, or none when stopped)
                 --> PersistentVolumeClaim (the home)
                 --> Service (6 ports, 7 with the web UI; NodePort or LoadBalancer)
-                --> Service <name>-bridge (the web bridge; ClusterIP)
+                --> Service <name>-bridge (the web bridge and the clipboard; ClusterIP)
                 --> EndpointSlices (the desktop's own pod, for both Services)
                 --> NetworkPolicy (the pod takes nothing else)
                 --> Secret (Sunshine admin password, a read-only file in the pod)
@@ -221,7 +221,7 @@ admins aside.
 A VdiClass is a kind of desktop an admin offers, as a StorageClass is
 a kind of volume. It is cluster scoped and holds `image`,
 `imagePullPolicy`, `imagePullSecrets`, `resources`, `home`,
-`idleTimeout`, `expose` (`type`, `webUI`, `browser`), `stream`,
+`idleTimeout`, `expose` (`type`, `webUI`, `browser`, `clipboard`), `stream`,
 `nestedSandboxes` and `placement`.
 
     apiVersion: vdi.desku.be/v1alpha1
@@ -249,8 +249,8 @@ a kind of volume. It is cluster scoped and holds `image`,
 - `resources` come whole from one side, not merged per resource: a
   limit from one under a request from the other is refused.
 - `webUI: false` or `nestedSandboxes: false` on an instance turns off
-  what its class turns on. A class's `browser: false` holds whatever
-  its desktops set.
+  what its class turns on. A class's `browser: false` or
+  `clipboard: false` holds whatever its desktops set.
 - `imagePullSecrets` name Secrets in the desktop's namespace.
 
 A class change reaches every desktop naming it.
@@ -860,7 +860,8 @@ It is cluster scoped, and a platform admin's:
       - design
 
 - Pods of `deskube-door` labeled `vdi.desku.be/door: door` reach port
-  8090 of every desktop of `design`, and nothing more.
+  8090 of every desktop of `design`, and 8091 while its clipboard is on,
+  and nothing more.
 - By the door's name, not a label all doors share: another door in
   that namespace may serve other namespaces.
 - No door reaches a closed desktop: a refused home, an unpair, a
@@ -895,6 +896,46 @@ its PIN over, see Pairing.
   desktop.
 - A Moonlight through `oc port-forward` also comes from loopback: it
   passes for the bridge, and the next bridge pairing unpairs it.
+
+### Copy and paste
+
+The door's player moves text between a person's clipboard and their
+desktop's, on a click.
+Moonlight carries no clipboard: the text goes beside the stream.
+
+- Paste into desktop: the page reads the browser's clipboard, as the
+  browser allows, and puts it on the desktop's. Ctrl+V in the desktop
+  pastes it.
+- Copy from desktop: the desktop's clipboard comes back to the
+  browser's.
+- Text only, UTF-8, 1 MiB at most each way. Nothing moves unasked: no
+  sync.
+- On unless `expose.clipboard: false`, on a class or on one desktop,
+  and only with `expose.browser`. A class's false holds whatever its
+  desktops set.
+- Providers with data-loss rules turn it off per class:
+  `expose.clipboard: false`.
+- The operator sets `DESKUBE_CLIPBOARD` in the desktop container, `on`
+  or `off`, never unset. Off, the clipboard agent does not start, not
+  merely out of reach. Changing it restarts the desktop, once its
+  session ends.
+- The agent runs in the desktop container, started by desk-session
+  beside Sunshine, on port 8091. It asks nobody who calls: only the
+  doors' pods reach it, as the bridge.
+- Port `clipboard`, 8091 TCP, on the Service `status.bridge` names and
+  on its EndpointSlice: no Service of its own.
+- `status.clipboard` is true once that port is there and the desktop's
+  pod runs the agent. The player offers the buttons then only.
+- The buttons sit on the door's own page, around the player: its
+  sandboxed frame gets no clipboard. The page hands the frame nothing,
+  no message, nothing in its address.
+- Each click asks as the person, at the time of the click: the desktop
+  is theirs by `spec.owner`, and a SelfSubjectAccessReview says they
+  may get it by name. Never the word of an earlier Open. The answer is
+  kept 15 seconds per token, `--rights-ttl`, as every right.
+- The door dials the endpoint the manager wrote, port `clipboard`,
+  8091 TCP, as it does the bridge's: never the Service's DNS name.
+- The text is never logged.
 
 ## The door
 
@@ -1074,6 +1115,9 @@ Every call made for the person presents it.
   no Open.
 - It names the link's person to the bridge in `X-Deskube-User`, the
   frame's own copy dropped: the bridge believes the header.
+- Paste into desktop and Copy from desktop sit beside the frame, see
+  Copy and paste. Each is a POST to the door's API, its CSRF token and
+  Origin checked, its answer `no-store` and `nosniff`.
 - It tells the bridge Sunshine is on 127.0.0.1, at the desktop's base
   port, and plays its Desktop app, the video over the WebSocket.
 - The first Open pairs the bridge: the door asks it, from its own pod,
@@ -1091,7 +1135,9 @@ The door's account reads:
 - list and watch on endpointslices there, the cache holding only those
   the manager marks: the bridges' addresses.
 
-Nothing else, and nothing cluster wide. Not tokenreviews: a token says
+Nothing else, and nothing cluster wide. Copy and paste adds no right:
+the clipboard's address is in the slices it reads already, and each
+click asks as the person. Not tokenreviews: a token says
 who it is, by SelfSubjectReview, as its person. Not
 subjectaccessreviews: a person's rights are asked as them, by
 SelfSubjectAccessReview. Every signed-in user may make both.
@@ -1117,8 +1163,9 @@ sets or changes a door's spec what doing that by hand would take:
   two authorizer checks per expression;
 - create on NetworkPolicies in every namespace: each pod of
   `spec.namespace` labeled with the door's name reaches the bridge of
-  every desktop served, which believes the user its header names. By
-  hand, letting pods in takes writing those policies.
+  every desktop served, which believes the user its header names, and
+  its clipboard agent, which asks nobody. By hand, letting pods in
+  takes writing those policies.
 
 A change to anything but the spec, the garbage collector's included,
 is not asked. In practice VdiDoor is a platform admin's.
@@ -1143,6 +1190,8 @@ door serves.
 - Before each act, and before each request to a bridge: a
   SelfSubjectAccessReview by name, kept 15 seconds. Per open desktop
   one or two every 30 seconds, the desktop and the claim that holds it.
+- Copy and paste: one or two per click, the same reviews, kept the same
+  15 seconds per token. No watch added.
 - Each person's calls share one client, and its limit of 20 a second.
 
 ## Limits per desktop
@@ -1203,6 +1252,7 @@ Never its PIN, nor the client's address.
 `status.bridge` names the web bridge's Service, while the desktop runs
 one.
 `status.bridgeClient` is the uuid of the web bridge's paired client.
+`status.clipboard` is true while a door may offer copy and paste.
 `status.clientsOf` marks the owner whose clients Sunshine holds
 paired, by a keyed hash, never the name, or is `before-owner`.
 
@@ -1232,7 +1282,8 @@ Each desktop has a NetworkPolicy:
 - The web UI port, base+1, takes only the manager's pods, by namespace
   and pod label, unless the web UI is published.
 - The web bridge's port, 8090, takes only the pods of the doors that
-  serve the namespace, see Doors.
+  serve the namespace, see Doors. So does the clipboard's, 8091, while
+  on; the closed policy admits neither.
 - Nothing else reaches the pod. Egress stays open: a desktop browses
   the internet.
 
@@ -1342,6 +1393,18 @@ EndpointSlices, and on OpenShift creates `endpointslices/restricted`.
 `make deploy` installs `config/policy` too, the pod policy with it. Pods
 already running stay; from then on their label, controller and spec
 are kept.
+
+## Upgrading to copy and paste
+
+Every desktop's container gets `DESKUBE_CLIPBOARD`, `on` or `off`: its
+pod template changes once, and it restarts when its session ends.
+Meanwhile `UpdatePending` says `waiting for the session to end: env`,
+and `status.clipboard` stays false.
+The bridge Service gains port 8091, and the policy admits the doors to
+it, at once: a pod before the agent answers nothing there.
+A door before this release offers no button.
+Desktop images before the agent run none: each click says the
+desktop's clipboard does not answer.
 
 ## Upgrading to clientsOf
 
@@ -1509,6 +1572,9 @@ cluster: the deskube-images README.
   plays until it lapses, 3 minutes after its page closes, one stream at
   a time. Whoever runs the ingress keeps `/play` paths out of its access
   logs. OpenShift's router logs none by default.
+- Copy and paste moves text alone: no image, no file. A browser
+  without the asynchronous clipboard API, or one that refuses it,
+  moves nothing, and the player says so.
 - The player's sandbox allows no pointer lock: a game that captures
   the mouse does not get it.
 - In the sandbox's opaque origin no Worker starts: the bridge's client
