@@ -1,5 +1,5 @@
 # The release's one source: the tag v$(VERSION) cuts it, see docs/release.md.
-VERSION ?= 0.1.0-rc.1
+VERSION ?= 0.1.0
 
 # CI's image of the checked out commit. The manager never pulls again, so not :main.
 IMG ?= ghcr.io/epheo/deskube:sha-$(shell git rev-parse HEAD | cut -c1-7)
