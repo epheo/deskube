@@ -49,6 +49,30 @@ func (r *rig) upgrade(t *testing.T, src string) (int, net.Conn) {
 	return res.StatusCode, conn
 }
 
+// A second upgrade counts whatever it spells: ReverseProxy upgrades on
+// Connection's upgrade token alone.
+func TestEveryUpgradeCounts(t *testing.T) {
+	r := newRig(t, time.Minute)
+	_, src := r.open(t)
+	r.dial(t, src)
+	u, _ := url.Parse(r.door.URL)
+	for _, h := range []string{"Upgrade: WebSocket\r\nConnection: keep-alive, Upgrade", "Upgrade: h2c\r\nConnection: upgrade"} {
+		conn, err := net.Dial("tcp", u.Host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.WriteString(conn, "GET "+src+"ws HTTP/1.1\r\nHost: "+u.Host+"\r\n"+h+"\r\nOrigin: null\r\n\r\n")
+		res, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		_ = conn.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode != http.StatusConflict {
+			t.Errorf("%q beside a held stream answered %d", h, res.StatusCode)
+		}
+	}
+}
+
 // A link carries one stream: a copy of it, taken from the page or a
 // proxy's log, opens none beside its person's.
 func TestOneWebSocketPerLink(t *testing.T) {

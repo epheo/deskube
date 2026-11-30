@@ -99,7 +99,7 @@ func (h *Hub) Handler(origin func(*http.Request) string) http.Handler {
 		// the bridge's side of a WebSocket, and with it the browser's.
 		stop := context.AfterFunc(g.ctx, cancel)
 		defer stop()
-		if websocket(r) {
+		if upgrading(r) {
 			code, ok := h.socket(g)
 			if !ok {
 				refuse(code, "This desktop is already open, or you have too many open.")
@@ -129,8 +129,18 @@ func dotSegment(rest string) bool {
 	return false
 }
 
-func websocket(r *http.Request) bool {
-	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+// upgrading is ReverseProxy's own test of an upgrade: Connection names
+// the upgrade token, whatever protocol Upgrade names. A narrower test
+// let a second stream of another spelling past the count.
+func upgrading(r *http.Request) bool {
+	for _, v := range r.Header.Values("Connection") {
+		for _, token := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func proxy(target *url.URL, rest string, g *grant) *httputil.ReverseProxy {
