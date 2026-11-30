@@ -1508,12 +1508,13 @@ cluster: the deskube-images README.
 - An owner may make requests without end: each wakes the desktop it
   names for a pass. A ResourceQuota on
   `count/vdipairings.vdi.desku.be` bounds them.
-- No desktop has had a GPU on a cluster yet; there they rendered and
-  encoded on the CPU. With podman the GPU path works.
+- GPU desktops ran on one cluster, MicroShift on a shared RTX 3080:
+  three idle at 1080p60 at once, under an operator older than 0.1.0.
+  None under load yet, a game or a video, nor through the door.
   A GPU is asked for in `spec.resources.limits`, such as
   `nvidia.com/gpu.shared: 1`. An NVIDIA node needs the changes in
   `docs/gpu-nvidia.md` first.
-- The gaming images also need a GPU, see the first gap.
+- The gaming images also need a GPU, see the GPU gap.
 - The home volume and the admin password file are group owned through
   OpenShift's fsGroup; plain Kubernetes needs one set.
 - The admin password reaches the pod as a file named by
@@ -1525,7 +1526,7 @@ cluster: the deskube-images README.
   `spec.imagePullSecrets` of the desktop or its class.
 - A PIN approves the first waiting client Sunshine accepts it for.
   Whoever can read it can race the owner's Moonlight: see Pairing.
-- Pools are proven in envtest only, on no cluster yet.
+- Pools ran on one cluster, a single node OpenShift, CPU only.
 - Deleting the VdiPool or VdiInstance CRD deletes every pool or
   desktop, homes included: the API server's cleanup of a CRD asks no
   admission policy. Keep the CRDs out of what a GitOps tool prunes.
