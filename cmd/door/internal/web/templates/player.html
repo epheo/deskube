@@ -23,7 +23,7 @@
 <div class="banner warn" id="again" role="status" hidden>Your sign-in ends <span id="ends"></span>. <a href="/signin?popup=1" data-popup>Sign in again</a> to keep this desktop open.</div>
 <main class="stage">
   <div class="note" id="note">
-    <p id="note-text">{{if eq .Status.State "pairing"}}Pairing this browser with {{.Status.Desktop}}. No PIN to type.{{else if eq .Status.State "ended"}}{{.Status.Reason}}{{else}}Opening {{.Status.Desktop}}.{{end}}</p>
+    <p id="note-text">{{if eq .Status.State "pairing"}}Connecting to {{.Status.Desktop}}.{{else if eq .Status.State "ended"}}{{.Status.Reason}}{{else}}Opening {{.Status.Desktop}}.{{end}}</p>
     <div class="acts" id="note-acts"{{if ne .Status.State "ended"}} hidden{{end}}>
       <a class="button quiet" href="/" id="note-home">Your desktops</a>
       <form method="post" action="/desktops/open">
