@@ -98,7 +98,7 @@
         screen.src = st.src;
       }
     } else {
-      noteText.textContent = 'Pairing this browser with ' + st.desktop + '. No PIN to type.';
+      noteText.textContent = 'Connecting to ' + st.desktop + '.';
     }
     var left = st.signInLeft;
     if (left < 15 * 60) {
