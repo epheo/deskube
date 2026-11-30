@@ -1864,9 +1864,9 @@ of the account to the reader role in each namespace served,
   another namespace leaves nothing in the former one.
 - Deleted, its children go by their owner reference to it, cluster
   scoped.
-- `--door-image`, pinned by digest, as the bridge's. No default yet:
-  CI publishes the door's image only once this is on main. Without one
-  no door runs, and each says `NoImage`.
+- `--door-image`, pinned by digest, as the bridge's: by default the
+  door CI published from main. Set empty, no door runs, and each says
+  `NoImage`.
 - Status writes bump no generation, and the controller watches
   generations: no loop.
 - The specs run the controller in a manager with config/rbac's

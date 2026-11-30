@@ -46,6 +46,11 @@ import (
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 )
 
+// DefaultDoorImage is the door of main at ec89f52, as CI published it:
+// the index, for every platform built.
+const DefaultDoorImage = "ghcr.io/epheo/deskube-door" +
+	"@sha256:5547f0fe54356236b487a4841e3d83bef1146a8adf194a60f87a15f6e3dddad0"
+
 // DefaultDoorReaderRole is config/rbac's door_reader_role.yaml as
 // config/default names it. TestDoorRoleNames holds them together.
 const DefaultDoorReaderRole = "deskube-door-reader-role"

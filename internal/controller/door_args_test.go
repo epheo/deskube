@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"regexp"
 	"slices"
 	"testing"
 
@@ -24,6 +25,14 @@ import (
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 )
+
+// The default door is pinned, as the bridge is: a tag would move under
+// every cluster that runs the manager.
+func TestDefaultDoorImagePinned(t *testing.T) {
+	if !regexp.MustCompile(`^ghcr\.io/epheo/deskube-door@sha256:[0-9a-f]{64}$`).MatchString(DefaultDoorImage) {
+		t.Errorf("DefaultDoorImage %s is not pinned by digest", DefaultDoorImage)
+	}
+}
 
 // A pasted token is for admins and tests: once a flow signs people in,
 // it is off unless asked for.
