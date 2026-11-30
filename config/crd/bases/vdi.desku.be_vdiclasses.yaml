@@ -61,6 +61,14 @@ spec:
                       stream it to a browser. On when unset. A class's false holds for
                       its desktops, whatever they set. Changing it restarts the desktop.
                     type: boolean
+                  clipboard:
+                    description: |-
+                      Clipboard lets a door's player copy and paste text to and from the
+                      desktop, on a click of its owner. On when unset, and only with
+                      browser. A class's false holds for its desktops, whatever they set.
+                      Off, the desktop's clipboard agent does not start. Changing it
+                      restarts the desktop.
+                    type: boolean
                   type:
                     description: Type is NodePort when empty.
                     enum:

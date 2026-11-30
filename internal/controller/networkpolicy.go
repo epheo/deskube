@@ -57,7 +57,8 @@ func (r *VdiInstanceReconciler) ensureNetworkPolicy(
 			return err
 		}
 	}
-	return r.writeNetworkPolicy(ctx, vdi, desktopPolicy(vdi.Name, base, r.webOpen(settings), r.ManagerNamespace, doors))
+	return r.writeNetworkPolicy(ctx, vdi,
+		desktopPolicy(vdi.Name, base, r.webOpen(settings), r.ManagerNamespace, doors, clipboardOn(settings)))
 }
 
 func (r *VdiInstanceReconciler) writeNetworkPolicy(
@@ -111,11 +112,13 @@ func managerPeers(managerNamespace string) []networkingv1.NetworkPolicyPeer {
 
 // desktopPolicy admits Moonlight's ports from any source: NodePort and
 // load balancer traffic arrives SNATed from node addresses. The web port
-// takes the manager's pods alone unless it is open. The bridge port
-// takes the doors' pods alone, and nothing else of theirs: the bridge
-// believes its user header from any caller.
+// takes the manager's pods alone unless it is open. The bridge port,
+// and the clipboard's while on, take the doors' pods alone, and nothing
+// else of theirs: the bridge believes its user header from any caller,
+// and the clipboard agent asks nobody who calls.
 func desktopPolicy(
 	instance string, base int32, webOpen bool, managerNamespace string, doors []networkingv1.NetworkPolicyPeer,
+	clipboard bool,
 ) networkingv1.NetworkPolicySpec {
 	open := make([]networkingv1.NetworkPolicyPort, 0, len(sunshine.Ports))
 	var web []networkingv1.NetworkPolicyPort
@@ -141,12 +144,15 @@ func desktopPolicy(
 	}
 	// No peer is not no From: that would admit every source.
 	if len(doors) > 0 {
-		spec.Ingress = append(spec.Ingress, networkingv1.NetworkPolicyIngressRule{
-			Ports: []networkingv1.NetworkPolicyPort{
-				{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(vdiv1alpha1.BridgePort))},
-			},
-			From: doors,
-		})
+		ports := []networkingv1.NetworkPolicyPort{
+			{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(vdiv1alpha1.BridgePort))},
+		}
+		if clipboard {
+			ports = append(ports, networkingv1.NetworkPolicyPort{
+				Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(vdiv1alpha1.ClipboardPort)),
+			})
+		}
+		spec.Ingress = append(spec.Ingress, networkingv1.NetworkPolicyIngressRule{Ports: ports, From: doors})
 	}
 	return spec
 }

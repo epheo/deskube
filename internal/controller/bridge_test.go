@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -170,14 +171,14 @@ var _ = Describe("Browser play", Ordered, func() {
 		Expect(k8sClient.Get(ctx, key(name), p)).To(Succeed())
 		return p.Spec
 	}
-	// doorRules are the rules that admit to the bridge port, or that
-	// name pods by a door's label.
+	// doorRules are the rules that admit to the bridge or clipboard
+	// port, or that name pods by a door's label.
 	doorRules := func(name string) []networkingv1.NetworkPolicyIngressRule {
 		GinkgoHelper()
 		var rules []networkingv1.NetworkPolicyIngressRule
 		for _, rule := range policy(name).Ingress {
 			bridgePort := slices.ContainsFunc(rule.Ports, func(p networkingv1.NetworkPolicyPort) bool {
-				return p.Port.IntValue() == int(vdiv1alpha1.BridgePort)
+				return p.Port.IntValue() == int(vdiv1alpha1.BridgePort) || p.Port.IntValue() == int(vdiv1alpha1.ClipboardPort)
 			})
 			doorPods := slices.ContainsFunc(rule.From, func(p networkingv1.NetworkPolicyPeer) bool {
 				return p.PodSelector != nil && p.PodSelector.MatchLabels[vdiv1alpha1.DoorLabel] != ""
@@ -188,17 +189,56 @@ var _ = Describe("Browser play", Ordered, func() {
 		}
 		return rules
 	}
-	admits := func(doorNamespace, door string) networkingv1.NetworkPolicyIngressRule {
-		return networkingv1.NetworkPolicyIngressRule{
-			Ports: []networkingv1.NetworkPolicyPort{
-				{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(vdiv1alpha1.BridgePort))},
-			},
+	// admits is the rule of front, the one door that serves ns.
+	admits := func(ports ...int32) networkingv1.NetworkPolicyIngressRule {
+		rule := networkingv1.NetworkPolicyIngressRule{
 			From: []networkingv1.NetworkPolicyPeer{{
-				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: doorNamespace}},
-				PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{vdiv1alpha1.DoorLabel: door}},
+				NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{corev1.LabelMetadataName: doorNS}},
+				PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{vdiv1alpha1.DoorLabel: "front"}},
 			}},
 		}
+		for _, p := range ports {
+			rule.Ports = append(rule.Ports, networkingv1.NetworkPolicyPort{
+				Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(p)),
+			})
+		}
+		return rule
 	}
+	bridgeAndClipboard := []int32{vdiv1alpha1.BridgePort, vdiv1alpha1.ClipboardPort}
+	env := func(name string) map[string]string {
+		GinkgoHelper()
+		out := map[string]string{}
+		for _, e := range pod(name).Containers[0].Env {
+			out[e.Name] = e.Value
+		}
+		return out
+	}
+	// servicePorts and slicePorts read the bridge Service and its slice.
+	servicePorts := func(name string) []string {
+		GinkgoHelper()
+		svc := bridgeService(name)
+		Expect(svc).NotTo(BeNil())
+		out := make([]string, 0, len(svc.Spec.Ports))
+		for _, p := range svc.Spec.Ports {
+			Expect(p.TargetPort.IntVal).To(Equal(p.Port))
+			out = append(out, fmt.Sprintf("%s/%d/%s", p.Name, p.Port, p.Protocol))
+		}
+		return out
+	}
+	slicePorts := func(name string) []string {
+		GinkgoHelper()
+		slice := &discoveryv1.EndpointSlice{}
+		Expect(k8sClient.Get(ctx, key(name+"-bridge"), slice)).To(Succeed())
+		Expect(slice.Labels).To(HaveKeyWithValue(discoveryv1.LabelManagedBy, endpointsManager))
+		Expect(metav1.IsControlledBy(slice, desktop(name))).To(BeTrue())
+		out := make([]string, 0, len(slice.Ports))
+		for _, p := range slice.Ports {
+			out = append(out, fmt.Sprintf("%s/%d/%s", *p.Name, *p.Port, *p.Protocol))
+		}
+		return out
+	}
+	bridgeOnly := []string{"bridge/8090/TCP"}
+	withClipboard := []string{"bridge/8090/TCP", "clipboard/8091/TCP"}
 	// Called before all: a cleanup made in a spec runs at its end.
 	newDoor := func(name, namespace string, serves ...string) {
 		GinkgoHelper()
@@ -301,9 +341,11 @@ var _ = Describe("Browser play", Ordered, func() {
 		Expect(svc.Spec.Type).To(Equal(corev1.ServiceTypeClusterIP))
 		// The manager writes its endpoints, see the Endpoints specs.
 		Expect(svc.Spec.Selector).To(BeNil())
-		Expect(svc.Spec.Ports).To(HaveLen(1))
+		Expect(svc.Spec.Ports).To(HaveLen(2))
 		Expect(svc.Spec.Ports[0].Port).To(Equal(vdiv1alpha1.BridgePort))
-		Expect(svc.Spec.Ports[0].NodePort).To(BeZero())
+		for _, p := range svc.Spec.Ports {
+			Expect(p.NodePort).To(BeZero())
+		}
 		Expect(desktop("b-on").Status.Bridge).To(Equal("b-on-bridge"))
 		// The desktop's own Service publishes no bridge port.
 		main := &corev1.Service{}
@@ -329,6 +371,9 @@ var _ = Describe("Browser play", Ordered, func() {
 		Expect(pod("b-off").Volumes).NotTo(ContainElement(HaveField("Name", bridgeName)))
 		Expect(bridgeService("b-off")).To(BeNil())
 		Expect(desktop("b-off").Status.Bridge).To(BeEmpty())
+		// No player, no clipboard: its agent does not start.
+		Expect(env("b-off")).To(HaveKeyWithValue("DESKUBE_CLIPBOARD", "off"))
+		Expect(desktop("b-off").Status.Clipboard).To(BeFalse())
 
 		// A platform admin's false is a ceiling.
 		newDesktop("b-back", func(v *vdiv1alpha1.VdiInstance) {
@@ -351,15 +396,93 @@ var _ = Describe("Browser play", Ordered, func() {
 			&corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}))
 	})
 
-	It("admits a door's pods to the bridge port alone, and no other door's", func() {
-		Expect(doorRules("b-on")).To(ConsistOf(admits(doorNS, "front")))
+	It("admits a door's pods to the bridge and clipboard ports alone, and no other door's", func() {
+		Expect(doorRules("b-on")).To(ConsistOf(admits(bridgeAndClipboard...)))
 		// The rest of the policy is as without doors.
-		with := desktopPolicy("b-on", loadBalancerBasePort, false, managerNS, nil)
-		with.Ingress = append(with.Ingress, admits(doorNS, "front"))
+		with := desktopPolicy("b-on", loadBalancerBasePort, false, managerNS, nil, true)
+		with.Ingress = append(with.Ingress, admits(bridgeAndClipboard...))
 		Expect(samePolicy("b-on", with)).To(BeTrue())
 		// No bridge, no door.
 		Expect(doorRules("b-off")).To(BeEmpty())
-		Expect(samePolicy("b-off", desktopPolicy("b-off", loadBalancerBasePort, false, managerNS, nil))).To(BeTrue())
+		Expect(samePolicy("b-off", desktopPolicy("b-off", loadBalancerBasePort, false, managerNS, nil, false))).To(BeTrue())
+	})
+
+	It("carries the clipboard on the bridge's Service and slice, and starts its agent", func() {
+		Expect(servicePorts("b-on")).To(Equal(withClipboard))
+		Expect(slicePorts("b-on")).To(Equal(withClipboard))
+		Expect(desktop("b-on").Status.Clipboard).To(BeTrue())
+		Expect(env("b-on")).To(HaveKeyWithValue("DESKUBE_CLIPBOARD", "on"))
+		// No Service of its own.
+		Expect(k8sClient.Get(ctx, key("b-on-clipboard"), &corev1.Service{})).To(Satisfy(apierrors.IsNotFound))
+	})
+
+	It("keeps /dev/shm in memory, where the clipboard agent buffers", func() {
+		// The agent refuses a set where /dev/shm is no tmpfs.
+		spec := pod("b-on")
+		shm := slices.IndexFunc(spec.Volumes, func(v corev1.Volume) bool { return v.Name == "shm" })
+		Expect(shm).NotTo(Equal(-1))
+		Expect(spec.Volumes[shm].EmptyDir).NotTo(BeNil())
+		Expect(spec.Volumes[shm].EmptyDir.Medium).To(Equal(corev1.StorageMediumMemory))
+		Expect(spec.Containers[0].VolumeMounts).To(ContainElement(corev1.VolumeMount{Name: "shm", MountPath: "/dev/shm"}))
+	})
+
+	It("turns the clipboard off where the class does, whatever the desktop says", func() {
+		class := &vdiv1alpha1.VdiClass{
+			ObjectMeta: metav1.ObjectMeta{Name: "no-clipboard"},
+			Spec: vdiv1alpha1.VdiClassSpec{
+				Image:  testImage,
+				Expose: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer, Clipboard: ptr.To(false)},
+			},
+		}
+		Expect(k8sClient.Create(ctx, class)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, class))).To(Succeed()) })
+		// A platform admin's false is a ceiling.
+		newDesktop("b-noclip", func(v *vdiv1alpha1.VdiInstance) {
+			v.Spec.Image, v.Spec.ClassName = "", "no-clipboard"
+			v.Spec.Expose.Clipboard = ptr.To(true)
+		})
+		Expect(bridgeOf("b-noclip")).NotTo(BeNil())
+		Expect(desktop("b-noclip").Status.Bridge).To(Equal("b-noclip-bridge"))
+		Expect(env("b-noclip")).To(HaveKeyWithValue("DESKUBE_CLIPBOARD", "off"))
+		Expect(servicePorts("b-noclip")).To(Equal(bridgeOnly))
+		Expect(slicePorts("b-noclip")).To(Equal(bridgeOnly))
+		Expect(doorRules("b-noclip")).To(ConsistOf(admits(vdiv1alpha1.BridgePort)))
+		Expect(desktop("b-noclip").Status.Clipboard).To(BeFalse())
+	})
+
+	It("offers the clipboard once the desktop's template runs its agent", func() {
+		newDesktop("b-held", func(v *vdiv1alpha1.VdiInstance) { v.Spec.Expose.Clipboard = ptr.To(false) })
+		Expect(env("b-held")).To(HaveKeyWithValue("DESKUBE_CLIPBOARD", "off"))
+		// A session runs: the pod change waits for it to end.
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key("b-held"), dep)).To(Succeed())
+		dep.Status.Replicas, dep.Status.ReadyReplicas = 1, 1
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		desktopPod(ns, "b-held", "b-held-0", "10.128.6.20", true)
+		probe := r.Probe
+		DeferCleanup(func() { r.Probe = probe })
+		r.Probe = func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			return &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_BUSY"}, nil
+		}
+		pass("b-held")
+		Expect(desktop("b-held").Status.SessionState).To(Equal("busy"))
+
+		vdi := desktop("b-held")
+		vdi.Spec.Expose.Clipboard = nil
+		Expect(k8sClient.Update(ctx, vdi)).To(Succeed())
+		pass("b-held")
+		Expect(env("b-held")).To(HaveKeyWithValue("DESKUBE_CLIPBOARD", "off"))
+		Expect(meta.IsStatusConditionTrue(desktop("b-held").Status.Conditions, ConditionUpdatePending)).To(BeTrue())
+		// The way in opens at once; no door offers it until the agent runs.
+		Expect(servicePorts("b-held")).To(Equal(withClipboard))
+		Expect(doorRules("b-held")).To(ConsistOf(admits(bridgeAndClipboard...)))
+		Expect(desktop("b-held").Status.Clipboard).To(BeFalse())
+
+		r.Probe = probe
+		pass("b-held")
+		pass("b-held")
+		Expect(env("b-held")).To(HaveKeyWithValue("DESKUBE_CLIPBOARD", "on"))
+		Expect(desktop("b-held").Status.Clipboard).To(BeTrue())
 	})
 
 	It("admits no door while the desktop is closed", func() {
@@ -391,6 +514,18 @@ var _ = Describe("Browser play", Ordered, func() {
 		Expect(policy("b-refused").Ingress).To(BeEmpty())
 	})
 
+	It("closes the clipboard when the desktop turns it off", func() {
+		vdi := desktop("b-on")
+		vdi.Spec.Expose.Clipboard = ptr.To(false)
+		Expect(k8sClient.Update(ctx, vdi)).To(Succeed())
+		pass("b-on")
+		Expect(env("b-on")).To(HaveKeyWithValue("DESKUBE_CLIPBOARD", "off"))
+		Expect(servicePorts("b-on")).To(Equal(bridgeOnly))
+		Expect(slicePorts("b-on")).To(Equal(bridgeOnly))
+		Expect(doorRules("b-on")).To(ConsistOf(admits(vdiv1alpha1.BridgePort)))
+		Expect(desktop("b-on").Status.Clipboard).To(BeFalse())
+	})
+
 	It("takes the bridge away when turned off", func() {
 		vdi := desktop("b-on")
 		vdi.Spec.Expose.Browser = ptr.To(false)
@@ -400,6 +535,7 @@ var _ = Describe("Browser play", Ordered, func() {
 		Expect(bridgeService("b-on")).To(BeNil())
 		Expect(desktop("b-on").Status.Bridge).To(BeEmpty())
 		Expect(doorRules("b-on")).To(BeEmpty())
+		Expect(desktop("b-on").Status.Clipboard).To(BeFalse())
 	})
 
 	It("replaces the bridge's former client with its new one, and takes no other client for it", func() {

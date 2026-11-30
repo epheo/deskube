@@ -25,11 +25,17 @@ import (
 const (
 	// DoorLabel, on a pod of a door's namespace, names the VdiDoor it
 	// runs for. Such a pod reaches the web bridge of every desktop the
-	// door serves, on BridgePort alone.
+	// door serves, on BridgePort and ClipboardPort alone.
 	DoorLabel = "vdi.desku.be/door"
 	// BridgePort is the web bridge's HTTP port, on the Service a
-	// desktop's status.bridge names.
-	BridgePort int32 = 8090
+	// desktop's status.bridge names, by BridgePortName.
+	BridgePort     int32 = 8090
+	BridgePortName       = "bridge"
+	// ClipboardPort is the desktop's clipboard agent, on the same Service
+	// by ClipboardPortName while expose.clipboard is on. It moves text for
+	// any caller: a door asks as the desktop's owner first.
+	ClipboardPort     int32 = 8091
+	ClipboardPortName       = "clipboard"
 	// BridgePathPrefix starts every path the bridge serves: its page,
 	// its API and the stream.
 	BridgePathPrefix = "/play"

@@ -53,7 +53,7 @@ const (
 	DefaultBridgeImage = "ghcr.io/epheo/deskube-bridge" +
 		"@sha256:f0409c353613ee75d932e1f82a562ae8469275f250decfc54b316e496d4becba"
 
-	bridgeName = "bridge"
+	bridgeName = vdiv1alpha1.BridgePortName
 	// data.json there holds the bridge's pairing key. Never the home:
 	// the desktop's programs would read it, and stream from wherever the
 	// node ports reach.
@@ -72,6 +72,34 @@ func (r *VdiInstanceReconciler) bridgeImage() string {
 // class or itself turns it off.
 func browserPlay(settings *vdiv1alpha1.VdiClassSpec) bool {
 	return ptr.Deref(settings.Expose.Browser, true)
+}
+
+// clipboardOn says the desktop's clipboard agent runs, for doors to
+// reach: a door's player is its one way in, so with browser play alone.
+func clipboardOn(settings *vdiv1alpha1.VdiClassSpec) bool {
+	return browserPlay(settings) && ptr.Deref(settings.Expose.Clipboard, true)
+}
+
+// clipboardEnv tells desk-session whether to start the agent, on or
+// off, always set: it starts on on alone, so no default decides. Off is
+// off, not merely out of reach.
+const clipboardEnv = "DESKUBE_CLIPBOARD"
+
+func clipboardValue(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
+}
+
+// agentStarts says the template's desktop runs the clipboard agent.
+func agentStarts(template *corev1.PodTemplateSpec) bool {
+	for _, c := range template.Spec.Containers {
+		if c.Name == containerName {
+			return slices.Contains(c.Env, corev1.EnvVar{Name: clipboardEnv, Value: clipboardValue(true)})
+		}
+	}
+	return false
 }
 
 // fillBridge fills the bridge's container in place, as fillPodSpec
@@ -124,6 +152,9 @@ func (r *VdiInstanceReconciler) ensureBridgeService(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
 ) error {
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: bridgeServiceName(vdi), Namespace: vdi.Namespace}}
+	if !clipboardOn(settings) {
+		vdi.Status.Clipboard = false
+	}
 	if !browserPlay(settings) {
 		vdi.Status.Bridge = ""
 		return r.deleteOwned(ctx, vdi, svc)
@@ -137,6 +168,14 @@ func (r *VdiInstanceReconciler) ensureBridgeService(
 			Name: bridgeName, Protocol: corev1.ProtocolTCP,
 			Port: vdiv1alpha1.BridgePort, TargetPort: intstr.FromInt32(vdiv1alpha1.BridgePort),
 		}}
+		// A port of this Service, not a Service of its own: the door
+		// dials what the manager wrote in this one slice.
+		if clipboardOn(settings) {
+			svc.Spec.Ports = append(svc.Spec.Ports, corev1.ServicePort{
+				Name: vdiv1alpha1.ClipboardPortName, Protocol: corev1.ProtocolTCP,
+				Port: vdiv1alpha1.ClipboardPort, TargetPort: intstr.FromInt32(vdiv1alpha1.ClipboardPort),
+			})
+		}
 		return controllerutil.SetControllerReference(vdi, svc, r.Scheme)
 	})
 	if err == nil {

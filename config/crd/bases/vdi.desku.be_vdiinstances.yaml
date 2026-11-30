@@ -87,6 +87,14 @@ spec:
                       stream it to a browser. On when unset. A class's false holds for
                       its desktops, whatever they set. Changing it restarts the desktop.
                     type: boolean
+                  clipboard:
+                    description: |-
+                      Clipboard lets a door's player copy and paste text to and from the
+                      desktop, on a click of its owner. On when unset, and only with
+                      browser. A class's false holds for its desktops, whatever they set.
+                      Off, the desktop's clipboard agent does not start. Changing it
+                      restarts the desktop.
+                    type: boolean
                   host:
                     description: Host overrides the address reported to clients, for
                       example a DNS name.
@@ -1281,6 +1289,13 @@ spec:
                   password, restarts the pod, and only then sets it to spec.owner's
                   mark.
                 type: string
+              clipboard:
+                description: |-
+                  Clipboard says a door may offer copy and paste: the Service bridge
+                  names carries the clipboard port, and the desktop's pod template
+                  starts the agent. False while expose.clipboard or expose.browser is
+                  off, and while turning it on waits for a session to end.
+                type: boolean
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current
