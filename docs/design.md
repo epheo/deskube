@@ -1823,6 +1823,11 @@ of the account to the reader role in each namespace served,
 - An object of the door's name it does not control is refused,
   `NameTaken`: otherwise a VdiDoor would take over an admin's
   Deployment. Read past the cache, which holds only what DeskuBe made.
+- A binding's name taken in one served namespace leaves that one
+  unbound, not out of `--namespaces`: the door runs a cache per
+  namespace, serves those it may read, and retries the others. Args
+  that followed the bindings rolled the door out, everyone signed out,
+  each time an admin took or gave back the name.
 - A namespace dropped from the list loses its binding; a door moved to
   another namespace leaves nothing in the former one.
 - Deleted, its children go by their owner reference to it, cluster

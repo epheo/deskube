@@ -32,6 +32,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -557,6 +558,57 @@ func ownerChangeCuts(t *testing.T, d *door, alice *auth.Session, v *vdiv1alpha1.
 // with the token alone, and one the cluster refuses answers 401.
 // The door reads the slices the manager writes, with its own rights,
 // and no other: a slice of another manager never reaches its cache.
+// A namespace the door may not read yet, its binding's name held by
+// another, holds the others up no more: the door serves them, and reads
+// that one once it may.
+func TestDoorServesWhatItMayRead(t *testing.T) {
+	ctx := context.Background()
+	unread := "door-unread"
+	if err := admin.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: unread}}); err != nil {
+		t.Fatal(err)
+	}
+	d, err := desks.New(doorCfg, scheme, []string{pools, unread}, 200*time.Millisecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cctx, cancel := context.WithCancel(ctx)
+	t.Cleanup(cancel)
+	go func() { _ = d.Start(cctx) }()
+	d.Settle(cctx, 3*time.Second)
+	if !d.Synced(pools) || d.Synced(unread) {
+		t.Fatalf("synced: %s %v, %s %v; want true, false", pools, d.Synced(pools), unread, d.Synced(unread))
+	}
+	keys, _ := auth.NewKeys(auth.RandomSecret())
+	dd := &door{desks: d, store: auth.NewStore(keys, auth.NewSelfSubjectReviews(doorCfg, 100, 100), time.Hour)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = dd.view(t, dd.signIn(t, "t-alice"))
+		_, _ = d.Slice(ctx, unread, "any-bridge")
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("a read waits on the namespace the door may not read")
+	}
+
+	if err := admin.Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "door-reader", Namespace: unread},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: doorUser}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "deskube-door-reader-role"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The reflector's backoff grows to 30s at most.
+	deadline := time.Now().Add(90 * time.Second)
+	for !d.Synced(unread) {
+		if time.Now().After(deadline) {
+			t.Fatal("bound, the namespace is still not read")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
 func TestDoorReadsTheManagersSlices(t *testing.T) {
 	ctx := context.Background()
 	d := newDoor(t)

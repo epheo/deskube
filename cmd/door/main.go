@@ -250,8 +250,10 @@ func run(o options) error {
 			stop()
 		}
 	}()
-	if !d.WaitForSync(ctx) {
-		return errors.New("the cache did not sync")
+	// A namespace the door may not read yet does not hold the others up.
+	d.Settle(ctx, 30*time.Second)
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	go hub.Run(ctx)
 

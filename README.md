@@ -902,6 +902,9 @@ In `spec.namespace` the operator makes, each named after the door:
   `NoImage`.
 - An object of a door's name it did not make is left alone: Ready
   False, `NameTaken`.
+- A served namespace whose admin holds the binding's name is left
+  unbound: NamespacesServed False, `NameTaken`. The door reads the
+  others, and that one once the name is free, with no roll out.
 - A namespace no longer served loses the door's binding; a door moved
   leaves nothing behind.
 - Ready once its pod is. Per door: 50m CPU and 64Mi requested, 512Mi
