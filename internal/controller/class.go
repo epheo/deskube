@@ -79,6 +79,9 @@ func resolve(vdi *vdiv1alpha1.VdiInstance, class *vdiv1alpha1.VdiClass) vdiv1alp
 	if ptr.Deref(out.Expose.Browser, true) {
 		out.Expose.Browser = cmp.Or(own.Expose.Browser, out.Expose.Browser)
 	}
+	if ptr.Deref(out.Expose.Clipboard, true) {
+		out.Expose.Clipboard = cmp.Or(own.Expose.Clipboard, out.Expose.Clipboard)
+	}
 	out.Stream.Encoder = cmp.Or(own.Stream.Encoder, out.Stream.Encoder)
 	out.Stream.KeyboardLayout = cmp.Or(own.Stream.KeyboardLayout, out.Stream.KeyboardLayout)
 	out.NestedSandboxes = cmp.Or(own.NestedSandboxes, out.NestedSandboxes)

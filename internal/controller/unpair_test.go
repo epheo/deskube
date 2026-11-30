@@ -155,7 +155,7 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 	}
 	opened := func(name string) bool {
 		GinkgoHelper()
-		return equality.Semantic.DeepEqual(policy(name), desktopPolicy(name, loadBalancerBasePort, false, managerNS, nil))
+		return equality.Semantic.DeepEqual(policy(name), desktopPolicy(name, loadBalancerBasePort, false, managerNS, nil, true))
 	}
 	unpairCondition := func(name string) *metav1.Condition {
 		GinkgoHelper()

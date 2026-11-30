@@ -60,6 +60,13 @@ type ClassExposeSpec struct {
 	// its desktops, whatever they set. Changing it restarts the desktop.
 	// +optional
 	Browser *bool `json:"browser,omitempty"`
+	// Clipboard lets a door's player copy and paste text to and from the
+	// desktop, on a click of its owner. On when unset, and only with
+	// browser. A class's false holds for its desktops, whatever they set.
+	// Off, the desktop's clipboard agent does not start. Changing it
+	// restarts the desktop.
+	// +optional
+	Clipboard *bool `json:"clipboard,omitempty"`
 }
 
 // ExposeSpec controls the Service in front of the desktop.
@@ -271,6 +278,12 @@ type VdiInstanceStatus struct {
 	// it: neither owners nor doors read classes.
 	// +optional
 	Bridge string `json:"bridge,omitempty"`
+	// Clipboard says a door may offer copy and paste: the Service bridge
+	// names carries the clipboard port, and the desktop's pod template
+	// starts the agent. False while expose.clipboard or expose.browser is
+	// off, and while turning it on waits for a session to end.
+	// +optional
+	Clipboard bool `json:"clipboard,omitempty"`
 	// BridgeClient is the uuid Sunshine gave the web bridge's pairing.
 	// The bridge keeps its key in its pod alone: the next bridge pairing
 	// unpairs this one.

@@ -767,6 +767,7 @@ func fillPodSpec(
 	if settings.Stream.KeyboardLayout != "" {
 		c.Env = append(c.Env, corev1.EnvVar{Name: "DESKUBE_KEYBOARD_LAYOUT", Value: settings.Stream.KeyboardLayout})
 	}
+	c.Env = append(c.Env, corev1.EnvVar{Name: clipboardEnv, Value: clipboardValue(clipboardOn(settings))})
 	c.Ports = make([]corev1.ContainerPort, 0, len(sunshine.Ports))
 	for _, p := range sunshine.Ports {
 		c.Ports = append(c.Ports, corev1.ContainerPort{
@@ -1017,6 +1018,9 @@ func (r *VdiInstanceReconciler) updateStatus(
 	vdi.Status.AdminSecret = adminSecretName(vdi)
 	vdi.Status.ObservedGeneration = vdi.Generation
 	vdi.Status.Restart = dep.Spec.Template.Annotations[annotationRestart]
+	// The template as it stands: turned on during a session, the agent
+	// starts with the next pod, and no door offers it before.
+	vdi.Status.Clipboard = vdi.Status.Bridge != "" && clipboardOn(settings) && agentStarts(&dep.Spec.Template)
 
 	pod, err := r.findPod(ctx, vdi)
 	if err != nil {
