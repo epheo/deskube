@@ -3,20 +3,35 @@ name: images
 on:
   push:
     branches: [main]
-    tags: ["v*"]
   pull_request:
+  # A v tag builds here through release.yaml, which waits for the
+  # digests: a second build of the tag would race it for the version's
+  # image tag.
+  workflow_call:
+    outputs:
+      operator:
+        description: Digest of the operator image pushed.
+        value: ${{ jobs.build.outputs.deskube }}
+      door:
+        description: Digest of the door image pushed.
+        value: ${{ jobs.build.outputs.deskube-door }}
 
 permissions:
   contents: read
   packages: write
 
+# Not github.workflow: called by release.yaml it names the caller, and a
+# group shared with the caller deadlocks.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: images-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      deskube: ${{ steps.digest.outputs.deskube }}
+      deskube-door: ${{ steps.digest.outputs.deskube-door }}
     strategy:
       fail-fast: false
       matrix:
@@ -37,13 +52,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # sha- tags name main's builds and never move: a tag's build is
+      # named by its version alone. No latest: a moving tag goes stale
+      # on the node, as :main does.
       - id: meta
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}
+          flavor: latest=false
           tags: |
             type=ref,event=branch
-            type=sha,prefix=sha-
+            type=sha,prefix=sha-,enable=${{ !startsWith(github.ref, 'refs/tags/') }}
             type=semver,pattern={{version}}
       - id: build
         uses: docker/build-push-action@v6
@@ -55,6 +74,10 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+      # One output per image: matrix legs that set the same one overwrite it.
       - name: Digest
+        id: digest
         if: github.event_name != 'pull_request'
-        run: echo "ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "${{ matrix.name }}=${{ steps.build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+          echo "ghcr.io/${{ github.repository_owner }}/${{ matrix.name }}@${{ steps.build.outputs.digest }}" >> "$GITHUB_STEP_SUMMARY"
