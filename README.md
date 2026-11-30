@@ -931,8 +931,8 @@ Moonlight carries no clipboard: the text goes beside the stream.
   no message, nothing in its address.
 - Each click asks as the person, at the time of the click: the desktop
   is theirs by `spec.owner`, and a SelfSubjectAccessReview says they
-  may get it by name. Never the word of an earlier Open. The answer is
-  kept 15 seconds per token, `--rights-ttl`, as every right.
+  may get it by name. Never the word of an earlier Open, nor a cached
+  right: each click asks the apiserver anew.
 - The door dials the endpoint the manager wrote, port `clipboard`,
   8091 TCP, as it does the bridge's: never the Service's DNS name.
 - The text is never logged.
@@ -1096,8 +1096,8 @@ Every call made for the person presents it.
 - While it holds, the door relays HTTP and WebSocket to that desktop's
   bridge only. The bridge gets no cookie and no token, and sets none.
 - A stream is cut at sign out, when its link lapses, when a re-check
-  every 30 seconds, `--recheck`, finds the person may no longer get the
-  desktop, and at once when the desktop is deleted or made again. The
+  every 30 seconds, `--recheck`, asked anew past the rights cache,
+  finds the person may no longer get the desktop, and at once when the desktop is deleted or made again. The
   player says why and offers to open it again.
 - Lapses are swept each second, apart from the re-checks, which run 16
   at a time: a slow apiserver delays no lapse.
@@ -1189,9 +1189,10 @@ door serves.
   hiding it.
 - Before each act, and before each request to a bridge: a
   SelfSubjectAccessReview by name, kept 15 seconds. Per open desktop
-  one or two every 30 seconds, the desktop and the claim that holds it.
-- Copy and paste: one or two per click, the same reviews, kept the same
-  15 seconds per token. No watch added.
+  one or two every 30 seconds, the desktop and the claim that holds it,
+  never cached.
+- Copy and paste: one or two per click, the same reviews, never cached:
+  clicks are rare. No watch added.
 - Each person's calls share one client, and its limit of 20 a second.
 
 ## Limits per desktop

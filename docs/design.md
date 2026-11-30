@@ -1381,9 +1381,9 @@ The door:
   answer, whatever it says. No log line carries the text.
 - Each call asks as the person, then: the desktop's `spec.owner` is the
   SelfSubjectReview's username, and a SelfSubjectAccessReview get on
-  it by name allows, through the rights cache, as Open asks. Never on
-  the word of an earlier Open: its link lives 3 minutes, re-checked
-  every 30 seconds, and a click asks now.
+  it by name allows, asked of the apiserver past the rights cache.
+  A read returns passwords: a revoked binding refuses the next click,
+  not 15 seconds later. Never on the word of an earlier Open either.
 - It dials the endpoint of the slice the manager wrote, its port
   `clipboard`, 8091 TCP, IPv4 or IPv6: Address picks the bridge's
   port by name and number the same way.
@@ -1401,13 +1401,14 @@ The door:
 
 Tests: envtest for the operator's port, rule, variable and status;
 Go tests for the routes; Chromium through the real page with a fake
-agent, paste and copy, then Copy from desktop refused once the owner's
-binding goes. Owners are set once: losing a desktop is losing its
-binding.
+agent, paste and copy, then, once the owner's binding goes, Copy from
+desktop refused and the stream ended within one re-check. Its door
+keeps rights an hour: either answer from the cache fails it. Owners
+are set once: losing a desktop is losing its binding.
 
 Cost: one or two SelfSubjectAccessReviews per click, the desktop and
-the claim that holds it, kept 15 seconds per token: no watch, no right
-added. Per desktop: a port of a Service and of its slice, a port of a
+the claim that holds it, never cached: clicks are rare. No watch, no
+right added. Per desktop: a port of a Service and of its slice, a port of a
 policy rule.
 
 ## Endpoints
@@ -1842,7 +1843,8 @@ none. RBAC and the policies of `config/policy` decide, as for `oc`.
   side of a WebSocket, and the browser's.
 - Cut at sign-out, by the session's end hook; at lapse, by the
   watchdog; on a failed re-check, every 30 seconds, the same get as
-  the person; at once on the cache's event for a desktop deleted, being
+  the person, past the rights cache: a stream ends within one re-check
+  of a lost right, not one plus the cache's 15 seconds; at once on the cache's event for a desktop deleted, being
   deleted, made again under its name, or of another owner.
 - A re-check the apiserver does not answer keeps the stream for two
   periods: a blip is no proof the person lost the desktop, a minute of
