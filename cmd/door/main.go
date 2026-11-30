@@ -39,6 +39,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 	"github.com/epheo/deskube/cmd/door/internal/auth"
@@ -165,6 +166,9 @@ func flows(o options, public *url.URL, kube kubernetes.Interface) ([]*auth.Flow,
 }
 
 func run(o options) error {
+	// controller-runtime warns, with a stack, on each client made before a
+	// logger is set: a client per person filled the log with them.
+	ctrl.SetLogger(zap.New(zap.UseDevMode(false)))
 	namespaces := split(o.namespaces)
 	if len(namespaces) == 0 {
 		return errors.New("--namespaces names none")
