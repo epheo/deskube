@@ -199,7 +199,10 @@ func (s *Server) confirm(w http.ResponseWriter, r *http.Request, sess *auth.Sess
 			c = k
 		}
 	}
-	if c == nil || (act == actRestart && !c.Restart) || (act == actGiveBack && !c.GiveBack) {
+	// Only these two have a confirm, and give back only with a claim:
+	// any other act read a nil claim below.
+	ok = c != nil && (act == actRestart && c.Restart || act == actGiveBack && c.GiveBack && c.Claim != nil)
+	if !ok {
 		s.fail(w, r, sess, desks.ErrNotYours)
 		return
 	}
