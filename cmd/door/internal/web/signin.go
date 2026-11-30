@@ -157,7 +157,7 @@ func (s *Server) signedIn(
 ) {
 	user, err := reviewer.Review(r.Context(), g.Token)
 	if err != nil {
-		why := "The door could not reach the cluster. Try again in a moment."
+		why := unreachable
 		code := http.StatusBadGateway
 		switch {
 		case errors.Is(err, auth.ErrRejected):

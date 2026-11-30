@@ -140,6 +140,8 @@ type Config struct {
 	Store    *auth.Store
 	Desktops Desktops
 	Bridge   Bridge
+	// Clipboard is none when nil: no copy and paste.
+	Clipboard Clipboard
 	// TTL is how long a link holds without the player page asking to
 	// keep it.
 	TTL time.Duration

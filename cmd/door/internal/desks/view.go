@@ -85,6 +85,8 @@ type Row struct {
 	Restart  bool
 	GiveBack bool
 	Open     bool
+	// Clipboard offers copy and paste in the player.
+	Clipboard bool
 }
 
 // Offer is a pool the caller may use.
@@ -290,6 +292,7 @@ func (d *Desks) desktopRow(
 	}
 	// No bridge, no browser play: Open would only say so.
 	row.Open = running && v.Status.Phase == vdiv1alpha1.PhaseReady && v.Status.Bridge != ""
+	row.Clipboard = row.Open && v.Status.Clipboard
 	if row.Hint == "" {
 		row.Hint = hintOf(v, row.State, running)
 	}
