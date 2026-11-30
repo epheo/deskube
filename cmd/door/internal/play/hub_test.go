@@ -18,6 +18,7 @@ package play
 
 import (
 	"bufio"
+	"compress/gzip"
 	"context"
 	"errors"
 	"io"
@@ -130,15 +131,33 @@ type backend struct {
 	*httptest.Server
 	mu   sync.Mutex
 	seen http.Header
+	// config is its config.js, gzipped when asked, as a web server would.
+	config string
+	hits   int
 }
 
 func newBackend(t *testing.T) *backend {
-	b := &backend{}
+	b := &backend{config: `window.__CONFIG_JS__ = {"path_prefix":"/play","theme":"dark"}`}
 	b.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b.mu.Lock()
 		b.seen = r.Header.Clone()
+		b.hits++
+		config := b.config
 		b.mu.Unlock()
+		if strings.HasSuffix(r.URL.Path, "/config.js") {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+				_, _ = io.WriteString(w, config)
+				return
+			}
+			w.Header().Set("Content-Encoding", "gzip")
+			zw := gzip.NewWriter(w)
+			_, _ = io.WriteString(zw, config)
+			_ = zw.Close()
+			return
+		}
 		if r.Header.Get("Upgrade") == "" {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
 			w.Header().Set("Content-Security-Policy", "default-src *")
 			w.Header().Set("Set-Cookie", "__Host-deskube-door=planted; Path=/; Secure")
 			_, _ = io.WriteString(w, "bridge "+r.URL.Path)

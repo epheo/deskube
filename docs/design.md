@@ -1717,6 +1717,17 @@ none. RBAC and the policies of `config/policy` decide, as for `oc`.
   the player page renews it every 20 seconds while it is open. A link
   copied out of the page dies 3 minutes after the page closes.
   Throttled background timers still fire once a minute.
+- The bridge's web client expects a same origin; the door bridges the
+  gap, the sandbox kept. Seen on hetznet: without it no frame played.
+  - Its API paths are absolute, from `config.js`: the door gives it
+    the link's prefix, or every call would drop the link.
+  - Before that config, a shim: storage in memory, as reading
+    localStorage throws; Worker hidden, as an opaque origin starts
+    none, so the client decodes on the page.
+  - Its fetches are cross origin, with credentials: `/play` answers
+    `Access-Control-Allow-Origin: null` with credentials, and preflights
+    itself. The link is the credential; the session cookie is
+    SameSite=Strict, not sent from the frame, and stripped anyway.
 - The door relays to the bridge under a context the link ends: ending
   it cancels every request, and ReverseProxy then closes the bridge's
   side of a WebSocket, and the browser's.

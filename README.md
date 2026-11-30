@@ -1460,6 +1460,9 @@ cluster: the deskube-images README.
   logs. OpenShift's router logs none by default.
 - The player's sandbox allows no pointer lock: a game that captures
   the mouse does not get it.
+- In the sandbox's opaque origin no Worker starts: the bridge's client
+  decodes on the player page's own thread. Its settings last as long
+  as the page.
 
 ## License
 

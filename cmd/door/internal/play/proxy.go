@@ -64,10 +64,11 @@ func randomID() string {
 func (h *Hub) Handler(origin func(*http.Request) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Headers(w.Header())
+		frameCORS(w.Header(), r.Header.Get("Origin"))
 		refuse := func(code int, why string) {
 			http.Error(w, why, code)
 		}
-		if o := r.Header.Get("Origin"); o != "" && o != "null" && o != origin(r) {
+		if o := r.Header.Get("Origin"); o != "" && o != opaque && o != origin(r) {
 			refuse(http.StatusForbidden, "This link opens from the door only.")
 			return
 		}
@@ -80,6 +81,10 @@ func (h *Hub) Handler(origin func(*http.Request) string) http.Handler {
 		g, err := h.admit(token)
 		if err != nil {
 			refuse(http.StatusForbidden, "This link to the desktop no longer works. Open it again from your desktops.")
+			return
+		}
+		if preflight(r) {
+			answerPreflight(w)
 			return
 		}
 		v, err := h.cfg.Desktops.Desktop(r.Context(), g.sess, g.cap.Namespace, g.cap.Desktop)
@@ -111,10 +116,10 @@ func (h *Hub) Handler(origin func(*http.Request) string) http.Handler {
 		defer h.track(g, -1)
 		// ReverseProxy adds the bridge's headers to these: the response
 		// sets them again, once.
-		for k := range headers {
+		for k := range w.Header() {
 			w.Header().Del(k)
 		}
-		proxy(target, rest, g).ServeHTTP(w, r.WithContext(ctx))
+		proxy(target, rest, Prefix+token, r.Header.Get("Origin"), g).ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -143,9 +148,15 @@ func upgrading(r *http.Request) bool {
 	return false
 }
 
-func proxy(target *url.URL, rest string, g *grant) *httputil.ReverseProxy {
+func proxy(target *url.URL, rest, prefix, origin string, g *grant) *httputil.ReverseProxy {
+	config := rest == configPath
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
+			config = config && pr.In.Method == http.MethodGet
+			if config {
+				// Plain, to rewrite: the transport asks gzip and undoes it.
+				pr.Out.Header.Del("Accept-Encoding")
+			}
 			out := pr.Out.URL
 			out.Scheme, out.Host = target.Scheme, target.Host
 			out.RawPath = strings.TrimSuffix(target.EscapedPath(), "/") + "/" + rest
@@ -167,10 +178,15 @@ func proxy(target *url.URL, rest string, g *grant) *httputil.ReverseProxy {
 			res.Header.Del("Set-Cookie")
 			res.Header.Del("Content-Security-Policy-Report-Only")
 			Headers(res.Header)
+			frameCORS(res.Header, origin)
+			if config {
+				return rewriteConfig(res, prefix)
+			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
 			Headers(w.Header())
+			frameCORS(w.Header(), origin)
 			if g.ctx.Err() == nil {
 				log.Printf("door: play %s: %v", g.key(), err)
 			}
