@@ -20,8 +20,10 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -86,6 +88,27 @@ func resolve(vdi *vdiv1alpha1.VdiInstance, class *vdiv1alpha1.VdiClass) vdiv1alp
 	out.Stream.KeyboardLayout = cmp.Or(own.Stream.KeyboardLayout, out.Stream.KeyboardLayout)
 	out.NestedSandboxes = cmp.Or(own.NestedSandboxes, out.NestedSandboxes)
 	out.Placement = mergePlacement(own.Placement, out.Placement)
+	return out
+}
+
+// extendedResources is what the pod asks of device plugins: a name with
+// a domain outside kubernetes.io, as Kubernetes tells them. A request
+// wins over its limit, which it must equal.
+func extendedResources(res corev1.ResourceRequirements) corev1.ResourceList {
+	var out corev1.ResourceList
+	for _, list := range []corev1.ResourceList{res.Limits, res.Requests} {
+		for name, q := range list {
+			n := string(name)
+			if !strings.Contains(n, "/") || strings.Contains(n, corev1.ResourceDefaultNamespacePrefix) ||
+				strings.HasPrefix(n, corev1.DefaultResourceRequestsPrefix) {
+				continue
+			}
+			if out == nil {
+				out = corev1.ResourceList{}
+			}
+			out[name] = q
+		}
+	}
 	return out
 }
 

@@ -154,6 +154,8 @@ type seat struct {
 	// used is the claim's status.lastUsed as this pass leaves it.
 	used     *metav1.Time
 	released bool
+	// releaseAt is the claim's status.releaseAt as this pass leaves it.
+	releaseAt *metav1.Time
 }
 
 // seating is one pass's reading of a pool.
@@ -500,7 +502,11 @@ func (r *VdiInstanceReconciler) releaseUnused(
 		if st.used == nil {
 			continue
 		}
-		left, counting := releaseIn(st.claim, st.used, st.desktop, after)
+		at, counting := releaseAt(st.claim, st.used, st.desktop, after)
+		left := time.Until(at)
+		if counting {
+			st.releaseAt = &metav1.Time{Time: at}
+		}
 		if counting && left <= 0 {
 			var err error
 			if st.released, err = r.release(ctx, st, after); err != nil {
@@ -516,7 +522,8 @@ func (r *VdiInstanceReconciler) releaseUnused(
 	return next, nil
 }
 
-// releaseIn says how long a claim may still keep a desktop nobody uses.
+// releaseAt says when a claim gives back a desktop nobody uses, for its
+// status and its release alike.
 // counting is false while the desktop has a session, and while the claim
 // wants it running and it is not Ready: a bad image or a lost node is
 // not its person's doing, and nobody loses a home for a desktop they
@@ -525,11 +532,11 @@ func (r *VdiInstanceReconciler) releaseUnused(
 // Not Ready is read from the phase: the condition stays True for as
 // long as the pod of a desktop that is stopping, which has dropped its
 // lastActive already.
-func releaseIn(
+func releaseAt(
 	claim *vdiv1alpha1.VdiClaim, used *metav1.Time, desktop *vdiv1alpha1.VdiInstance, after time.Duration,
-) (left time.Duration, counting bool) {
+) (at time.Time, counting bool) {
 	if desktop.Status.SessionState == sessionBusy {
-		return 0, false
+		return time.Time{}, false
 	}
 	since := used.Time
 	if last := desktop.Status.LastActive; last != nil && last.After(since) {
@@ -537,14 +544,16 @@ func releaseIn(
 	}
 	if ptr.Deref(claim.Spec.Running, true) {
 		if desktop.Status.Phase != vdiv1alpha1.PhaseReady {
-			return 0, false
+			return time.Time{}, false
 		}
 		ready := meta.FindStatusCondition(desktop.Status.Conditions, ConditionReady)
 		if ready != nil && ready.Status == metav1.ConditionTrue && ready.LastTransitionTime.After(since) {
 			since = ready.LastTransitionTime.Time
 		}
 	}
-	return after - time.Since(since), true
+	// Whole seconds, as the status stores it: the status names the very
+	// time the release acts on, and an unchanged one is no write.
+	return since.Add(after).Truncate(time.Second), true
 }
 
 // release deletes a claim, and with it a home: it decides on what the
@@ -566,7 +575,7 @@ func (r *VdiInstanceReconciler) release(ctx context.Context, st *seat, after tim
 	if kept := claim.Status.LastUsed; kept != nil && kept.After(used.Time) {
 		used = kept
 	}
-	if left, counting := releaseIn(claim, used, desktop, after); !counting || left > 0 {
+	if at, counting := releaseAt(claim, used, desktop, after); !counting || time.Until(at) > 0 {
 		return false, nil
 	}
 	if desktop.Status.Phase == vdiv1alpha1.PhaseReady {
@@ -587,7 +596,7 @@ func (r *VdiInstanceReconciler) reportSeat(ctx context.Context, st *seat) error 
 	}
 	want := vdiv1alpha1.VdiClaimStatus{
 		Phase: st.phase, Position: st.position, Message: st.message, ObservedGeneration: st.claim.Generation,
-		LastUsed: st.used,
+		LastUsed: st.used, ReleaseAt: st.releaseAt,
 	}
 	if st.desktop != nil {
 		want.DesktopName = st.desktop.Name
@@ -696,7 +705,7 @@ func (r *VdiInstanceReconciler) poolGone(ctx context.Context, pool client.Object
 			err = r.setClaimStatus(ctx, claim, vdiv1alpha1.VdiClaimStatus{Phase: vdiv1alpha1.ClaimWaiting, Message: gone})
 		case outlived:
 			kept := claim.Status
-			kept.Message = gone
+			kept.Message, kept.ReleaseAt = gone, nil
 			err = r.setClaimStatus(ctx, claim, kept)
 		default:
 			logf.FromContext(ctx).Info("the pool is gone, deleting its claim", "claim", claim.Name)

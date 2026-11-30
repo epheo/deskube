@@ -369,7 +369,7 @@ Moonlight on it, see Owners.
 - `releaseAfter`, Personal only: no session for that long deletes the
   claim, the desktop and its home. A desktop nobody used yet counts
   from when the claim got it, a stopped one from when it was stopped:
-  the claim's `status.lastUsed`.
+  the claim's `status.lastUsed`. Its `status.releaseAt` says when.
   The clock does not run while the claim wants the desktop running
   and it is not Ready: nobody loses a home for a desktop they could
   not use, and the seat stays held. It starts again when the desktop
@@ -1518,6 +1518,8 @@ recorded, or its former one not unpaired.
 `status.webUI` is the URL of Sunshine's web UI while it is published,
 empty otherwise.
 `status.lastActive` is the last time a session was seen.
+`status.sessionSince`, `status.stream` and `status.gpu`: see Watching
+desktops.
 `status.idleStopped` is when the idle stop turned off a desktop no
 claim holds.
 `status.pairing` is the owner's last pairing request: its name and
@@ -1535,6 +1537,46 @@ Whoever may read the desktop reads them: a GitOps UI's Open. URLs
 alone: an owner may not read a door, nor its name.
 `status.clientsOf` marks the owner whose clients Sunshine holds
 paired, by a keyed hash, never the name, or is `before-owner`.
+
+## Watching desktops
+
+What a dashboard draws, a GitOps UI's for one: status fields, read as
+the person who looks. Each sits on an object its viewers read already.
+
+- VdiInstance `status.sessionSince`: when the manager first read the
+  session busy, up to one probe, 30 seconds, late. Absent while
+  `sessionState` is not busy.
+- VdiInstance `status.stream`: the session's stream, read once from
+  Sunshine's log, through its admin API, when the session starts.
+  Absent while `sessionState` is not busy.
+  - `encoder`: the name Sunshine logs, `libx264` or `h264_nvenc` for
+    two. `other` for a name Sunshine v2026.1128 does not log.
+  - `gpu`: true for nvenc, vaapi, vulkan, qsv, amf, mf and vt; false
+    for libx264, libx265, libsvtav1 and other.
+  - `bitrate`: bits per second.
+  - `width` and `height`: the output Sunshine captures.
+  - `fps`: the rate the client asked for. Only the wlgrab capture logs
+    it: absent under the wayland one.
+- Not in `status.stream`: the client's kind, browser or Moonlight, and
+  the frame rate delivered. Sunshine logs neither.
+- Numbers and a known encoder name alone: the log's text, which
+  carries client addresses and names, never reaches the status or the
+  manager's log.
+- A session caught busy before Sunshine logged its start, within its
+  first second, shows no stream. A client that reconnects while the
+  app runs keeps the first one's.
+- VdiInstance `status.gpu`: the extended resources the desktop's pod
+  requests, `nvidia.com/gpu.shared: 1` for one: its own resources,
+  else its class's. Absent when it requests none.
+- VdiClaim `status.releaseAt`: when the pool deletes the claim, its
+  desktop and its home, from the rule the release runs. Absent while
+  nothing would: no `releaseAfter`, a Shared pool, a session, or a
+  desktop wanted running and not Ready.
+
+No Prometheus metrics yet: a namespace's series reach whoever reads
+its metrics, `cluster-monitoring-view` included, who may not read its
+desktops. They wait until a series tells nobody more than the objects
+do.
 
 ## Exposure
 

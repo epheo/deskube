@@ -228,6 +228,33 @@ type PairingStatus struct {
 	PairedAt *metav1.Time `json:"pairedAt,omitempty"`
 }
 
+// StreamStatus is read from Sunshine's log at info level: numbers and
+// a known encoder name alone, never the log's text, which carries
+// client addresses and names. A field Sunshine did not log is absent.
+// Neither the client's kind, browser or Moonlight, nor the frame rate
+// delivered: Sunshine logs neither.
+type StreamStatus struct {
+	// Encoder is the name Sunshine logs, libx264 or h264_nvenc for
+	// two, or other for a name it did not log in v2026.1128.
+	// +optional
+	Encoder string `json:"encoder,omitempty"`
+	// GPU is true for an encoder on a GPU: nvenc, vaapi, vulkan, qsv,
+	// amf, mf, vt. False for libx264, libx265, libsvtav1 and other.
+	GPU bool `json:"gpu"`
+	// Bitrate is in bits per second.
+	// +optional
+	Bitrate int64 `json:"bitrate,omitempty"`
+	// Width and Height are of the output Sunshine captures.
+	// +optional
+	Width int32 `json:"width,omitempty"`
+	// +optional
+	Height int32 `json:"height,omitempty"`
+	// FPS is the rate the client asked for. Only the wlgrab capture logs
+	// it: absent under the wayland one.
+	// +optional
+	FPS int32 `json:"fps,omitempty"`
+}
+
 // VdiInstanceStatus reports what a client needs to connect.
 type VdiInstanceStatus struct {
 	// +optional
@@ -247,6 +274,20 @@ type VdiInstanceStatus struct {
 	// SessionState is free or busy, from Sunshine serverinfo.
 	// +optional
 	SessionState string `json:"sessionState,omitempty"`
+	// SessionSince is when the manager first read the session busy,
+	// while sessionState is busy. Sunshine gives no start time: it is up
+	// to one probe late, 30 seconds.
+	// +optional
+	SessionSince *metav1.Time `json:"sessionSince,omitempty"`
+	// Stream is what Sunshine logged of the session's stream, read once
+	// when sessionState turns busy, absent while it is not.
+	// +optional
+	Stream *StreamStatus `json:"stream,omitempty"`
+	// GPU is the extended resources, GPUs or shares of one, the desktop's
+	// pod requests: its own resources, else its class's. Each request,
+	// else its limit. Absent when it requests none.
+	// +optional
+	GPU corev1.ResourceList `json:"gpu,omitempty"`
 	// LastActive is when a session was last seen, or when the desktop became Ready.
 	// +optional
 	LastActive *metav1.Time `json:"lastActive,omitempty"`

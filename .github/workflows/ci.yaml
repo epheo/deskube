@@ -3,7 +3,9 @@ name: ci
 on:
   push:
     branches: [main]
+  # A docs-only pull request runs nothing.
   pull_request:
+    paths-ignore: ['**.md', 'docs/**']
 
 permissions:
   contents: read

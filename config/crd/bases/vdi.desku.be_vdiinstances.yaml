@@ -1355,6 +1355,18 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              gpu:
+                additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: string
+                  pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                  x-kubernetes-int-or-string: true
+                description: |-
+                  GPU is the extended resources, GPUs or shares of one, the desktop's
+                  pod requests: its own resources, else its class's. Each request,
+                  else its limit. Absent when it requests none.
+                type: object
               idleStopped:
                 description: |-
                   IdleStopped is when a desktop no claim holds was turned off: by
@@ -1420,9 +1432,51 @@ spec:
                   rolled out, once the Deployment's pod template carries it. While
                   the annotation holds another value, its restart is still to come.
                 type: string
+              sessionSince:
+                description: |-
+                  SessionSince is when the manager first read the session busy,
+                  while sessionState is busy. Sunshine gives no start time: it is up
+                  to one probe late, 30 seconds.
+                format: date-time
+                type: string
               sessionState:
                 description: SessionState is free or busy, from Sunshine serverinfo.
                 type: string
+              stream:
+                description: |-
+                  Stream is what Sunshine logged of the session's stream, read once
+                  when sessionState turns busy, absent while it is not.
+                properties:
+                  bitrate:
+                    description: Bitrate is in bits per second.
+                    format: int64
+                    type: integer
+                  encoder:
+                    description: |-
+                      Encoder is the name Sunshine logs, libx264 or h264_nvenc for
+                      two, or other for a name it did not log in v2026.1128.
+                    type: string
+                  fps:
+                    description: |-
+                      FPS is the rate the client asked for. Only the wlgrab capture logs
+                      it: absent under the wayland one.
+                    format: int32
+                    type: integer
+                  gpu:
+                    description: |-
+                      GPU is true for an encoder on a GPU: nvenc, vaapi, vulkan, qsv,
+                      amf, mf, vt. False for libx264, libx265, libsvtav1 and other.
+                    type: boolean
+                  height:
+                    format: int32
+                    type: integer
+                  width:
+                    description: Width and Height are of the output Sunshine captures.
+                    format: int32
+                    type: integer
+                required:
+                - gpu
+                type: object
               unmetNeeds:
                 description: |-
                   UnmetNeeds names the spec fields the image needs true and the pod

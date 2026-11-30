@@ -64,6 +64,9 @@ One desktop for one owner.
       basePort:     31989
       adminSecret:  <name>-sunshine-admin
       sessionState: free | busy                  from /serverinfo
+      sessionSince: time                         busy first read; absent while not busy
+      stream:       {encoder, gpu, bitrate, width, height, fps}   Sunshine's log, once a session
+      gpu:          {nvidia.com/gpu.shared: 1}   extended resources the pod requests
       lastActive:   time                         busy seen, or became Ready
       idleStopped:  time                         the idle stop of a desktop no claim holds
       pairing:      {request, clientName, phase: Pending | Paired | Failed, message, requestedAt, pairedAt}
@@ -444,6 +447,7 @@ makes the desktop for it.
       desktopName:  design-alice
       position:     2                         while it waits for a seat
       lastUsed:     time                      where releaseAfter counts from
+      releaseAt:    time                      when releaseAfter takes it; absent while nothing would
       message:      why it waits or was refused
 
 Stop is not power.
@@ -1690,6 +1694,35 @@ The watches browser play adds to the manager:
   the endpointslice controller kept until a pass deletes them.
 - ReplicaSets with the instance label: up to 11 a desktop, the
   Deployment's default revisionHistoryLimit of 10 and the current one.
+
+## Watching
+
+A dashboard reads status fields as its person, never a store of its
+own.
+
+- No Prometheus metrics yet. A gauge's value, a desktop's phase, its
+  session, its stream or a namespace's seats, reaches whoever reads
+  the namespace's metrics, `cluster-monitoring-view` included, who may
+  not read desktops. Metrics wait until a series tells nobody more
+  than the objects do.
+- releaseAt and the release read one function, releaseAt, which
+  returns whole seconds: the status names the very time the release
+  acts on, and an unchanged one is no write.
+- gpu is read from the settings the pass resolves, class and desktop,
+  not from the pod: a held change shows before it rolls out.
+- sessionSince is set by the first pass that reads busy. Sunshine
+  says no start time.
+- The stream is read once, on that pass, from GET /api/logs: the
+  whole log since Sunshine started, which grows. Only the lines after
+  the last "New streaming session started" count, unless "CLIENT
+  DISCONNECTED" follows: then no stream. The size is the last one
+  logged, as the launch's probe logs it before the session.
+- Fixed patterns, whole lines in Sunshine's log format, info level.
+  Integers within bounds, an encoder from a known set, else other: the
+  log carries client addresses and names, and view reads the status.
+- Cost: a session caught before Sunshine logged its start shows no
+  stream; a client that reconnects while the app runs keeps the
+  first one's.
 
 ## Network
 

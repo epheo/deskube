@@ -154,31 +154,50 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 		}
 		payload = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, payload)
-	if err != nil {
-		return err
-	}
-	req.SetBasicAuth(c.username, c.password)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
+	resp, err := c.send(ctx, method, path, payload)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
+	if err != nil || out == nil {
 		return err
 	}
-	if resp.StatusCode == http.StatusUnauthorized {
-		return fmt.Errorf("%s %s: %w", method, path, ErrUnauthorized)
-	}
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("%s %s: %s", method, path, resp.Status)
-	}
-	if out == nil {
-		return nil
-	}
 	return json.Unmarshal(data, out)
+}
+
+// send returns a 2xx response, whose body the caller closes.
+func (c *Client) send(ctx context.Context, method, path string, payload io.Reader) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, payload)
+	if err != nil {
+		return nil, err
+	}
+	req.SetBasicAuth(c.username, c.password)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode/100 == 2 {
+		return resp, nil
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return nil, fmt.Errorf("%s %s: %w", method, path, ErrUnauthorized)
+	}
+	return nil, fmt.Errorf("%s %s: %s", method, path, resp.Status)
+}
+
+// LastStream reads the last session's stream from Sunshine's log, nil
+// when none runs. GET /api/logs is the whole file since Sunshine
+// started: read once a session.
+func (c *Client) LastStream(ctx context.Context) (*Stream, error) {
+	resp, err := c.send(ctx, http.MethodGet, "/api/logs", nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	return ParseStream(resp.Body)
 }
 
 // PendingPairings lists clients that started pairing and wait for a PIN.

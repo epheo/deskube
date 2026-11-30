@@ -3,7 +3,9 @@ name: images
 on:
   push:
     branches: [main]
+  # Only what goes into an image builds one.
   pull_request:
+    paths: ['Dockerfile*', 'cmd/**', 'internal/**', 'api/**', 'go.mod', 'go.sum', '.github/workflows/images.yaml']
   # Test images of a branch before it merges, sha-<short> alone:
   # gh workflow run images.yaml --ref <branch>. See docs/release.md.
   workflow_dispatch:
