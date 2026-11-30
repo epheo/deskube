@@ -126,6 +126,20 @@ On every pull request and push to main, `ci.yaml`'s `release` job:
 The registry checks run in the release only: they need the tag's own
 images.
 
+## Actions
+
+Every action in `.github/workflows` is pinned by commit, its version in
+a comment: the release path holds contents write and packages write,
+and a tag moved on an action could push an image or a release.
+To bump one, resolve the new version's tag in the action's own
+repository, an annotated tag to its commit:
+
+    gh api repos/<owner>/<repo>/git/ref/tags/<tag> --jq .object
+    gh api repos/<owner>/<repo>/git/tags/<sha> --jq .object.sha   # when .object.type is tag
+
+Then change the commit and the comment together.
+Go tools come by `go install` at a version, checked by sum.golang.org.
+
 ## No OLM bundle
 
 OLM carries neither of two things DeskuBe needs.
@@ -151,4 +165,3 @@ Until both change there is no bundle and no catalog image.
 - Images are not signed.
 - Images are built for linux/amd64 only.
 - A release is not installed on a cluster before it is published.
-- Actions are pinned by tag, as in the other workflows, not by commit.
