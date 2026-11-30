@@ -29,8 +29,11 @@ built_here() {
     fail "$ref was built from $(label "$info" org.opencontainers.image.revision), not $commit"
   [ "$(label "$info" org.opencontainers.image.version)" = "$version" ] ||
     fail "$ref is version $(label "$info" org.opencontainers.image.version), not $version"
-  tagged=$(skopeo inspect --format '{{.Digest}}' "docker://${ref%@*}:$version") ||
+  # The pins are index digests. The digest of the bytes the tag serves,
+  # not skopeo's .Digest, which could name the platform's manifest.
+  tagged=$(skopeo inspect --raw "docker://${ref%@*}:$version" | sha256sum) ||
     fail "${ref%@*}:$version does not resolve"
+  tagged=sha256:${tagged%% *}
   [ "$tagged" = "${ref#*@}" ] || fail "${ref%@*}:$version is $tagged, not the ${ref#*@} pinned"
 }
 built_here "$operator"
