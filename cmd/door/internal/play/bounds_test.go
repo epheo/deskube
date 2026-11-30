@@ -132,7 +132,7 @@ func TestDotSegmentsRefused(t *testing.T) {
 		if res.StatusCode != http.StatusBadRequest {
 			t.Errorf("%s answered %s", rest, res.Status)
 		}
-		checkHeaders(t, rest, res.Header)
+		r.checkHeaders(t, rest, res.Header)
 	}
 }
 

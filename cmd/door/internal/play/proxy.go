@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"regexp"
 	"strings"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
@@ -32,24 +33,55 @@ import (
 // Prefix is where links live.
 const Prefix = "/play/"
 
-// Headers go on every /play response, the door's refusals and the
-// bridge's 101 included. The sandbox puts the bridge's script in an
-// opaque origin even when the link is loaded top-level: it reads no
-// cookie of the door's, calls no API of it with the person's session,
-// and registers no service worker. No allow-same-origin, no
-// allow-top-navigation, no allow-popups-to-escape-sandbox.
-func Headers(h http.Header) {
-	for k, v := range headers {
-		h.Set(k, v)
-	}
-}
-
+// headers go on every /play response, the door's refusals and the
+// bridge's 101 included, with csp's policy.
 var headers = map[string]string{
-	"Content-Security-Policy": "sandbox allow-scripts; frame-ancestors 'self'",
 	// The link is in the URL: no request the frame makes may carry it.
 	"Referrer-Policy":        "no-referrer",
 	"X-Content-Type-Options": "nosniff",
 	"Cache-Control":          "no-store",
+}
+
+// csp is /play's policy for a door at origin. The sandbox puts the
+// bridge's script in an opaque origin even when the link is loaded
+// top-level: it reads no cookie of the door's, calls no API of it with
+// the person's session, and registers no service worker. No
+// allow-same-origin, no allow-top-navigation, no
+// allow-popups-to-escape-sandbox.
+//
+// The sources confine what the page fetches, and so what it could send
+// away, to the door. They name the origin: 'self' in an opaque-origin
+// document is the URL's origin in some browsers and nothing in others.
+// The WebSocket's scheme is named too. The client compiles WebAssembly,
+// and its script writes its stylesheet inline: refused, its controls
+// lay over the stream. A style loads nothing past the door: its fetches
+// fall under default-src.
+func csp(origin string) string {
+	page, socket, ok := sources(origin)
+	if !ok {
+		page, socket = "'none'", ""
+	}
+	return "sandbox allow-scripts; default-src " + page + "; connect-src " + strings.TrimSpace(page+" "+socket) +
+		"; script-src " + page + " 'wasm-unsafe-eval'; style-src " + page + " 'unsafe-inline'; frame-ancestors 'self'"
+}
+
+// host is what a CSP host-source may name: no IPv6 literal, nothing that
+// would end the directive.
+var host = regexp.MustCompile(`^[a-z0-9.-]+(:[0-9]+)?$`)
+
+// sources are origin and its WebSocket twin, as CSP sources.
+func sources(origin string) (string, string, bool) {
+	scheme, h, ok := strings.Cut(origin, "://")
+	if !ok || !host.MatchString(h) {
+		return "", "", false
+	}
+	switch scheme {
+	case "https":
+		return origin, "wss://" + h, true
+	case "http":
+		return origin, "ws://" + h, true
+	}
+	return "", "", false
 }
 
 func randomID() string {
@@ -63,8 +95,15 @@ func randomID() string {
 // other is another site holding a link it should not.
 func (h *Hub) Handler(origin func(*http.Request) string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		Headers(w.Header())
-		frameCORS(w.Header(), r.Header.Get("Origin"))
+		policy, from := csp(origin(r)), r.Header.Get("Origin")
+		set := func(h http.Header) {
+			for k, v := range headers {
+				h.Set(k, v)
+			}
+			h.Set("Content-Security-Policy", policy)
+			frameCORS(h, from)
+		}
+		set(w.Header())
 		refuse := func(code int, why string) {
 			http.Error(w, why, code)
 		}
@@ -119,7 +158,7 @@ func (h *Hub) Handler(origin func(*http.Request) string) http.Handler {
 		for k := range w.Header() {
 			w.Header().Del(k)
 		}
-		proxy(target, rest, Prefix+token, r.Header.Get("Origin"), g).ServeHTTP(w, r.WithContext(ctx))
+		proxy(target, rest, Prefix+token, set, g).ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -148,7 +187,7 @@ func upgrading(r *http.Request) bool {
 	return false
 }
 
-func proxy(target *url.URL, rest, prefix, origin string, g *grant) *httputil.ReverseProxy {
+func proxy(target *url.URL, rest, prefix string, set func(http.Header), g *grant) *httputil.ReverseProxy {
 	config := rest == configPath
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -177,16 +216,14 @@ func proxy(target *url.URL, rest, prefix, origin string, g *grant) *httputil.Rev
 			// could shadow the session's.
 			res.Header.Del("Set-Cookie")
 			res.Header.Del("Content-Security-Policy-Report-Only")
-			Headers(res.Header)
-			frameCORS(res.Header, origin)
+			set(res.Header)
 			if config {
 				return rewriteConfig(res, prefix)
 			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
-			Headers(w.Header())
-			frameCORS(w.Header(), origin)
+			set(w.Header())
 			if g.ctx.Err() == nil {
 				log.Printf("door: play %s: %v", g.key(), err)
 			}
