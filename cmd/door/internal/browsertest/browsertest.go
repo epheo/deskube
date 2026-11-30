@@ -59,6 +59,34 @@ type Browser struct {
 	next    int
 	waiting map[int]chan json.RawMessage
 	session string
+	// exited closes when the browser does; stderr is what it said.
+	exited  chan struct{}
+	waitErr error
+	stderr  *tail
+}
+
+// tail keeps the last tailSize bytes written to it.
+type tail struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+const tailSize = 8 << 10
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.buf = append(t.buf, p...)
+	if over := len(t.buf) - tailSize; over > 0 {
+		t.buf = t.buf[over:]
+	}
+	return len(p), nil
+}
+
+func (t *tail) String() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return string(t.buf)
 }
 
 // Start runs a browser with one blank tab, gone when t ends.
@@ -79,19 +107,25 @@ func Start(t testing.TB) *Browser {
 	cmd := exec.Command(path(t), "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
 		"--no-default-browser-check", "--remote-debugging-pipe", "--user-data-dir="+profile, "about:blank")
 	cmd.ExtraFiles = []*os.File{toBrowser, fromBrowser}
+	// A browser that never answers says why here: CI kept no trace once.
+	b := &Browser{w: ours, waiting: map[int]chan json.RawMessage{}, exited: make(chan struct{}), stderr: &tail{}}
+	cmd.Stderr = b.stderr
 	// Its own group: the browser's helpers go with it.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	go func() {
+		b.waitErr = cmd.Wait()
+		close(b.exited)
+	}()
 	t.Cleanup(func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		_ = cmd.Wait()
+		<-b.exited
 		_ = os.RemoveAll(profile)
 	})
 	_ = toBrowser.Close()
 	_ = fromBrowser.Close()
-	b := &Browser{w: ours, waiting: map[int]chan json.RawMessage{}}
 	go b.read(theirs)
 	var target struct {
 		TargetID string `json:"targetId"`
@@ -171,8 +205,10 @@ func (b *Browser) send(t testing.TB, session, method string, params map[string]a
 				t.Fatalf("%s: %s", method, res)
 			}
 		}
+	case <-b.exited:
+		t.Fatalf("%s: the browser exited, %v; it said:\n%s", method, b.waitErr, b.stderr)
 	case <-time.After(20 * time.Second):
-		t.Fatalf("%s: no answer from the browser", method)
+		t.Fatalf("%s: no answer from the browser in 20 s; it said:\n%s", method, b.stderr)
 	}
 }
 
