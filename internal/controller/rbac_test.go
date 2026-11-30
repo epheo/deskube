@@ -193,6 +193,8 @@ func TestManagerDeletesWhatItAdopts(t *testing.T) {
 		switch obj.(type) {
 		case *corev1.Pod, *appsv1.ReplicaSet:
 			continue // made by the Deployment, never adopted
+		case *corev1.Namespace:
+			continue // read alone
 		}
 		gvks, _, err := scheme.Scheme.ObjectKinds(obj)
 		if err != nil {

@@ -39,6 +39,7 @@ import (
 // Unfiltered, they hold every Secret and Pod in the cluster.
 // Read anything else through the APIReader.
 // Nodes stay whole: they are few, and their addresses are needed.
+// Namespaces are all held, as metadata, two annotations of each.
 func CacheByObject() map[client.Object]cache.ByObject {
 	made := cache.ByObject{Label: labels.SelectorFromSet(labels.Set{labelManagedBy: managedBy})}
 	desktop, err := labels.NewRequirement(labelInstance, selection.Exists, nil)
@@ -58,6 +59,8 @@ func CacheByObject() map[client.Object]cache.ByObject {
 		// The Deployment makes them, from a template with this label only.
 		&appsv1.ReplicaSet{}: {Label: labels.NewSelector().Add(*desktop)},
 		&corev1.Pod{}:        {Label: labels.NewSelector().Add(*desktop)},
+		// Applies to the metadata informer too: it is keyed by kind.
+		&corev1.Namespace{}: {Transform: keepNamespaceGroups},
 	}
 }
 

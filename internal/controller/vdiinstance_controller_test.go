@@ -512,6 +512,7 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		Expect(*pod.SecurityContext.RunAsNonRoot).To(BeTrue())
 		Expect(*pod.SecurityContext.RunAsUser).To(Equal(int64(1000)))
 		Expect(*pod.SecurityContext.FSGroup).To(Equal(int64(1000)))
+		Expect(pod.SecurityContext.FSGroupChangePolicy).To(BeNil())
 		// No Security Profiles Operator here and no profile named: no filter, and it says so.
 		Expect(pod.SecurityContext.SeccompProfile.Type).To(Equal(corev1.SeccompProfileTypeUnconfined))
 		filtered := meta.FindStatusCondition(carol.Status.Conditions, ConditionSeccompFiltered)
@@ -553,7 +554,9 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		Expect(pod.ServiceAccountName).To(BeEmpty())
 		Expect(pod.HostUsers).To(BeNil())
 		Expect(pod.SecurityContext.RunAsUser).To(BeNil())
-		Expect(pod.SecurityContext.FSGroup).To(BeNil())
+		Expect(pod.SecurityContext.RunAsGroup).To(BeNil())
+		// The namespace has no OpenShift groups: the image's.
+		Expect(pod.SecurityContext.FSGroup).To(Equal(ptr.To(int64(1000))))
 		Expect(pod.SecurityContext.SeccompProfile.Type).To(Equal(corev1.SeccompProfileTypeRuntimeDefault))
 		Expect(pod.Containers[0].SecurityContext.ProcMount).To(BeNil())
 		Expect(pod.ImagePullSecrets).To(BeEmpty())
