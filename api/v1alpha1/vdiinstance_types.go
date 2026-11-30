@@ -294,6 +294,15 @@ type VdiInstanceStatus struct {
 	// the annotation holds another value, its restart is still to come.
 	// +optional
 	Restart string `json:"restart,omitempty"`
+	// UnmetNeeds names the spec fields the image needs true and the pod
+	// lacks, nestedSandboxes for one: the image's session stopped at
+	// start and said so. Anything in the desktop can say so: an admin
+	// checks the image's vdi.desku.be/needs label, then sets each true
+	// on the desktop or its class, on its class alone for a pool's
+	// desktop. That restarts it. Empty once a pod runs without that stop.
+	// +optional
+	// +listType=set
+	UnmetNeeds []string `json:"unmetNeeds,omitempty"`
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 	// +optional

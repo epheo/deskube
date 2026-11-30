@@ -663,6 +663,11 @@ func (in *VdiInstanceStatus) DeepCopyInto(out *VdiInstanceStatus) {
 		*out = new(PairingStatus)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.UnmetNeeds != nil {
+		in, out := &in.UnmetNeeds, &out.UnmetNeeds
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.Conditions != nil {
 		in, out := &in.Conditions, &out.Conditions
 		*out = make([]metav1.Condition, len(*in))
