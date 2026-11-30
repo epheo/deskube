@@ -1,3 +1,6 @@
+# The release's one source: the tag v$(VERSION) cuts it, see docs/release.md.
+VERSION ?= 0.1.0
+
 # CI's image of the checked out commit. The manager never pulls again, so not :main.
 IMG ?= ghcr.io/epheo/deskube:sha-$(shell git rev-parse HEAD | cut -c1-7)
 DOOR_IMG ?= ghcr.io/epheo/deskube-door:sha-$(shell git rev-parse HEAD | cut -c1-7)
@@ -41,6 +44,10 @@ all: build
 .PHONY: help
 help: ## Display this help.
 	@awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z_0-9-]+:.*?##/ { printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2 } /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } ' $(MAKEFILE_LIST)
+
+.PHONY: version
+version: ## Print the release's version.
+	@echo $(VERSION)
 
 ##@ Development
 
@@ -122,11 +129,12 @@ docker-buildx: ## Build and push docker image for the manager for cross-platform
 	- $(CONTAINER_TOOL) buildx rm deskube-builder
 	rm Dockerfile.cross
 
+# From the committed files, which it leaves as they are: a release ships
+# what its tag holds.
 .PHONY: build-installer
-build-installer: manifests generate kustomize ## Generate a consolidated YAML with CRDs and deployment.
+build-installer: kustomize yq ## Render dist/install.yaml, a release's one manifest: IMG and DOOR_IMG as <image>@sha256:<digest>.
 	mkdir -p dist
-	cd config/manager && $(KUSTOMIZE) edit set image controller=${IMG}
-	$(KUSTOMIZE) build config/default > dist/install.yaml
+	KUSTOMIZE=$(KUSTOMIZE) YQ=$(YQ) hack/install-manifest.sh dist/install.yaml "$(IMG)" "$(DOOR_IMG)"
 
 ##@ Deployment
 
@@ -164,12 +172,14 @@ KUSTOMIZE ?= $(LOCALBIN)/kustomize
 CONTROLLER_GEN ?= $(LOCALBIN)/controller-gen
 ENVTEST ?= $(LOCALBIN)/setup-envtest
 GOLANGCI_LINT = $(LOCALBIN)/golangci-lint
+YQ ?= $(LOCALBIN)/yq
 
 ## Tool Versions
 KUSTOMIZE_VERSION ?= v5.4.3
 CONTROLLER_TOOLS_VERSION ?= v0.22.0
 ENVTEST_VERSION ?= release-0.25
 GOLANGCI_LINT_VERSION ?= v2.13.2
+YQ_VERSION ?= v4.54.1
 
 .PHONY: kustomize
 kustomize: $(KUSTOMIZE) ## Download kustomize locally if necessary.
@@ -190,6 +200,11 @@ $(ENVTEST): $(LOCALBIN)
 golangci-lint: $(GOLANGCI_LINT) ## Download golangci-lint locally if necessary.
 $(GOLANGCI_LINT): $(LOCALBIN)
 	$(call go-install-tool,$(GOLANGCI_LINT),github.com/golangci/golangci-lint/v2/cmd/golangci-lint,$(GOLANGCI_LINT_VERSION))
+
+.PHONY: yq
+yq: $(YQ) ## Download yq locally if necessary.
+$(YQ): $(LOCALBIN)
+	$(call go-install-tool,$(YQ),github.com/mikefarah/yq/v4,$(YQ_VERSION))
 
 # go-install-tool will 'go install' any package with custom target and name of binary, if it doesn't exist
 # $1 - target path with name of binary
