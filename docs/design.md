@@ -34,6 +34,9 @@ Restarted 2026-09-23 on KubeVirt VMs, moved to pods only on 2026-10-05.
 - Xwayland only in the gaming image: Steam and Proton games are X11.
 - Runs as any UID in group 0, as OpenShift assigns one, or as 1000
   where nothing assigns one.
+- Names the spec fields it needs true in its label
+  `vdi.desku.be/needs` and its variable `DESKUBE_NEEDS`. Its session
+  checks them at start, see What an image needs below.
 
 ## Resources
 
@@ -68,6 +71,7 @@ One desktop for one owner.
       bridge:       alice-desk-bridge            the web bridge's Service, empty while off
       bridgeClient: <uuid>                       the web bridge's paired client
       clipboard:    true                         a door may offer copy and paste
+      unmetNeeds:   [nestedSandboxes]            spec fields the image needs true and the pod lacks
       conditions:   PodReady, StreamingReady, NetworkReady, Ready, SeccompFiltered, UpdatePending
 
 The controller owns, per instance:
@@ -148,6 +152,66 @@ early here: none is decided while the annotation does not parse.
 The manager reads namespaces as metadata, from its cache, and keeps
 their labels and these two annotations alone. A change of either wakes the namespace's
 desktops.
+
+### What an image needs
+
+On OpenShift a Brave desktop without nestedSandboxes showed a cursor on
+black: `unshare -U` failed under the runtime's default seccomp filter,
+Brave's sandbox aborted, and deskube-app started it again every few
+seconds. Nothing said why.
+
+The image says what it needs, and its session checks it:
+
+- `vdi.desku.be/needs` and `DESKUBE_NEEDS` hold the same list: spec
+  fields that must be true, comma separated. The session reads the
+  variable; whoever inspects the image reads the label.
+- `nestedSandboxes` is met when `unshare -U true` succeeds.
+- One unmet, the session writes `unmet-needs: <fields>` to
+  `/dev/termination-log`, logs a line, and exits 1 before it starts
+  anything. A name it does not know it logs and ignores: a later
+  session may check it.
+
+The manager reads it from the pod it already watches:
+
+- The desktop container's termination message policy is `File`, the
+  API server's default, spelled out; the path stays the default.
+  `FallbackToLogsOnError` would bring any program's log lines into
+  the status.
+- The desktop container's latest stop, the current one or the last:
+  the first line of its message, when it starts with `unmet-needs:`.
+- Only fields in the manager's list pass, each once, as written:
+  anything in the desktop can write that file.
+- While the pod is not ready: `status.unmetNeeds`, PodReady False with
+  reason `ImageNeedsUnmet` and a message that names the fields, phase
+  Failed. Between two restarts the container runs a moment, and the
+  phase stays Failed.
+- A ready pod met them, whatever its last stop said. A new pod has no
+  stop. Either empties the list.
+
+Who acts on it:
+
+- On phase Failed the door shows the first False condition's message
+  to the desktop's person. That person may not set these fields: the
+  owner fields policy refuses spec.nestedSandboxes to an owner, and
+  the pool fields policy refuses it on a pool's desktop, which takes it
+  from its class.
+- So the message names an admin, and where: "the image needs
+  nestedSandboxes: an admin sets it true on the desktop or its class",
+  "on its class" for a pool's desktop.
+- Granting it widens the pod: its own user namespace, an unmasked
+  `/proc`, and on OpenShift the nested-container SCC.
+- A forged report could steer an admin there. The admin checks the
+  image's `vdi.desku.be/needs` label before granting it: the label is
+  the image's word, the report the desktop's.
+
+What the check misses: it proves `unshare -U` alone. An admin's
+profile, `--sandbox-seccomp-profile`, that refuses `chroot` passes it,
+and Brave's sandbox still aborts behind a black stream, unreported.
+The managed profile allows `chroot`.
+
+Neither the manager nor a door reads image configs from registries:
+that takes pull secrets and a way out to every registry a class names.
+The report comes after a first start, not before.
 
 ### Pairing
 
