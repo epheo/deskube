@@ -378,12 +378,10 @@ func (d *Desks) offers(
 		}
 	}
 	var out []Offer
-	for _, ns := range d.namespaces {
-		if !d.Synced(ns) {
-			continue
-		}
+	for _, nc := range d.synced() {
+		ns := nc.ns
 		pools := &vdiv1alpha1.VdiPoolList{}
-		if err := d.caches[ns].List(ctx, pools, client.InNamespace(ns)); err != nil {
+		if err := nc.List(ctx, pools, client.InNamespace(ns)); err != nil {
 			return nil, err
 		}
 		var mayClaim *bool

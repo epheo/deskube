@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -51,7 +52,7 @@ import (
 type options struct {
 	listen, tlsCert, tlsKey     string
 	publicURL, title            string
-	namespaces                  string
+	servedFrom, namespaces      string
 	secretFile                  string
 	paste                       string
 	maxAge, rightsTTL, recheck  time.Duration
@@ -69,7 +70,12 @@ func main() {
 	flag.StringVar(&o.publicURL, "public-url", "",
 		"The door's address as browsers use it, https://desks.example.com. Needed by a sign-in flow.")
 	flag.StringVar(&o.title, "title", "DeskuBe", "The name the door's pages carry.")
-	flag.StringVar(&o.namespaces, "namespaces", "", "Comma separated namespaces whose pools and desktops the door serves.")
+	flag.StringVar(&o.servedFrom, "served-from", "",
+		"Secret, <namespace>/<name>, the manager writes the namespaces the door serves into: the door follows it "+
+			"as it changes.")
+	flag.StringVar(&o.namespaces, "namespaces", "",
+		"Comma separated namespaces whose pools and desktops the door serves, fixed: for development, in place "+
+			"of --served-from.")
 	flag.StringVar(&o.secretFile, "secret-file", "",
 		"File of 32 bytes or more that keys the session cookie, CSRF tokens and links. Random when empty.")
 	flag.StringVar(&o.paste, "paste-token", "auto",
@@ -170,8 +176,16 @@ func run(o options) error {
 	// logger is set: a client per person filled the log with them.
 	ctrl.SetLogger(zap.New(zap.UseDevMode(false)))
 	namespaces := split(o.namespaces)
-	if len(namespaces) == 0 {
-		return errors.New("--namespaces names none")
+	if (o.servedFrom == "") == (len(namespaces) == 0) {
+		return errors.New("set --served-from, or --namespaces with one namespace or more, not both")
+	}
+	var servedFrom types.NamespacedName
+	if o.servedFrom != "" {
+		ns, name, ok := strings.Cut(o.servedFrom, "/")
+		if !ok || ns == "" || name == "" {
+			return fmt.Errorf("--served-from %q is no <namespace>/<name>", o.servedFrom)
+		}
+		servedFrom = types.NamespacedName{Namespace: ns, Name: name}
 	}
 	var public *url.URL
 	if o.publicURL != "" {
@@ -235,6 +249,7 @@ func run(o options) error {
 	if err := d.OnDesktop(hub.DesktopChanged); err != nil {
 		return err
 	}
+	d.OnUnserved(hub.NamespaceGone)
 	srv, err := web.New(web.Config{
 		Title: o.title, Keys: keys, Store: store, Desks: d, Hub: hub,
 		Reviewer: auth.NewSelfSubjectReviews(cfg, 20, 40), PasteReviewer: auth.NewSelfSubjectReviews(cfg, 2, 5),
@@ -252,6 +267,9 @@ func run(o options) error {
 			stop()
 		}
 	}()
+	if o.servedFrom != "" {
+		go d.Follow(ctx, servedFrom)
+	}
 	// A namespace the door may not read yet does not hold the others up.
 	d.Settle(ctx, 30*time.Second)
 	if ctx.Err() != nil {
@@ -276,7 +294,7 @@ func run(o options) error {
 		defer cancel()
 		_ = server.Shutdown(sctx)
 	}()
-	log.Printf("door: serving %s on %s", strings.Join(namespaces, ","), o.listen)
+	log.Printf("door: serving %s on %s", strings.Join(d.Namespaces(), ","), o.listen)
 	if o.tlsCert != "" {
 		err = server.ListenAndServeTLS(o.tlsCert, o.tlsKey)
 	} else {

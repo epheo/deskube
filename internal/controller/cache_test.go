@@ -189,6 +189,14 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		Expect(cached.List(ctx, selected, client.MatchingLabels{"vdi-cache": "selected"})).To(Succeed())
 		Expect(selected.Items).To(HaveLen(1))
 		Expect(selected.Items[0].Name).To(Equal(project))
+		doors := &DoorReconciler{Client: cached, Scheme: scheme.Scheme}
+		served, absent, err := doors.resolve(ctx, &vdiv1alpha1.VdiDoor{Spec: vdiv1alpha1.VdiDoorSpec{
+			Namespace:         "vdi-cache-door",
+			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"vdi-cache": "selected"}},
+		}})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(served).To(Equal([]string{project}))
+		Expect(absent).To(BeEmpty())
 	})
 
 	It("finds a desktop's claims through the cache's index, as the manager does", func() {

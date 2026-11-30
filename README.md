@@ -858,20 +858,45 @@ It is cluster scoped, and a platform admin's:
       namespace: deskube-door
       namespaces:
       - design
+      namespaceSelector:
+        matchLabels:
+          vdi.desku.be/door: door
 
+- It serves the namespaces it names and those its selector matches,
+  either or both. `status.namespaces` says which it serves now.
 - Pods of `deskube-door` labeled `vdi.desku.be/door: door` reach port
-  8090 of every desktop of `design`, and 8091 while its clipboard is on,
+  8090 of every desktop it serves, and 8091 while its clipboard is on,
   and nothing more.
 - By the door's name, not a label all doors share: another door in
   that namespace may serve other namespaces.
 - No door reaches a closed desktop: a refused home, an unpair, a
   desktop with no window yet.
-- A door changed reaches the policies of the desktops it serves, and
-  of those it served, in seconds.
+- A door changed, or a namespace labeled or unlabeled, reaches the
+  policies of the desktops it serves, and of those it served, in
+  seconds.
 - Whoever may create pods in the door's namespace can label one so:
   keep that namespace to platform admins.
 - A door serves no namespace it runs in: whoever creates pods there
-  could label one as the door.
+  could label one as the door. A selector that matches it skips it.
+- A selector must name a label the namespaces carry: a `matchLabels`
+  entry, or an `In` or `Exists` expression. Empty, or `NotIn` and
+  `DoesNotExist` alone, it would select nearly every namespace,
+  kube-system included, and is refused. `In` and `NotIn` take values,
+  `Exists` and `DoesNotExist` none.
+- A selector that still does not parse, a label value with a space
+  say, changes nothing served: NamespacesServed False,
+  `SelectorInvalid`, until it is fixed.
+
+The label is the authorization:
+
+- Labeling a namespace serves it, with no change to the VdiDoor: the
+  door author's policy never sees it.
+- Namespaces are cluster scoped: only who may update a Namespace can
+  label one. Cluster and platform admins, not OpenShift project
+  admins.
+- A tenant who opts in their own namespace exposes nothing of anyone
+  else: the door shows and does, for each person, only what the
+  apiserver lets them.
 - `config/rbac` has viewer and editor ClusterRoles, aggregated
   nowhere.
 - The operator runs the door's pods: see The door.
@@ -970,7 +995,26 @@ In `spec.namespace` the operator makes, each named after the door:
   namespace served, by `deskube-door-<door>`, and to nothing cluster
   wide. See Rights;
 - a Secret `<door>-session`, a random key for the cookie, CSRF tokens
-  and links, kept: a new one signs everyone out.
+  and links, kept: a new one signs everyone out;
+- a Secret `<door>-served`, the namespaces it serves, one a line, as
+  `status.namespaces` says them, and a Role and RoleBinding
+  `deskube-door-<door>.served` that let its account get and watch that
+  Secret alone.
+
+The door reads its served Secret as it changes:
+
+- A namespace named, or labeled to match the selector, is served
+  without a roll out: nobody is signed out.
+- The manager binds the door's account there first, then writes it to
+  the Secret and the status: the door never reads where it may not yet.
+- A namespace dropped, or unlabeled, leaves the Secret and the status
+  first: the door stops reading it and ends its links at once. 5
+  seconds later the manager takes the binding away. The desktops'
+  policies follow the status.
+- The Secret deleted, or the door, nothing is served. The manager
+  writes the Secret back, and puts back one changed by hand.
+- A named namespace that does not exist, or is being deleted, is not
+  served: NamespacesServed False, `NotFound`, until it is.
 
 - `--door-image` names the image, pinned by digest. A release's
   `install.yaml` sets it to the door built from its tag; unset, the
@@ -980,15 +1024,17 @@ In `spec.namespace` the operator makes, each named after the door:
 - An object of a door's name it did not make is left alone: Ready
   False, `NameTaken`.
 - A served namespace whose admin holds the binding's name is left
-  unbound: NamespacesServed False, `NameTaken`. The door reads the
-  others, and that one once the name is free, with no roll out.
+  unbound, and out of the status: NamespacesServed False, `NameTaken`.
+  The door reads the others, and that one once the name is free, with
+  no roll out.
 - A namespace no longer served loses the door's binding; a door moved
   leaves nothing behind.
 - Ready once its pod is. Per door: 50m CPU and 64Mi requested, 512Mi
   of memory at most, no CPU limit: it relays every stream, and a
   throttled stream stutters.
 
-By hand, for development:
+By hand, for development, with fixed namespaces in place of
+`--served-from=<namespace>/<door>-served`:
 
     go run ./cmd/door --namespaces=team-a,team-b --public-url=https://desks.example.com
 
@@ -1162,9 +1208,13 @@ The door's account reads:
 - list and watch on vdipools, vdiclaims and vdiinstances, in each
   namespace it serves: a cache each, which serves every read, so no get;
 - list and watch on endpointslices there, the cache holding only those
-  the manager marks: the bridges' addresses.
+  the manager marks: the bridges' addresses;
+- get and watch on its served Secret, by name, in its own namespace:
+  the namespaces it serves, live. No list: no other Secret there.
 
-Nothing else, and nothing cluster wide. Copy and paste adds no right:
+Nothing else, and nothing cluster wide. No VdiDoor, no namespace: the
+manager resolves the selector, and writes what the door needs to read.
+Copy and paste adds no right:
 the clipboard's address is in the slices it reads already, and each
 click asks as the person. Not tokenreviews: a token says
 who it is, by SelfSubjectReview, as its person. Not
@@ -1177,6 +1227,18 @@ asks. People need what they need with `oc`: a pool's subjects hold
 The manager, to run doors, gains update on the status and finalizers
 of vdidoors. It binds the reader role with no bind on it: it holds every
 rule of that role, which RBAC asks of whoever binds one.
+
+Following namespaces adds no right to the manager:
+
+- the selector matches namespaces' metadata, which it reads already
+  for a desktop's group, from the same cache, every label kept;
+- the served Secret, its Role and RoleBinding, in the door's
+  namespace, with the rights it holds on Secrets, Roles and
+  RoleBindings already. It holds get and watch on Secrets, which RBAC
+  asks of whoever writes a Role granting them.
+- Nothing on clusterroles or clusterrolebindings: it holds bind on the
+  nested container SCC's role, and a binding cluster wide would grant
+  it to an account in every namespace at once.
 
 The manager writes a door with its own rights: a Deployment, a Secret
 and more in `spec.namespace`, a client Secret mounted from there and
@@ -1198,6 +1260,8 @@ sets or changes a door's spec what doing that by hand would take:
 
 A change to anything but the spec, the garbage collector's included,
 is not asked. In practice VdiDoor is a platform admin's.
+A selector is asked as names are, cluster wide. A namespace labeled
+later is not asked at all: the label is the authorization, see Doors.
 Without the policy, whoever may write VdiDoors runs pods of the
 manager's making in any namespace, reads any Secret through an issuer
 of their own, and reads every desktop and claim of the namespaces a
@@ -1205,8 +1269,8 @@ door serves.
 
 ### Load
 
-- Per door: three watches per namespace served. One SelfSubjectReview
-  per sign-in, as the person.
+- Per door: three watches per namespace served, and one of its served
+  Secret. One SelfSubjectReview per sign-in, as the person.
 - Per person on the desktops page, which refreshes every 5 seconds:
   one SelfSubjectRulesReview per namespace served, kept 15 seconds per
   token. The page shows what those rules allow, by name where a rule
@@ -1590,6 +1654,21 @@ A desktop that crash looped where no SCC runs, unable to read its admin
 password, starts.
 Deploy `config/rbac` with the manager: it reads namespaces, their
 metadata.
+
+## Upgrading to doors that follow their namespaces
+
+- Each door's Deployment changes once, `--served-from` in place of
+  `--namespaces`: its pod restarts, and signs everyone out. Never
+  again for a namespace added or removed.
+- The door image and the manager go together: an older door does not
+  know `--served-from`. A release's `install.yaml` pins both.
+- Each door gets, in its namespace, a Secret `<door>-served` and a
+  Role and RoleBinding `deskube-door-<door>.served`. One of those
+  names made by hand: Ready False, `NameTaken`.
+- The CRD comes first: `status.namespaces` is new, and the desktops'
+  policies follow it. Until the manager writes it, no door reaches a
+  bridge.
+- The manager gains no right. See Rights.
 
 ## Development
 

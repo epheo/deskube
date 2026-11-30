@@ -18,7 +18,7 @@ spec:
     - jsonPath: .spec.namespace
       name: Namespace
       type: string
-    - jsonPath: .spec.namespaces
+    - jsonPath: .status.namespaces
       name: Serves
       type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
@@ -69,8 +69,70 @@ spec:
                 maxLength: 63
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
+              namespaceSelector:
+                description: |-
+                  NamespaceSelector serves besides every namespace whose labels it
+                  matches, as they come and go. The label is the authorization: who
+                  may label a Namespace opts it in. Never spec.namespace.
+                properties:
+                  matchExpressions:
+                    description: matchExpressions is a list of label selector requirements.
+                      The requirements are ANDed.
+                    items:
+                      description: |-
+                        A label selector requirement is a selector that contains values, a key, and an operator that
+                        relates the key and values.
+                      properties:
+                        key:
+                          description: key is the label key that the selector applies
+                            to.
+                          type: string
+                        operator:
+                          description: |-
+                            operator represents a key's relationship to a set of values.
+                            Valid operators are In, NotIn, Exists and DoesNotExist.
+                          type: string
+                        values:
+                          description: |-
+                            values is an array of string values. If the operator is In or NotIn,
+                            the values array must be non-empty. If the operator is Exists or DoesNotExist,
+                            the values array must be empty. This array is replaced during a strategic
+                            merge patch.
+                          items:
+                            type: string
+                          type: array
+                          x-kubernetes-list-type: atomic
+                      required:
+                      - key
+                      - operator
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  matchLabels:
+                    additionalProperties:
+                      type: string
+                    description: |-
+                      matchLabels is a map of {key,value} pairs. A single {key,value} in the matchLabels
+                      map is equivalent to an element of matchExpressions, whose key field is "key", the
+                      operator is "In", and the values array contains only "value". The requirements are ANDed.
+                    type: object
+                type: object
+                x-kubernetes-map-type: atomic
+                x-kubernetes-validations:
+                - message: 'name a label the namespaces carry: a matchLabels entry,
+                    or an In or Exists expression. Empty, NotIn or DoesNotExist alone
+                    select nearly every namespace, kube-system included'
+                  rule: (has(self.matchLabels) && size(self.matchLabels) > 0) || (has(self.matchExpressions)
+                    && self.matchExpressions.exists(e, e.operator == 'In' || e.operator
+                    == 'Exists'))
+                - message: In and NotIn take values, Exists and DoesNotExist none
+                  rule: '!has(self.matchExpressions) || self.matchExpressions.all(e,
+                    (e.operator == ''In'' || e.operator == ''NotIn'') ? (has(e.values)
+                    && size(e.values) > 0) : (!has(e.values) || size(e.values) ==
+                    0))'
               namespaces:
-                description: Namespaces are those whose desktops the door serves.
+                description: Namespaces are those whose desktops the door serves,
+                  by name.
                 items:
                   maxLength: 63
                   pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
@@ -251,12 +313,13 @@ spec:
                 type: string
             required:
             - namespace
-            - namespaces
             type: object
             x-kubernetes-validations:
             - message: 'a door serves no namespace it runs in: whoever creates pods
                 there could label one as the door'
-              rule: '!(self.namespace in self.namespaces)'
+              rule: '!has(self.namespaces) || !(self.namespace in self.namespaces)'
+            - message: name the namespaces the door serves, or select them
+              rule: has(self.namespaces) || has(self.namespaceSelector)
             - message: 'a sign-in flow comes back to publicURL: set it'
               rule: (!has(self.oauth) && !has(self.oidc)) || has(self.publicURL)
           status:
@@ -321,6 +384,15 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              namespaces:
+                description: |-
+                  Namespaces are those the door serves now: named or selected, and
+                  its account bound there. The door reads them, live, from the Secret
+                  <door>-served the manager writes in its namespace.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: set
               observedGeneration:
                 format: int64
                 type: integer

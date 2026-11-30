@@ -6,9 +6,14 @@ spec:
   # Where the door's pods run. Keep it to platform admins: a pod there
   # labeled vdi.desku.be/door=door reaches every bridge below.
   namespace: deskube-door
-  # Whose desktops it serves.
+  # Whose desktops it serves, by name.
   namespaces:
   - design
+  # And every namespace labeled so, as labels come and go: the label is
+  # the authorization, and only who may update a Namespace sets it.
+  namespaceSelector:
+    matchLabels:
+      vdi.desku.be/door: door
   # Where browsers reach it: expose the Service status.service names
   # there, with a Route, an HTTPRoute or an Ingress.
   publicURL: https://desks.example.com

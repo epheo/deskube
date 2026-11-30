@@ -1011,14 +1011,14 @@ func ownerRules(vdi *vdiv1alpha1.VdiInstance, webUI bool) []rbacv1.PolicyRule {
 	rules := []rbacv1.PolicyRule{
 		{
 			APIGroups: group, Resources: []string{"vdiinstances"},
-			ResourceNames: []string{vdi.Name}, Verbs: []string{"get", "update", "patch"},
+			ResourceNames: []string{vdi.Name}, Verbs: []string{verbGet, "update", "patch"},
 		},
 		{APIGroups: group, Resources: []string{"vdipairings"}, Verbs: []string{"create"}},
 	}
 	if webUI {
 		rules = append(rules, rbacv1.PolicyRule{
 			APIGroups: []string{""}, Resources: []string{"secrets"},
-			ResourceNames: []string{adminSecretName(vdi)}, Verbs: []string{"get"},
+			ResourceNames: []string{adminSecretName(vdi)}, Verbs: []string{verbGet},
 		})
 	}
 	return rules
@@ -1465,9 +1465,10 @@ func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// deletes the slices another writes.
 		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(desktopOfLabeled), builder.WithPredicates(podMoves)).
 		Watches(&discoveryv1.EndpointSlice{}, handler.EnqueueRequestsFromMapFunc(desktopOfLabeled)).
-		// Its spec alone says whose pods reach the bridges: nothing else of it wakes a desktop.
+		// Its spec.namespace and status.namespaces alone say whose pods
+		// reach the bridges: nothing else of it wakes a desktop.
 		Watches(&vdiv1alpha1.VdiDoor{}, handler.EnqueueRequestsFromMapFunc(r.desktopsOfDoor),
-			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+			builder.WithPredicates(predicate.Or[client.Object](predicate.GenerationChangedPredicate{}, doorServes))).
 		// A request's spec is immutable and its status the manager's own:
 		// only its creation and deletion are news to the desktop.
 		Watches(&vdiv1alpha1.VdiPairing{}, handler.EnqueueRequestsFromMapFunc(desktopOfPairing),
