@@ -235,6 +235,9 @@ type Status struct {
 	Namespace  string    `json:"namespace"`
 	Streams    int       `json:"streams"`
 	SignInEnds time.Time `json:"signInEnds"`
+	// Age is how long ago the link opened, in seconds: how long its
+	// pairing has taken so far.
+	Age int64 `json:"age"`
 }
 
 // ErrNoGrant is a link id of no live link of the caller's.
@@ -391,7 +394,7 @@ func (h *Hub) endWhere(match func(*grant) bool, why string) {
 func (h *Hub) status(g *grant) Status {
 	st := Status{
 		State: g.state, Reason: g.reason, Desktop: g.cap.Desktop, Namespace: g.cap.Namespace,
-		Streams: g.streams, SignInEnds: g.sess.Expiry(),
+		Streams: g.streams, SignInEnds: g.sess.Expiry(), Age: int64(h.now().Sub(g.opened) / time.Second),
 	}
 	if g.state == StateReady {
 		st.Src = Prefix + g.token + "/" + g.entry

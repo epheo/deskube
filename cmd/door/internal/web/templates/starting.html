@@ -1,0 +1,54 @@
+{{template "head-start" .}}<title>{{.Card.Title}} - {{.Title}}</title>
+<noscript><meta http-equiv="refresh" content="5"></noscript>
+{{template "head-end" .}}
+<body data-page="starting" data-steps="{{.Steps}}">
+<header class="bar slim">
+  <a class="back" href="/"><svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M11 4L6 9l5 5"></path></svg>Your desktops</a>
+  <span class="dim">/</span>
+  <strong>{{.Card.Title}}</strong>
+</header>
+{{if .SignInEnds}}<div class="banner warn" role="status">Your sign-in ends {{.SignInEnds}}. <a href="/signin?again=1&amp;return=/">Sign in again</a></div>{{end}}
+<main class="center">
+  <section class="panel wide" aria-labelledby="start-heading" id="start">{{template "steps" .}}</section>
+</main>
+</body>
+</html>
+
+{{define "steps"}}<h1 id="start-heading">{{.Heading}}</h1>
+{{if .Card.Problem}}{{if .Card.Hint}}<p class="lead">{{.Card.Hint}}</p>{{end}}
+<p>Only an admin can fix it: send them what follows. Once they do, Open starts it.</p>
+<div class="for-admin">
+  <label for="for-admin">Send this to your admin</label>
+  <textarea id="for-admin" readonly rows="3">{{.Card.Problem}}</textarea>
+  <div class="acts start">
+    <button class="primary" type="button" id="copy-admin" hidden>Copy</button>
+    <span class="ok-text" id="copied" role="status"></span>
+  </div>
+</div>
+{{else if .Card.Line}}<p class="lead">{{.Card.Hint}}</p>
+{{else if .Play}}<p class="lead">It plays here now.</p>
+{{else}}<p class="lead">It plays here as soon as it is ready.</p>{{end}}
+<ol class="steps">
+  {{range .List}}<li class="step {{.State}}"{{if eq .State "now"}} aria-current="step"{{end}}>
+    <span class="dot" aria-hidden="true"></span>
+    <span class="what">{{.Label}}{{if .Note}} <span class="dim">({{.Note}})</span>{{end}}</span>
+    <span class="took">{{.Took}}</span>
+  </li>
+  {{end}}
+</ol>
+{{if .Play}}<form method="post" action="/desktops/open" data-auto>
+  <input type="hidden" name="csrf" value="{{.CSRF}}">{{template "fields" .Card.Fields}}
+  <button class="primary" type="submit">Open</button>
+</form>
+{{else if .Card.Line}}<form method="post" action="/desktops/leave">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">{{template "fields" .Card.Fields}}
+  <button class="quiet" type="submit">Leave the line</button>
+</form>
+{{else if and .Card.Start (not .Card.Problem)}}<form method="post" action="/desktops/open">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">{{template "fields" .Card.Fields}}
+  <button class="primary" type="submit">Open</button>
+</form>
+{{end}}
+{{if not .Card.Problem}}<p class="aside">You can leave this page: it keeps starting, and Your desktops says when it is ready.</p>{{end}}
+<div class="acts start"><a class="button quiet" href="/">Back to your desktops</a></div>
+{{end}}

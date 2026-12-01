@@ -158,7 +158,7 @@ func (r *VdiInstanceReconciler) waitForClass(
 		}
 	}
 	setCondition(vdi, ConditionReady, false, "ClassNotFound", "VdiClass "+vdi.Spec.ClassName+" does not exist")
-	vdi.Status.Phase = vdiv1alpha1.PhaseProvisioning
+	vdi.Status.Phase, vdi.Status.StopAt = vdiv1alpha1.PhaseProvisioning, nil
 	return ctrl.Result{}, r.Status().Update(ctx, vdi)
 }
 

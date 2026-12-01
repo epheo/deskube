@@ -3,69 +3,87 @@
 <body data-page="desktops" data-list="{{.List}}">
 {{template "bar" .}}
 <main class="wrap">
-  <h1>{{.Heading}}</h1>
+  <div class="heading">
+    <h1>{{.Heading}}</h1>
+    {{if not .One}}<div class="find" id="find-box" hidden>
+      <label for="find">Find a desktop</label>
+      <input id="find" type="search" placeholder="Name or pool" autocomplete="off">
+    </div>{{end}}
+  </div>
   {{if .Said}}<p class="said ok" role="status">{{.Said}}</p>{{end}}
   <div id="desks" aria-live="polite">{{template "list" .}}</div>
+  <p class="said" id="found-none" role="status" hidden>No desktop or pool matches.</p>
   {{if .One}}<p class="foot"><a href="/">All your desktops</a></p>{{end}}
+  <div class="install" id="install" hidden>
+    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="M3 9h18"></path></svg>
+    <p>Install {{.Title}} as an app: each desktop then opens in its own window, with its own place in your taskbar.</p>
+    <button class="quiet" type="button" id="install-go">Install</button>
+  </div>
 </main>
 </body>
 </html>
 
 {{define "fields"}}{{range $k, $v := .}}<input type="hidden" name="{{$k}}" value="{{$v}}">{{end}}{{end}}
 
-{{define "list"}}{{$csrf := .CSRF}}
-{{range .Cards}}<section class="card" aria-label="{{.Title}}">
-  <div class="card-head">
-    <h2>{{.Title}}</h2>
-    <span class="dim">{{.Sub}}</span>
-    <span class="pill {{.State.Tone}}">{{.State.Label}}{{if .State.Note}} ({{.State.Note}}){{end}}</span>
-  </div>
-  <div class="card-body">
-    <div class="line">
-      <div class="what">
-        {{if .Session}}<div class="strong">{{.Session}}</div>{{end}}
-        {{if .Hint}}<div class="dim">{{.Hint}}</div>{{end}}
-      </div>
-      {{if .Open}}<form method="post" action="/desktops/open">
-        <input type="hidden" name="csrf" value="{{$csrf}}">{{template "fields" .Fields}}
-        <button class="primary" type="submit">Open</button>
-      </form>{{end}}
-      {{if .Start}}<form method="post" action="/desktops/start">
-        <input type="hidden" name="csrf" value="{{$csrf}}">{{template "fields" .Fields}}
-        <button class="primary" type="submit">Start</button>
-      </form>{{end}}
+{{define "list"}}{{$csrf := .CSRF}}<div class="tiles">
+{{range .Cards}}<section class="tile{{if .Soon}} soon{{end}}{{if .Problem}} failing{{end}}" aria-label="{{.Title}}" data-find="{{.Find}}">
+  <div class="tile-head">
+    <div class="mono {{.MonoTone}}" aria-hidden="true">{{.Mono}}</div>
+    <div class="names">
+      <h2>{{.Title}}</h2>
+      <div class="dim">{{.Sub}}</div>
     </div>
-    {{if or .Stop .ConfirmRestart .ConfirmGiveBack}}<div class="more">
-      {{if .Stop}}<form method="post" action="/desktops/stop">
-        <input type="hidden" name="csrf" value="{{$csrf}}">{{template "fields" .Fields}}
-        <button class="quiet" type="submit">Stop</button>
-      </form>{{end}}
-      {{if .ConfirmRestart}}<a class="button quiet" href="{{.ConfirmRestart}}">Restart</a>{{end}}
-      {{if .ConfirmGiveBack}}<a class="button danger" href="{{.ConfirmGiveBack}}">Give back</a>{{end}}
-    </div>{{end}}
+    <span class="pill {{.Pill.Tone}}">{{.Pill.Label}}{{if .Pill.Note}} ({{.Pill.Note}}){{end}}</span>
+  </div>
+  {{range .Lines}}<p class="tile-line {{.Tone}}">{{template "when" .}}</p>
+  {{end}}
+  <div class="tile-acts">
+    {{if .Line}}<form method="post" action="/desktops/leave">
+      <input type="hidden" name="csrf" value="{{$csrf}}">{{template "fields" .Fields}}
+      <button class="quiet grow" type="submit">Leave the line</button>
+    </form>{{else if .Problem}}<a class="button quiet grow" href="{{.Starting}}">What to send your admin</a>
+    {{else if .Open}}<form method="post" action="/desktops/open" class="grow">
+      <input type="hidden" name="csrf" value="{{$csrf}}">{{template "fields" .Fields}}
+      <button class="primary block" type="submit">Open</button>
+    </form>{{end}}
+    {{if or .Open .Stop .ConfirmRestart .ConfirmGiveBack}}<details class="menu">
+      <summary class="button quiet icon" aria-label="More for {{.Title}}">{{template "dots"}}</summary>
+      <div class="menu-items" role="menu" aria-label="{{.Title}}">
+        {{if .Open}}<form method="post" action="/desktops/open" target="_blank" data-own="{{.Window}}">
+          <input type="hidden" name="csrf" value="{{$csrf}}">{{template "fields" .Fields}}
+          <button class="item" type="submit" role="menuitem">Open in its own window</button>
+        </form>{{end}}
+        {{if .ConfirmRestart}}<a class="item" role="menuitem" href="{{.ConfirmRestart}}">Restart</a>{{end}}
+        {{if .Stop}}<form method="post" action="/desktops/stop">
+          <input type="hidden" name="csrf" value="{{$csrf}}">{{template "fields" .Fields}}
+          <button class="item" type="submit" role="menuitem">Stop</button>
+        </form>{{end}}
+        {{if .ConfirmGiveBack}}<hr><a class="item danger" role="menuitem" href="{{.ConfirmGiveBack}}">Give back</a>{{end}}
+      </div>
+    </details>{{end}}
   </div>
 </section>
 {{end}}
-{{if .Offers}}<h2 class="section">Pools open to you</h2>
-{{range .Offers}}<section class="card" aria-label="{{.Name}}">
-  <div class="card-head">
-    <h2>{{.Name}}</h2>
-    <span class="dim">{{.Sub}}</span>
-    {{if .Closed}}<span class="pill neutral">Closed</span>{{else}}<span class="pill {{.State.Tone}}">{{.State.Label}}</span>{{end}}
-  </div>
-  <div class="card-body">
-    <div class="line">
-      <div class="what">{{if .Hint}}<div class="dim">{{.Hint}}</div>{{else}}<div class="dim">You have no desktop here yet.</div>{{end}}</div>
-      {{if .Claimable}}<form method="post" action="/desktops/claim">
-        <input type="hidden" name="csrf" value="{{$csrf}}">
-        <input type="hidden" name="ns" value="{{.Namespace}}">
-        <input type="hidden" name="pool" value="{{.Name}}">
-        <button class="primary" type="submit">Claim</button>
-      </form>{{end}}
+{{range .Offers}}<section class="tile offer" aria-label="{{.Name}}" data-find="{{.Find}}">
+  <div class="tile-head">
+    <div class="mono {{.MonoTone}}" aria-hidden="true">{{.Mono}}</div>
+    <div class="names">
+      <h2>{{.Name}}</h2>
+      <div class="dim">{{.Sub}}</div>
     </div>
+    <span class="pill {{.Pill.Tone}}">{{.Pill.Label}}</span>
   </div>
+  <p class="tile-line">{{.Body}}</p>
+  {{if .Claimable}}<div class="tile-acts">
+    <form method="post" action="/desktops/open" class="grow">
+      <input type="hidden" name="csrf" value="{{$csrf}}">
+      <input type="hidden" name="ns" value="{{.Namespace}}">
+      <input type="hidden" name="pool" value="{{.Name}}">
+      <button class="primary block" type="submit">Open</button>
+    </form>
+  </div>{{end}}
 </section>
-{{end}}{{end}}
+{{end}}</div>
 {{if .Empty}}{{if .One}}<p class="empty">{{.Gone}}</p>
 {{else}}<p class="empty">You have no desktop, and no pool is open to you here. An admin gives you one.</p>{{end}}{{end}}
 {{end}}

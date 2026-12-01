@@ -781,6 +781,11 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		Expect(vdi.Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
 		Expect(vdi.Status.LastActive).NotTo(BeNil())
 		Expect(*vdi.Spec.Running).To(BeTrue())
+		// The status names the time the stop acts on.
+		at, counting := idleStopAt(vdi, vdi.Spec.IdleTimeout)
+		Expect(counting).To(BeTrue())
+		Expect(vdi.Status.StopAt.Time).To(BeTemporally("==", at))
+		Expect(at).To(BeTemporally("~", vdi.Status.LastActive.Add(time.Minute), time.Second))
 
 		// A session refreshes the clock even when it started long ago.
 		vdi.Status.LastActive = &metav1.Time{Time: time.Now().Add(-2 * time.Minute)}
@@ -790,6 +795,7 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		get("alice", vdi)
 		Expect(*vdi.Spec.Running).To(BeTrue())
 		Expect(vdi.Status.LastActive.Time).To(BeTemporally("~", time.Now(), 10*time.Second))
+		Expect(vdi.Status.StopAt).To(BeNil())
 
 		// Zero turns the timeout off, however long the desktop sat free.
 		vdi.Spec.IdleTimeout = &metav1.Duration{}
@@ -800,6 +806,7 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		reconcile("alice")
 		get("alice", vdi)
 		Expect(*vdi.Spec.Running).To(BeTrue())
+		Expect(vdi.Status.StopAt).To(BeNil())
 		vdi.Spec.IdleTimeout = &metav1.Duration{Duration: time.Minute}
 		Expect(k8sClient.Update(ctx, vdi)).To(Succeed())
 
@@ -813,6 +820,7 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		Expect(*vdi.Spec.Running).To(BeTrue())
 		Expect(vdi.Status.IdleStopped.Time).To(BeTemporally("~", time.Now(), 10*time.Second))
 		Expect(vdi.Status.Phase).To(Equal(vdiv1alpha1.PhaseStopping))
+		Expect(vdi.Status.StopAt).To(BeNil())
 		Expect(meta.FindStatusCondition(vdi.Status.Conditions, ConditionReady).Reason).To(Equal("IdleShutdown"))
 		// The status change queues one more reconcile, that one scales down.
 		reconcile("alice")

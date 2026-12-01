@@ -50,11 +50,12 @@ var staticFiles embed.FS
 // Desks is what the pages read and write for a person.
 type Desks interface {
 	Read(ctx context.Context, c desks.Caller) (*desks.View, error)
-	Claim(ctx context.Context, c desks.Caller, ns, pool string) error
+	Claim(ctx context.Context, c desks.Caller, ns, pool string) (string, error)
 	SetRunning(ctx context.Context, c desks.Caller, ns, claim string, uid types.UID, running bool) error
 	SetDesktopRunning(ctx context.Context, c desks.Caller, ns, name string, uid types.UID, running bool) error
 	Restart(ctx context.Context, c desks.Caller, ns, name string, uid types.UID) error
 	GiveBack(ctx context.Context, c desks.Caller, ns, claim string, uid types.UID) error
+	LeaveLine(ctx context.Context, c desks.Caller, ns, claim string, uid types.UID) error
 }
 
 // Config is what the pages need.
@@ -102,6 +103,8 @@ const warnBefore = 15 * time.Minute
 func New(cfg Config) (*Server, error) {
 	tmpl, err := template.New("").Funcs(template.FuncMap{
 		"lower": strings.ToLower,
+		"clock": clock,
+		"iso":   iso,
 	}).ParseFS(templateFiles, "templates/*.html")
 	if err != nil {
 		return nil, err
@@ -117,10 +120,13 @@ func New(cfg Config) (*Server, error) {
 	// without /play's headers, and the hub refuses dot segments itself.
 	s.play = cfg.Hub.Handler(s.origin)
 	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) })
+	m.HandleFunc("GET "+manifestPath, s.manifest)
 
 	m.HandleFunc("GET /{$}", s.page(s.desktops))
 	m.HandleFunc("GET /desktops/list", s.page(s.desktopList))
 	m.HandleFunc("GET /desktops/confirm", s.page(s.confirm))
+	m.HandleFunc("GET "+startingPath, s.page(s.starting))
+	m.HandleFunc("GET "+stepsPath, s.page(s.steps))
 	m.HandleFunc("GET /desktops/{ns}/{name}", s.page(s.desktop))
 	m.HandleFunc("POST /desktops/{act}", s.form(s.act))
 	m.HandleFunc("GET /player/{id}", s.page(s.player))
@@ -240,7 +246,8 @@ func (s *Server) sameOrigin(r *http.Request) bool {
 // scripts to the door's own files.
 func pageHeaders(h http.Header) {
 	h.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "+
-		"connect-src 'self'; frame-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		"connect-src 'self'; frame-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; "+
+		"frame-ancestors 'none'")
 	// same-origin, not no-referrer: under no-referrer a browser sends
 	// Origin null on the pages' own form posts, which the door refuses.
 	// The door's URLs carry no secret; /play's, which do, say no-referrer.
@@ -327,12 +334,16 @@ func signInURL(why auth.Reason, ret string) string {
 }
 
 func (s *Server) toSignIn(w http.ResponseWriter, r *http.Request, why auth.Reason) {
-	if r.URL.Path == "/desktops/list" {
+	if r.URL.Path == "/desktops/list" || r.URL.Path == stepsPath {
 		// The list's script reloads the page: a fragment is no page. A
-		// single desktop's list comes back to that desktop's page.
+		// single desktop's list comes back to that desktop's page, a
+		// start's steps to the start.
 		ret := ""
 		if at := listOf(r.URL.Query()); at != nil {
 			ret = desktopPath(at.Namespace, at.Name)
+		}
+		if r.URL.Path == stepsPath {
+			ret = startingPath + "?" + r.URL.RawQuery
 		}
 		w.Header().Set("X-Door-Sign-In", signInURL(why, ret))
 		w.WriteHeader(http.StatusUnauthorized)

@@ -19,6 +19,7 @@ package desks
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -65,6 +66,28 @@ type Claim struct {
 	Message  string
 	// DesktopName is the desktop the claim holds, as its status says.
 	DesktopName string
+	// ReleaseAt is when its pool deletes it, its desktop and its home,
+	// zero while nothing would.
+	ReleaseAt time.Time
+}
+
+// Step states.
+const (
+	StepDone   = "done"
+	StepNow    = "now"
+	StepTodo   = "todo"
+	StepFailed = "failed"
+)
+
+// Step is one step of a start, as the claim's and the desktop's status
+// say it. Since and Until are zero where no status dates them: the door
+// shows no time it made up.
+type Step struct {
+	Label string
+	State string
+	Note  string
+	Since time.Time
+	Until time.Time
 }
 
 // Row is one desktop of the caller's, or one claim of theirs that holds
@@ -84,9 +107,30 @@ type Row struct {
 	Stop     bool
 	Restart  bool
 	GiveBack bool
-	Open     bool
+	// Open is the row's one Open: it plays a Ready desktop, and starts
+	// any other first. Never without a bridge: it would only say so.
+	Open bool
+	// Ready plays at once: running, and its phase Ready.
+	Ready bool
+	// Line is a pool's claim that waits for a seat: Leave the line
+	// deletes it, and nothing else goes.
+	Line bool
+	// Problem is what the person sends an admin when it cannot start:
+	// the object's own status, in its words.
+	Problem string
 	// Clipboard offers copy and paste in the player.
 	Clipboard bool
+
+	// StopAt is when the idle stop acts, zero while it would not. On a
+	// Shared pool it gives the desktop back: IdleGivesBack.
+	StopAt        time.Time
+	IdleGivesBack bool
+	// SessionSince is when its session began; FreeSince when it last had
+	// one, or got Ready, while it has none.
+	SessionSince time.Time
+	FreeSince    time.Time
+	// Steps are how its start stands.
+	Steps []Step
 }
 
 // Offer is a pool the caller may use.
@@ -100,6 +144,10 @@ type Offer struct {
 	// never leads to a refusal RBAC would give.
 	Claimable bool
 	Hint      string
+	// Counted is a pool the caller may get: Free, the seats a claim may
+	// take now, shows only then. use is no get.
+	Counted bool
+	Free    int32
 }
 
 // View is what the door shows a person.
@@ -171,10 +219,14 @@ func sessionOf(v *vdiv1alpha1.VdiInstance) string {
 }
 
 func claimOf(c *vdiv1alpha1.VdiClaim) *Claim {
-	return &Claim{
+	out := &Claim{
 		Name: c.Name, UID: c.UID, Phase: c.Status.Phase, Running: c.Spec.Running == nil || *c.Spec.Running,
 		Position: c.Status.Position, Message: c.Status.Message, DesktopName: c.Status.DesktopName,
 	}
+	if c.Status.ReleaseAt != nil {
+		out.ReleaseAt = c.Status.ReleaseAt.Time
+	}
+	return out
 }
 
 // Read is the caller's view: their claims and desktops, each after a
@@ -290,13 +342,144 @@ func (d *Desks) desktopRow(
 		}
 		row.Start, row.Stop = !running, running
 	}
-	// No bridge, no browser play: Open would only say so.
-	row.Open = running && v.Status.Phase == vdiv1alpha1.PhaseReady && v.Status.Bridge != ""
-	row.Clipboard = row.Open && v.Status.Clipboard
+	playable(row, v, running)
+	row.Steps = stepsOf(v, acting, pool != "", running)
 	if row.Hint == "" {
 		row.Hint = hintOf(v, row.State, running)
 	}
 	return row, nil
+}
+
+// playable says how row plays: Open, at once or once started, or what
+// to send an admin; and when, from its desktop's status, it stops.
+func playable(row *Row, v *vdiv1alpha1.VdiInstance, running bool) {
+	row.Ready = running && v.Status.Phase == vdiv1alpha1.PhaseReady
+	failed := row.State.Tone == ToneDanger
+	// No bridge, no browser play: Open would only say so.
+	row.Open = v.Status.Bridge != "" && !failed && (running || row.Start)
+	row.Clipboard = row.Ready && v.Status.Bridge != "" && v.Status.Clipboard
+	if failed {
+		row.Problem = problemOf(v)
+	}
+	if !row.Ready {
+		return
+	}
+	if v.Status.StopAt != nil {
+		row.StopAt = v.Status.StopAt.Time
+		row.IdleGivesBack = row.Assignment == vdiv1alpha1.AssignmentShared
+	}
+	switch {
+	case v.Status.SessionState == sessionBusy && v.Status.SessionSince != nil:
+		row.SessionSince = v.Status.SessionSince.Time
+	case v.Status.SessionState == sessionFree && v.Status.LastActive != nil:
+		row.FreeSince = v.Status.LastActive.Time
+	}
+}
+
+// Sunshine's session states, as the manager writes them.
+const (
+	sessionBusy = "busy"
+	sessionFree = "free"
+)
+
+// problemOf is what a desktop that cannot start says of itself: the
+// condition that is False and says why.
+func problemOf(v *vdiv1alpha1.VdiInstance) string {
+	head := "Desktop " + v.Namespace + "/" + v.Name
+	for _, t := range []string{"PodReady", "Ready"} {
+		if c := meta.FindStatusCondition(v.Status.Conditions, t); c != nil && c.Status == metav1.ConditionFalse &&
+			c.Message != "" {
+			return head + ", " + c.Reason + ": " + c.Message
+		}
+	}
+	for _, c := range v.Status.Conditions {
+		if c.Status == metav1.ConditionFalse && c.Message != "" {
+			return head + ", " + c.Reason + ": " + c.Message
+		}
+	}
+	return head + ", phase " + string(v.Status.Phase) + "."
+}
+
+// stepsOf is a start as status says it: the claim's seat, the desktop's
+// phase until its pod is ready, then until it is Ready. Connecting the
+// browser is the player's, once it opens.
+func stepsOf(v *vdiv1alpha1.VdiInstance, c *vdiv1alpha1.VdiClaim, pooled, running bool) []Step {
+	var out []Step
+	seated := !pooled
+	if pooled && c != nil {
+		seat := Step{Label: "A seat for you", State: StepNow, Since: c.CreationTimestamp.Time}
+		switch {
+		case c.Status.Phase == vdiv1alpha1.ClaimRefused:
+			seat.State, seat.Note = StepFailed, c.Status.Message
+		case c.Status.DesktopName != "" && v != nil:
+			seat.State, seated = StepDone, true
+			// lastUsed dates the seat only on a claim never started or
+			// stopped since: on a later one it dates that.
+			if c.Generation == 1 && c.Status.ObservedGeneration == 1 && c.Status.LastUsed != nil {
+				seat.Until = c.Status.LastUsed.Time
+			} else {
+				seat.Since = time.Time{}
+			}
+		case c.Status.Position > 0:
+			seat.Note = Ordinal(c.Status.Position) + " in line"
+		}
+		out = append(out, seat)
+	}
+	start := Step{Label: "Starting the desktop", State: StepTodo}
+	ready := Step{Label: "Ready to stream", State: StepTodo}
+	connect := Step{Label: "Connecting this browser", State: StepTodo}
+	if !seated || v == nil {
+		return append(out, start, ready, connect)
+	}
+	switch {
+	case !pooled && c != nil && c.Generation == 1 && (c.Spec.Running == nil || *c.Spec.Running):
+		// A claim made to start it, never changed since.
+		start.Since = c.CreationTimestamp.Time
+	case pooled && c != nil && c.Status.ObservedGeneration == c.Generation && c.Status.LastUsed != nil:
+		// When it got its desktop, or was last started.
+		start.Since = c.Status.LastUsed.Time
+	}
+	podReady := meta.FindStatusCondition(v.Status.Conditions, "PodReady")
+	isReady := meta.FindStatusCondition(v.Status.Conditions, "Ready")
+	state := DesktopState(v)
+	switch {
+	case state.Tone == ToneDanger:
+		start.State, start.Note = StepFailed, state.Label
+	case !running:
+		start.Note = string(vdiv1alpha1.PhaseStopped)
+	case podReady != nil && podReady.Status == metav1.ConditionTrue:
+		start.State, start.Until = StepDone, podReady.LastTransitionTime.Time
+		ready.State, ready.Since = StepNow, podReady.LastTransitionTime.Time
+		if v.Status.Phase == vdiv1alpha1.PhaseReady {
+			ready.State = StepDone
+			if isReady != nil && isReady.Status == metav1.ConditionTrue {
+				ready.Until = isReady.LastTransitionTime.Time
+			}
+		}
+	default:
+		start.State, start.Note = StepNow, state.Label
+	}
+	// A pod ready before this start began is a former one's.
+	if !start.Until.IsZero() && start.Until.Before(start.Since) {
+		start.Since, start.Until = time.Time{}, time.Time{}
+	}
+	return append(out, start, ready, connect)
+}
+
+// Ordinal is n as a place in line: 1st, 2nd, 3rd, 4th, 11th, 21st.
+func Ordinal(n int32) string {
+	suffix := "th"
+	if n%100 < 11 || n%100 > 13 {
+		switch n % 10 {
+		case 1:
+			suffix = "st"
+		case 2:
+			suffix = "nd"
+		case 3:
+			suffix = "rd"
+		}
+	}
+	return fmt.Sprintf("%d%s", n, suffix)
 }
 
 func hintOf(v *vdiv1alpha1.VdiInstance, s State, running bool) string {
@@ -320,19 +503,25 @@ func claimRow(c *vdiv1alpha1.VdiClaim) Row {
 	switch c.Status.Phase {
 	case vdiv1alpha1.ClaimWaiting:
 		row.State = State{Label: string(c.Status.Phase), Tone: ToneWarn}
-		if c.Status.Position > 0 {
-			row.Hint = fmt.Sprintf("Number %d in line for a seat.", c.Status.Position)
+		row.Line = c.Spec.PoolName != "" && c.Status.DesktopName == ""
+		if row.Line && c.Status.Position > 0 {
+			row.State.Label = Ordinal(c.Status.Position) + " in line"
+			row.Hint = "Every seat is taken. When one frees up, it starts for you."
 		}
 	case vdiv1alpha1.ClaimRefused:
 		row.State = State{Label: string(c.Status.Phase), Tone: ToneDanger}
+		row.Problem = "Claim " + c.Namespace + "/" + c.Name + ", Refused: " + c.Status.Message
 	default:
 		row.State = State{Label: NotReadYet, Tone: ToneNeutral}
 		if row.Hint == "" {
 			row.Hint = "Its desktop is on its way."
 		}
+		// Its desktop is yet to come: Open waits for it.
+		row.Open = c.Spec.PoolName != ""
 	}
 	// On a declared desktop's claim a give back frees nothing.
 	row.GiveBack = c.Spec.PoolName != ""
+	row.Steps = stepsOf(nil, c, c.Spec.PoolName != "", true)
 	return row
 }
 
@@ -405,6 +594,15 @@ func (d *Desks) offers(
 				mayClaim = &ok
 			}
 			o := Offer{Namespace: ns, Name: p.Name, Assignment: assignmentOf(p), State: PoolState(p), Closed: p.Spec.Closed}
+			// A count is the pool's status: shown to its readers alone.
+			counted, err := d.shown(ctx, token, cl, "get", "vdipools", ns, p.Name)
+			if err != nil {
+				return nil, err
+			}
+			if counted {
+				// A claim takes a warm desktop first, else a free seat.
+				o.Counted, o.Free = true, p.Status.Free+p.Status.Warm
+			}
 			switch {
 			case o.Closed:
 				o.Hint = "Closed: it gives no new desktop."

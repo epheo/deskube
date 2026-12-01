@@ -217,7 +217,7 @@ func (s *scene) offers(t *testing.T) {
 
 func (s *scene) claims(t *testing.T) {
 	ctx := context.Background()
-	if err := s.d.desks.Claim(ctx, s.alice, pools, "design"); err != nil {
+	if _, err := s.d.desks.Claim(ctx, s.alice, pools, "design"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "alice's desktop", func() error {
@@ -368,7 +368,7 @@ func (s *scene) declaredStop(t *testing.T) {
 
 func (s *scene) dropped(t *testing.T) {
 	ctx := context.Background()
-	if err := s.d.desks.Claim(ctx, s.bob, pools, "design"); err != nil {
+	if _, err := s.d.desks.Claim(ctx, s.bob, pools, "design"); err != nil {
 		t.Fatal(err)
 	}
 	eventually(t, "bob's desktop", func() error {

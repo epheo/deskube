@@ -259,7 +259,7 @@ func (r *VdiInstanceReconciler) reconcile(
 		// desktop under its user; a few seconds of waiting does not.
 		setCondition(vdi, ConditionPodReady, false, seccomp.Reason, seccomp.Message)
 		setCondition(vdi, ConditionReady, false, seccomp.Reason, "")
-		vdi.Status.Phase = vdiv1alpha1.PhaseProvisioning
+		vdi.Status.Phase, vdi.Status.StopAt = vdiv1alpha1.PhaseProvisioning, nil
 		if err := r.Status().Update(ctx, vdi); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -1247,6 +1247,7 @@ func (r *VdiInstanceReconciler) trackIdle(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, claim *vdiv1alpha1.VdiClaim,
 	timeout *metav1.Duration, running, ready bool,
 ) (left time.Duration, stopped bool, err error) {
+	vdi.Status.StopAt = nil
 	if !running {
 		vdi.Status.LastActive = nil
 		return 0, false, nil
@@ -1265,11 +1266,12 @@ func (r *VdiInstanceReconciler) trackIdle(
 	if vdi.Status.SessionState == sessionBusy || vdi.Status.LastActive == nil {
 		vdi.Status.LastActive = &now
 	}
-	// Zero is how a desktop turns off its class's timeout.
-	if timeout == nil || timeout.Duration <= 0 || vdi.Status.SessionState != sessionFree {
+	at, counting := idleStopAt(vdi, timeout)
+	if !counting {
 		return 0, false, nil
 	}
-	if left = timeout.Duration - now.Sub(vdi.Status.LastActive.Time); left > 0 {
+	vdi.Status.StopAt = &metav1.Time{Time: at}
+	if left = at.Sub(now.Time); left > 0 {
 		return left, false, nil
 	}
 	if pool != "" {
@@ -1286,9 +1288,26 @@ func (r *VdiInstanceReconciler) trackIdle(
 		log.Info("idle timeout reached, stopping the desktop")
 		vdi.Status.IdleStopped = &now
 	}
+	vdi.Status.StopAt = nil
 	message := "stopped after " + timeout.Duration.String() + " without a session"
 	setCondition(vdi, ConditionReady, false, "IdleShutdown", message)
 	return 0, true, nil
+}
+
+// idleStopAt says when the idle stop acts, for the status and the stop
+// alike: lastActive plus the timeout. It counts time without a session,
+// as Sunshine reports one, never time without input.
+// counting is false while a session runs, while Sunshine said nothing,
+// and while no timeout applies: zero is how a desktop turns off its
+// class's.
+func idleStopAt(vdi *vdiv1alpha1.VdiInstance, timeout *metav1.Duration) (at time.Time, counting bool) {
+	if timeout == nil || timeout.Duration <= 0 || vdi.Status.SessionState != sessionFree ||
+		vdi.Status.LastActive == nil {
+		return time.Time{}, false
+	}
+	// Whole seconds, as the status stores it: the status names the very
+	// time the stop acts on, and an unchanged one is no write.
+	return vdi.Status.LastActive.Add(timeout.Duration).Truncate(time.Second), true
 }
 
 // Waiting reasons a retry does not cure on its own.
@@ -1381,7 +1400,7 @@ func (r *VdiInstanceReconciler) fail(
 ) (ctrl.Result, error) {
 	setCondition(vdi, condition, false, reason, cause.Error())
 	setCondition(vdi, ConditionReady, false, reason, "")
-	vdi.Status.Phase = vdiv1alpha1.PhaseFailed
+	vdi.Status.Phase, vdi.Status.StopAt = vdiv1alpha1.PhaseFailed, nil
 	if err := r.Status().Update(ctx, vdi); err != nil && !apierrors.IsConflict(err) {
 		return ctrl.Result{}, err
 	}

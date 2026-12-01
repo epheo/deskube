@@ -190,6 +190,9 @@ that names it:
   then true: from git, two syncs, off then on. No other change to the
   spec starts it, an image bump across every desktop included, nor its
   owner's pairing request.
+- `status.stopAt` says when the idle stop acts: `lastActive` plus the
+  timeout, from the rule the stop runs. It counts time without a
+  session, not without input: a session open and untouched holds it.
 - `idleTimeout: 0s` never stops a desktop, even when its class sets a
   timeout.
 - Nothing writes the desktop's `spec.running`: Argo CD's self-heal has
@@ -1223,22 +1226,97 @@ Every call made for the person presents it.
   `--rights-ttl`.
 - A pool's desktop shows through the claim that holds it: dropped from
   the pool's subjects, a person sees neither.
-- Pools where they hold `use`. Claim is offered only where they may
-  also create claims: it never leads to a refusal.
+- Pools where they hold `use`, as offers. Open is offered only where
+  they may also create claims: it never leads to a refusal.
   Of a pool they see its name, Personal or Shared, closed, and whether
   it is ready: `use` is no `get`.
+- Its free seats, "3 seats free", only where they may also get the
+  pool, asked as them: a count is the pool's status. Free and warm
+  seats, as a claim takes them.
+- Each desktop, claim and offer is a tile: two letters of its name,
+  its state, what happens next and when, one Open, and a menu.
 - States are DeskuBe's phases. "Not read yet" before any, "Class
   missing" when the class does not exist, "restart requested" beside
-  the phase until it rolls out. "In session" or "No session".
-- Start and Stop write `running` on their claim. On a declared desktop
-  with no claim of theirs, the door makes one.
-- Restart writes `vdi.desku.be/restart`, with the desktop's uid, on a
-  starting or ready desktop: see Restarting a desktop.
-- Give back deletes their claim, on a pool only: the desktop and its
-  home go, and the page says so first. A claim on a declared desktop
-  frees nothing: it is not offered.
+  the phase until it rolls out. "Nth in line" for a claim that waits
+  for a seat, "Cannot start" for a Failed desktop or a refused claim.
+- Times on a tile, each from the object the tile shows, which they may
+  get, read as the door reads it:
+  - "In session since" from the desktop's `status.sessionSince`, "No
+    session since" from its `status.lastActive`;
+  - the idle stop from the desktop's `status.stopAt`: the tile turns to
+    the warning color 5 minutes before. On a Shared pool it gives the
+    desktop back, its files deleted, and says so;
+  - the pool's release from the claim's `status.releaseAt`.
+- The page says times in the browser's own zone; without its script,
+  in UTC.
+- Find a desktop filters the tiles by name and pool, in the page.
 - Every write goes with the person's token: RBAC and `config/policy`
   decide. The door's own account may write nothing.
+
+One Open per tile:
+
+- On an offer it makes their claim at once, with no question, starts
+  its desktop and plays it. Give back undoes it.
+- On a stopped desktop it writes `running: true` on their claim, then
+  plays. On a declared desktop with no claim of theirs, the door makes
+  one.
+- On a Ready desktop it plays.
+- Anything not Ready yet goes to its start, see Starting.
+- A full pool puts them in line: the tile says their place, from the
+  claim's `status.position`. Leave the line deletes that claim, theirs,
+  by name and uid, only while it holds no desktop: one seated since the
+  page was read stays, and its delete is refused as changed.
+
+The tile's menu:
+
+- Open in its own window: a pop-up window per desktop, named after it.
+  A second Open reuses it.
+- Restart writes `vdi.desku.be/restart`, with the desktop's uid, on a
+  starting or ready desktop: see Restarting a desktop. The page says
+  what it ends first.
+- Stop writes `running: false` on their claim.
+- Give back deletes their claim, on a pool only: the desktop and its
+  home go, and the page says so first. A claim on a declared desktop
+  frees nothing: it is not offered. In line, Leave the line is it.
+
+### Starting
+
+    https://desks.example.com/desktops/starting?ns=<namespace>&claim=<claim>
+
+A start, step by step, as status says it, read again every 2 seconds:
+
+- A seat for them, on a pool: the claim, waiting or bound.
+- Starting the desktop: its phase, until PodReady is True.
+- Ready to stream: until its phase is Ready.
+- Connecting this browser: the player's pairing.
+
+Each step says how long it took, or has taken so far, from the times
+the claim's and the desktop's status give: the claim's creation and
+`status.lastUsed`, the PodReady and Ready conditions'
+`lastTransitionTime`. A step no status dates shows no time. No
+progress bar, no estimate: Kubernetes reports neither. The door reads
+no Event as the person.
+
+- Once Ready, the page opens the player itself.
+- They may leave it: it keeps starting, and the list says when it is
+  ready.
+- A desktop that cannot start says why, in its own status's words: the
+  condition that is False, its reason and message, in a box they copy
+  for an admin. Never a link elsewhere: many have only the door.
+- By `name=<desktop>` for a declared desktop. Not theirs, absent, or in
+  a namespace the door does not serve: the same 404 as any address.
+
+### Installing the door
+
+- The door is an installable web app: its manifest names the door's
+  title, `--title`, and nothing of anyone's. A browser fetches it with
+  no cookie.
+- The list offers Install only where the browser can install it:
+  Chromium's `beforeinstallprompt`.
+- Installed, the door opens in its own window; each desktop's own
+  window opens from it.
+- A pop-up window and the installed app are the door's own origin:
+  the same session cookie, the same CSRF token, the same checks.
 
 ### A desktop's own address
 
@@ -1250,7 +1328,8 @@ Every call made for the person presents it.
 - Not theirs, absent, or in a namespace the door does not serve: one
   answer, 404, the same bytes. The address tells nothing RBAC does not
   let them list.
-- Start, Stop and Restart come back to it; Give back goes to the list.
+- Stop and Restart come back to it; Open goes to its start or its
+  player, Give back and Leave the line to the list.
 
 ### Playing
 
@@ -1306,6 +1385,27 @@ Every call made for the person presents it.
   operator approves it, see The bridge's pairing.
 - Every route but `/play` refuses an Origin of null or of another site,
   and a write that names none. Forms and calls carry a CSRF token.
+
+The player's page:
+
+- The frame takes the whole window. Its controls float over it at the
+  top, and step aside 3 seconds after the pointer leaves them; the
+  top edge brings them back. The frame's own events never reach the
+  page: only the door's elements call the controls.
+- Full screen holds the page's stage, the controls with it. Where the
+  browser has Keyboard Lock, Chromium's, every key goes to the
+  desktop, Super, Alt+Tab and Ctrl+W among them, and Esc is held to
+  leave: the hint says so. Firefox and Safari go full screen without
+  it, and the hint says Ctrl+W stays the browser's.
+- Own window opens the desktop in its pop-up window, as a new link,
+  and this page lets its own go.
+- The link drops when the door's own calls for it get no answer from
+  the door. The page dims the frame and says when it dropped and
+  which try comes next: 5 in all, 2 to 16 seconds apart, then Try now. It
+  cannot see into the frame, sandboxed: the door's calls are all it
+  tells by. When they answer again, it loads the frame anew.
+- No link quality: the frame says nothing to the page, by message or
+  otherwise.
 
 ### Rights
 
@@ -1386,6 +1486,12 @@ door serves.
 - Rules a non-RBAC authorizer leaves incomplete fall back, for that
   namespace, to a SelfSubjectAccessReview by name per object, never to
   hiding it.
+- A pool's free seats ask get on it from the same rules: no review
+  more, but on incomplete rules, one by name per pool offered.
+- A start's page reads again every 2 seconds: the list's reads, from
+  the same caches.
+- After Open, Stop and Leave the line, the door waits up to 3 seconds
+  for its cache to show the write: the next page reads the cache.
 - Before each act, and before each request to a bridge: a
   SelfSubjectAccessReview by name, kept 15 seconds. Per open desktop
   one or two every 30 seconds, the desktop and the claim that holds it,
@@ -1520,6 +1626,7 @@ empty otherwise.
 `status.lastActive` is the last time a session was seen.
 `status.sessionSince`, `status.stream` and `status.gpu`: see Watching
 desktops.
+`status.stopAt` is when the idle stop acts: see Watching desktops.
 `status.idleStopped` is when the idle stop turned off a desktop no
 claim holds.
 `status.pairing` is the owner's last pairing request: its name and
@@ -1572,6 +1679,12 @@ the person who looks. Each sits on an object its viewers read already.
   desktop and its home, from the rule the release runs. Absent while
   nothing would: no `releaseAfter`, a Shared pool, a session, or a
   desktop wanted running and not Ready.
+- VdiInstance `status.stopAt`: when the idle stop acts, from the rule
+  the stop runs: `lastActive` plus the `idleTimeout` that applies, in
+  whole seconds. On a Shared pool's desktop the stop gives it back.
+  Absent while nothing would: no timeout, a session, a desktop not
+  running or not Ready, a pool's warm desktop. Past, the stop is under
+  way.
 
 No Prometheus metrics yet: a namespace's series reach whoever reads
 its metrics, `cluster-monitoring-view` included, who may not read its
