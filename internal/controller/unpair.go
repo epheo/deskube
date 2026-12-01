@@ -524,7 +524,7 @@ func (r *VdiInstanceReconciler) refuseHome(ctx context.Context, vdi *vdiv1alpha1
 	}
 	setCondition(vdi, ConditionPodReady, false, reasonHomeRefused, message)
 	setCondition(vdi, ConditionReady, false, reasonHomeRefused, "")
-	vdi.Status.Phase = vdiv1alpha1.PhaseFailed
+	vdi.Status.Phase, vdi.Status.StopAt = vdiv1alpha1.PhaseFailed, nil
 	if err := r.Status().Update(ctx, vdi); err != nil {
 		return ctrl.Result{}, err
 	}

@@ -4,6 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
+<meta name="theme-color" content="#030303">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
 {{if .CSRF}}<meta name="door-csrf" content="{{.CSRF}}">{{end}}
 {{end}}
 
@@ -14,7 +17,6 @@
 
 {{define "bar"}}<header class="bar">
   <a class="brand" href="/"><span class="mark" aria-hidden="true"></span>{{.Title}}</a>
-  <span class="dim">desktops</span>
   <span class="grow"></span>
   {{if .User}}<span class="user">{{.User}}</span>
   <form method="post" action="/signout">
@@ -24,3 +26,7 @@
 </header>
 {{if .SignInEnds}}<div class="banner warn" role="status">Your sign-in ends {{.SignInEnds}}. <a href="/signin?again=1&amp;return=/">Sign in again</a></div>{{end}}
 {{end}}
+
+{{define "when"}}{{.Text}}{{if not .At.IsZero}}<time datetime="{{iso .At}}" data-clock>{{clock .At}}</time>{{end}}{{.After}}{{end}}
+
+{{define "dots"}}<svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><circle cx="4" cy="10" r="2" fill="currentColor"></circle><circle cx="10" cy="10" r="2" fill="currentColor"></circle><circle cx="16" cy="10" r="2" fill="currentColor"></circle></svg>{{end}}

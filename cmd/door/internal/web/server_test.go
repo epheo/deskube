@@ -25,6 +25,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -46,26 +47,56 @@ func (n names) Review(_ context.Context, token string) (string, error) {
 }
 
 type fakeDesks struct {
+	mu      sync.Mutex
 	view    *desks.View
 	err     error
 	running []string
+	// acts logs every other write: claims, give backs, lines left.
+	acts []string
+	// claimErr is what Claim answers, when set.
+	claimErr error
 }
 
-func (f *fakeDesks) Read(context.Context, desks.Caller) (*desks.View, error) { return f.view, f.err }
-func (f *fakeDesks) Claim(context.Context, desks.Caller, string, string) error {
-	return nil
+func (f *fakeDesks) Read(context.Context, desks.Caller) (*desks.View, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.view == nil {
+		return nil, f.err
+	}
+	v := *f.view
+	return &v, f.err
+}
+
+// set changes the view while a browser reads it.
+func (f *fakeDesks) set(fn func(*desks.View)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	fn(f.view)
+}
+func (f *fakeDesks) Claim(_ context.Context, c desks.Caller, ns, pool string) (string, error) {
+	if f.claimErr != nil {
+		return "", f.claimErr
+	}
+	f.acts = append(f.acts, c.Username()+" claim "+ns+"/"+pool)
+	return pool + "-x", nil
 }
 func (f *fakeDesks) SetRunning(_ context.Context, c desks.Caller, _, claim string, _ types.UID, on bool) error {
 	f.running = append(f.running, c.Username()+" "+claim+" "+map[bool]string{true: "start", false: "stop"}[on])
 	return nil
 }
-func (f *fakeDesks) SetDesktopRunning(context.Context, desks.Caller, string, string, types.UID, bool) error {
+func (f *fakeDesks) SetDesktopRunning(_ context.Context, c desks.Caller, _, name string, _ types.UID, on bool) error {
+	f.running = append(f.running, c.Username()+" "+name+" "+map[bool]string{true: "start", false: "stop"}[on])
 	return nil
 }
 func (f *fakeDesks) Restart(context.Context, desks.Caller, string, string, types.UID) error {
 	return nil
 }
-func (f *fakeDesks) GiveBack(context.Context, desks.Caller, string, string, types.UID) error {
+func (f *fakeDesks) GiveBack(_ context.Context, c desks.Caller, ns, claim string, _ types.UID) error {
+	f.acts = append(f.acts, c.Username()+" giveback "+ns+"/"+claim)
+	return nil
+}
+func (f *fakeDesks) LeaveLine(_ context.Context, c desks.Caller, ns, claim string, uid types.UID) error {
+	f.acts = append(f.acts, c.Username()+" leave "+ns+"/"+claim+" "+string(uid))
 	return nil
 }
 
@@ -318,8 +349,8 @@ func TestClaimOnlyWhenClaimable(t *testing.T) {
 		{Namespace: "ns", Name: "lab", Hint: "You may use this pool, but not claim here: an admin grants it."},
 	}
 	_, body := r.do(t, http.MethodGet, "/", "", nil, c)
-	if n := strings.Count(body, ">Claim<"); n != 1 {
-		t.Fatalf("%d Claim buttons; want design's only", n)
+	if n := strings.Count(body, `name="pool"`); n != 1 || !strings.Contains(body, `name="pool" value="design"`) {
+		t.Fatalf("%d Opens of a pool; want design's only", n)
 	}
 }
 
@@ -363,7 +394,9 @@ func TestOpenShowsThePlayer(t *testing.T) {
 	store := auth.NewStore(keys, names{"t-alice": "alice"}, time.Hour)
 	hub := play.NewHub(play.Config{Key: keys.Capability, Store: store, Desktops: oneDesktop{}, Bridge: pairedBridge{},
 		TTL: time.Minute, Ceiling: time.Hour, Recheck: time.Minute, PairTimeout: time.Minute})
-	fd := &fakeDesks{view: &desks.View{User: "alice"}}
+	fd := &fakeDesks{view: &desks.View{User: "alice", Rows: []desks.Row{
+		{Namespace: "ns", Name: "alice-desk", UID: "u", Open: true, Ready: true, State: desks.State{Label: "Ready"}},
+	}}}
 	s, err := New(Config{Title: "Studio", Keys: keys, Store: store, Reviewer: names{}, Desks: fd, Hub: hub})
 	if err != nil {
 		t.Fatal(err)

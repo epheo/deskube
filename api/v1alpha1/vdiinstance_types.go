@@ -291,6 +291,15 @@ type VdiInstanceStatus struct {
 	// LastActive is when a session was last seen, or when the desktop became Ready.
 	// +optional
 	LastActive *metav1.Time `json:"lastActive,omitempty"`
+	// StopAt is when the idle stop acts: lastActive plus the idleTimeout
+	// that applies, in whole seconds, the one function the stop runs too.
+	// It counts time without a session, not without input: a session
+	// open and untouched holds it off. Absent while nothing would stop
+	// it: no timeout, a session, a desktop not running or not Ready, a
+	// pool's warm desktop no claim holds. On a Shared pool's desktop the
+	// stop gives it back. Past, the stop is under way.
+	// +optional
+	StopAt *metav1.Time `json:"stopAt,omitempty"`
 	// IdleStopped is when a desktop no claim holds was turned off: by
 	// the idle stop, or by a claim deleted while it held the desktop
 	// stopped. It stays off until a claim with running true holds it, or

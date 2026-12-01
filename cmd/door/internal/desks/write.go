@@ -87,35 +87,63 @@ func mergePatch(body map[string]any) client.Patch {
 	return client.RawPatch(types.MergePatchType, data)
 }
 
-// Claim asks pool ns/name for a desktop, in the caller's own name.
-func (d *Desks) Claim(ctx context.Context, c Caller, ns, pool string) error {
+// Claim asks pool ns/name for a desktop, in the caller's own name, and
+// returns the claim's name.
+func (d *Desks) Claim(ctx context.Context, c Caller, ns, pool string) (string, error) {
 	token, cl, err := d.as(ctx, c)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if d.poolOf(ctx, ns, pool) == nil {
-		return ErrNotYours
+		return "", ErrNotYours
 	}
 	use, err := d.may(ctx, token, cl, cachedRight, "use", "vdipools", ns, pool)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if !use {
-		return ErrNotYours
+		return "", ErrNotYours
 	}
 	claims, err := d.claimsOf(ctx, c.Username())
 	if err != nil {
-		return err
+		return "", err
 	}
 	for _, claim := range claims {
 		if claim.Namespace == ns && claim.Spec.PoolName == pool {
-			return ErrHeld{Why: "You already hold a desktop of this pool."}
+			return "", ErrHeld{Why: "You already hold a desktop of this pool."}
 		}
 	}
-	return writeErr(cl.Create(ctx, &vdiv1alpha1.VdiClaim{
+	claim := &vdiv1alpha1.VdiClaim{
 		ObjectMeta: metav1.ObjectMeta{GenerateName: pool + "-", Namespace: ns},
 		Spec:       vdiv1alpha1.VdiClaimSpec{PoolName: pool, User: c.Username()},
-	}))
+	}
+	if err := cl.Create(ctx, claim); err != nil {
+		return "", writeErr(err)
+	}
+	d.settle(ctx, ns, claim.Name, &vdiv1alpha1.VdiClaim{}, func(found bool) bool { return found })
+	return claim.Name, nil
+}
+
+// settleTime bounds a wait for the door's cache to show a write: the
+// page the person goes to next reads the cache.
+const settleTime = 3 * time.Second
+
+// settle waits until done says the cache shows ns/name as the caller
+// just wrote it, or settleTime goes by. done reads obj.
+func (d *Desks) settle(ctx context.Context, ns, name string, obj client.Object, done func(found bool) bool) {
+	ctx, cancel := context.WithTimeout(ctx, settleTime)
+	defer cancel()
+	for {
+		found, err := d.cached(ctx, ns, name, obj)
+		if err == nil && done(found) {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 // SetRunning starts or stops the caller's claim ns/name of that UID.
@@ -128,10 +156,41 @@ func (d *Desks) SetRunning(ctx context.Context, c Caller, ns, name string, uid t
 	if err != nil {
 		return err
 	}
-	return writeErr(cl.Patch(ctx, claim, mergePatch(map[string]any{
+	if err := writeErr(cl.Patch(ctx, claim, mergePatch(map[string]any{
 		"metadata": map[string]any{"uid": uid},
 		"spec":     map[string]any{"running": running},
-	})))
+	}))); err != nil {
+		return err
+	}
+	seen := &vdiv1alpha1.VdiClaim{}
+	d.settle(ctx, ns, name, seen, func(found bool) bool {
+		return !found || seen.UID != uid || ptr.Deref(seen.Spec.Running, true) == running
+	})
+	return nil
+}
+
+// LeaveLine deletes the caller's claim ns/name, of that UID, that waits
+// for a seat. Holding a desktop since the page was read, it stays: the
+// desktop and its home go by Give back alone, which says so first.
+func (d *Desks) LeaveLine(ctx context.Context, c Caller, ns, name string, uid types.UID) error {
+	token, cl, err := d.as(ctx, c)
+	if err != nil {
+		return err
+	}
+	claim, err := d.claim(ctx, c, token, cl, ns, name, uid)
+	if err != nil {
+		return err
+	}
+	if claim.Spec.PoolName == "" || claim.Status.DesktopName != "" {
+		return ErrHeld{Why: "It has a desktop now: open it, or give it back from its menu."}
+	}
+	// The version the check read: a seat given since makes it a conflict.
+	rv := claim.ResourceVersion
+	if err := writeErr(cl.Delete(ctx, claim, client.Preconditions{UID: &uid, ResourceVersion: &rv})); err != nil {
+		return err
+	}
+	d.settle(ctx, ns, name, &vdiv1alpha1.VdiClaim{}, func(found bool) bool { return !found })
+	return nil
 }
 
 // SetDesktopRunning starts or stops a desktop no pool controls through
@@ -161,10 +220,15 @@ func (d *Desks) SetDesktopRunning(ctx context.Context, c Caller, ns, name string
 			return d.SetRunning(ctx, c, ns, claim.Name, claim.UID, running)
 		}
 	}
-	return writeErr(cl.Create(ctx, &vdiv1alpha1.VdiClaim{
+	claim := &vdiv1alpha1.VdiClaim{
 		ObjectMeta: metav1.ObjectMeta{GenerateName: name + "-", Namespace: ns},
 		Spec:       vdiv1alpha1.VdiClaimSpec{DesktopName: name, User: c.Username(), Running: ptr.To(running)},
-	}))
+	}
+	if err := cl.Create(ctx, claim); err != nil {
+		return writeErr(err)
+	}
+	d.settle(ctx, ns, claim.Name, &vdiv1alpha1.VdiClaim{}, func(found bool) bool { return found })
+	return nil
 }
 
 // Restart asks DeskuBe to restart the caller's desktop ns/name, that

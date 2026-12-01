@@ -1442,6 +1442,17 @@ spec:
               sessionState:
                 description: SessionState is free or busy, from Sunshine serverinfo.
                 type: string
+              stopAt:
+                description: |-
+                  StopAt is when the idle stop acts: lastActive plus the idleTimeout
+                  that applies, in whole seconds, the one function the stop runs too.
+                  It counts time without a session, not without input: a session
+                  open and untouched holds it off. Absent while nothing would stop
+                  it: no timeout, a session, a desktop not running or not Ready, a
+                  pool's warm desktop no claim holds. On a Shared pool's desktop the
+                  stop gives it back. Past, the stop is under way.
+                format: date-time
+                type: string
               stream:
                 description: |-
                   Stream is what Sunshine logged of the session's stream, read once

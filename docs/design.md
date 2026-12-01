@@ -68,6 +68,7 @@ One desktop for one owner.
       stream:       {encoder, gpu, bitrate, width, height, fps}   Sunshine's log, once a session
       gpu:          {nvidia.com/gpu.shared: 1}   extended resources the pod requests
       lastActive:   time                         busy seen, or became Ready
+      stopAt:       time                         when the idle stop acts; absent while nothing would
       idleStopped:  time                         the idle stop of a desktop no claim holds
       pairing:      {request, clientName, phase: Pending | Paired | Failed, message, requestedAt, pairedAt}
       restart:      2026-11-28T10:00:00Z         the last vdi.desku.be/restart rolled out
@@ -1708,6 +1709,9 @@ own.
 - releaseAt and the release read one function, releaseAt, which
   returns whole seconds: the status names the very time the release
   acts on, and an unchanged one is no write.
+- stopAt and the idle stop read one function, idleStopAt, the same
+  way. It counts time without a session, as Sunshine reports one: a
+  session open and untouched holds it.
 - gpu is read from the settings the pass resolves, class and desktop,
   not from the pod: a held change shows before it rolls out.
 - sessionSince is set by the first pass that reads busy. Sunshine
@@ -1909,6 +1913,13 @@ The door reads as its own account and shows as the person.
   the namespace. On `use` alone the Claim button led to RBAC's 403.
 - Of a pool the door shows what a claim needs: name, assignment,
   closed, ready. The person holds `use`, not `get`.
+- Its free seats only where the rules also say get, by name: a count
+  is the pool's status, its readers' alone. No review more.
+- Every time a tile shows comes from the object the tile shows, as the
+  door read it: the desktop's stopAt, sessionSince and lastActive, the
+  claim's releaseAt and position. A start's steps: the claim's
+  creation and lastUsed, the desktop's PodReady and Ready transitions.
+  Never Events: those would be a list as the person.
 - The reader role has list and watch, no get: the cache serves every
   read. `TestDoorRoles` holds both roles' rules.
 
@@ -1928,11 +1939,43 @@ none. RBAC and the policies of `config/policy` decide, as for `oc`.
   would wait and end the session running when it goes in.
 - Give back: a delete with the claim's uid as precondition. Pools only:
   a declared desktop's claim frees nothing.
+- Leave the line: the same delete, also on the resourceVersion the
+  check read, of a claim that holds no desktop. A seat given since is
+  a conflict: Leave the line never deletes a desktop.
+- Open: Claim on an offer, Start on a stopped desktop, then the start's
+  page; on a Ready one, the player.
+- After Claim, Start, Stop and Leave the line the door waits, up to 3
+  seconds, for its cache to show the write: the next page reads it.
 - A refusal shows the apiserver's message: the request was the
   person's, so is its answer. A token refused, 401, signs them out.
 - The envtest suite runs the operator and the shipped policies, and
   signs people in with tokens through SelfSubjectReview, beside the door's
   account, holding the door's roles alone.
+
+### Pages
+
+- One Open per tile; Restart, Stop, Give back and its own window in
+  the tile's menu. A `details` element: no script needed to open it.
+- A start's page lists what status says, and times each step by what
+  status dates. Kubernetes reports no image pull progress: no bar, no
+  estimate.
+- Times go to the page in UTC, in `time` elements; the script says
+  them in the browser's zone.
+- The player's controls float over the frame. The frame's events never
+  reach the page, so the controls answer the door's own elements: the
+  controls themselves, and a handle at the top edge.
+- Full screen holds the stage, not the frame: the controls float over
+  it there too, and the frame needs no fullscreen permission.
+  `navigator.keyboard.lock()` where the browser has it.
+- The link drops when the door's own calls get no answer from it. The
+  page cannot see into its sandboxed frame, and the frame posts it
+  nothing: no link quality to show.
+- Its own window is a named pop-up per desktop; the installed app, a
+  web manifest. Both are the door's origin: the same cookie and checks.
+- The manifest is served to anyone: a browser fetches it with no
+  cookie. It names the door's title, as the sign-in page does.
+- CSP gains `manifest-src 'self'` alone: no inline script or style, no
+  other origin.
 
 ### Sessions
 

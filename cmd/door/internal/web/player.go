@@ -33,6 +33,8 @@ type playerPage struct {
 	Status play.Status
 	// Card is the desktop's row, for the acts the player offers too.
 	Card *card
+	// Window names the desktop's own window.
+	Window string
 }
 
 func (s *Server) player(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
@@ -50,6 +52,10 @@ func (s *Server) player(w http.ResponseWriter, r *http.Request, sess *auth.Sessi
 		}
 	} else {
 		return
+	}
+	p.Window = windowName(desks.Row{Namespace: st.Namespace, Name: st.Desktop})
+	if p.Card != nil {
+		p.Window = p.Card.Window
 	}
 	s.render(w, http.StatusOK, "player.html", p)
 }

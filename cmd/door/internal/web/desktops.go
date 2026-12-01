@@ -17,8 +17,14 @@ limitations under the License.
 package web
 
 import (
+	"cmp"
+	"hash/fnv"
 	"net/http"
 	"net/url"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
 
 	"k8s.io/apimachinery/pkg/types"
 
@@ -30,19 +36,50 @@ import (
 // card is a row as the page lays it out, its forms' fields in hand.
 type card struct {
 	desks.Row
-	Title  string
-	Sub    string
+	Title string
+	Sub   string
+	tile
 	Fields map[string]string
 	// ConfirmRestart and ConfirmGiveBack open the page that says what
 	// the act ends or deletes.
 	ConfirmRestart  string
 	ConfirmGiveBack string
+	// Starting is the row's start: its steps, or what to send an admin.
+	Starting string
+	// Window names the row's own window, one per desktop.
+	Window string
+	// Soon is an idle stop soonBefore away or less.
+	Soon bool
 }
 
 type offerCard struct {
 	desks.Offer
 	Sub string
+	tile
+	Body string
 }
+
+// tile is what every tile draws: a monogram, a pill, what the filter
+// matches, and lines of what happens when.
+type tile struct {
+	Mono     string
+	MonoTone string
+	Find     string
+	Pill     desks.State
+	Lines    []line
+}
+
+// line is a tile's sentence, a time in it when At is set: the page
+// shows it in the browser's own zone.
+type line struct {
+	Tone  string
+	Text  string
+	At    time.Time
+	After string
+}
+
+// soonBefore is how long before an idle stop its tile warns.
+const soonBefore = 5 * time.Minute
 
 type desktopsPage struct {
 	frame
@@ -72,15 +109,9 @@ func desktopPath(ns, name string) string {
 	return "/desktops/" + url.PathEscape(ns) + "/" + url.PathEscape(name)
 }
 
-func assignmentWords(a vdiv1alpha1.PoolAssignment) string {
-	if a == vdiv1alpha1.AssignmentShared {
-		return "Shared: any free desktop, deleted with its files when you leave."
-	}
-	return "Personal: the desktop and its files stay yours until you give it back."
-}
-
 func (s *Server) cards(v *desks.View, manyNS, one bool) desktopsPage {
 	p := desktopsPage{One: one}
+	now := time.Now()
 	for _, row := range v.Rows {
 		c := card{Row: row, Title: row.Name, Fields: map[string]string{"ns": row.Namespace}}
 		if one {
@@ -88,16 +119,23 @@ func (s *Server) cards(v *desks.View, manyNS, one bool) desktopsPage {
 		}
 		switch {
 		case row.Pool != "":
-			c.Sub = "Pool " + row.Pool + ". " + assignmentWords(row.Assignment)
+			c.Sub = poolWords(row.Pool, row.Assignment)
 		default:
-			c.Sub = "Declared for you."
+			c.Sub = "Declared for you"
 		}
 		if c.Title == "" {
 			c.Title = "A desktop of " + row.Pool
 		}
 		if manyNS {
-			c.Sub += " In " + row.Namespace + "."
+			c.Sub += ", in " + row.Namespace
 		}
+		c.tile = tileOf(cmp.Or(row.Name, row.Pool), row.Pool, row.State)
+		if row.Problem != "" {
+			c.Pill, c.MonoTone = desks.State{Label: "Cannot start", Tone: desks.ToneDanger}, desks.ToneDanger
+		}
+		c.Lines, c.Soon = linesOf(row, now)
+		c.Starting = startingURL(row)
+		c.Window = windowName(row)
 		if row.Name != "" {
 			c.Fields["name"] = row.Name
 		}
@@ -115,21 +153,154 @@ func (s *Server) cards(v *desks.View, manyNS, one bool) desktopsPage {
 			q.Set("act", actRestart)
 			c.ConfirmRestart = "/desktops/confirm?" + q.Encode()
 		}
-		if row.GiveBack {
+		// In line, Leave the line is its give back.
+		if row.GiveBack && !row.Line {
 			q.Set("act", actGiveBack)
 			c.ConfirmGiveBack = "/desktops/confirm?" + q.Encode()
 		}
 		p.Cards = append(p.Cards, c)
 	}
 	for _, o := range v.Offers {
-		oc := offerCard{Offer: o, Sub: assignmentWords(o.Assignment)}
+		oc := offerCard{Offer: o, Sub: poolWords(o.Name, o.Assignment)}
 		if manyNS {
-			oc.Sub += " In " + o.Namespace + "."
+			oc.Sub += ", in " + o.Namespace
+		}
+		oc.tile = tileOf(o.Name, o.Name, o.State)
+		oc.Body = offerWords(o)
+		switch {
+		case o.Closed:
+			oc.Pill = desks.State{Label: "Closed", Tone: desks.ToneNeutral}
+		// The count is the pool's status: only its readers see it.
+		case o.Counted && o.State.Label == string(vdiv1alpha1.PhaseReady) && o.Free > 0:
+			oc.Pill = desks.State{Label: seats(o.Free) + " free", Tone: desks.ToneInfo}
+		case o.Counted && o.State.Label == string(vdiv1alpha1.PhaseReady):
+			oc.Pill = desks.State{Label: "No seat free", Tone: desks.ToneWarn}
+			oc.Body = "Every seat is taken: Open puts you in line, and it starts for you when one frees up."
 		}
 		p.Offers = append(p.Offers, oc)
 	}
 	p.Empty = len(p.Cards) == 0 && len(p.Offers) == 0
 	return p
+}
+
+func poolWords(pool string, a vdiv1alpha1.PoolAssignment) string {
+	if a == "" {
+		return "Pool " + pool
+	}
+	return "Pool " + pool + ", " + string(a)
+}
+
+func seats(n int32) string {
+	if n == 1 {
+		return "1 seat"
+	}
+	return strconv.Itoa(int(n)) + " seats"
+}
+
+func offerWords(o desks.Offer) string {
+	switch {
+	case o.Hint != "":
+		return o.Hint
+	case o.Assignment == vdiv1alpha1.AssignmentShared:
+		return "Open takes any free desktop for you and starts it. It is deleted with its files when you leave."
+	}
+	return "Open takes a desktop for you and starts it. It stays yours, with its files, until you give it back."
+}
+
+// monoTones color monograms: a name picks one, the same each time.
+var monoTones = []string{"m0", "m1", "m2", "m3"}
+
+func tileOf(title, pool string, st desks.State) tile {
+	t := tile{Pill: st, Find: strings.ToLower(title + " " + pool)}
+	var letters []rune
+	for _, r := range title {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			letters = append(letters, r)
+		}
+		if len(letters) == 2 {
+			break
+		}
+	}
+	if len(letters) > 0 {
+		letters[0] = unicode.ToUpper(letters[0])
+	}
+	t.Mono = string(letters)
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(title))
+	t.MonoTone = monoTones[h.Sum32()%uint32(len(monoTones))]
+	return t
+}
+
+// linesOf says what the row does next and when: its session, its idle
+// stop, its pool's release. Each time is its own object's status.
+func linesOf(row desks.Row, now time.Time) ([]line, bool) {
+	var out []line
+	switch {
+	case !row.SessionSince.IsZero():
+		out = append(out, line{Text: "In session since ", At: row.SessionSince, After: "."})
+	case !row.FreeSince.IsZero():
+		out = append(out, line{Text: "No session since ", At: row.FreeSince, After: "."})
+	case row.Hint != "":
+		out = append(out, line{Text: row.Hint})
+	}
+	soon := false
+	if at := row.StopAt; !at.IsZero() {
+		left := at.Sub(now)
+		soon = left <= soonBefore
+		l := line{Tone: desks.ToneInfo, At: at}
+		if soon {
+			l.Tone = desks.ToneWarn
+		}
+		switch {
+		case left <= 0 && row.IdleGivesBack:
+			l = line{Tone: desks.ToneWarn, Text: "Going back to its pool now, nobody in it: its files are deleted."}
+		case left <= 0:
+			l = line{Tone: desks.ToneWarn, Text: "Stopping now, nobody in it. Its files stay."}
+		case soon && row.IdleGivesBack:
+			l.Text, l.After = "Goes back to its pool at ", ", "+minutes(left)+", and its files are deleted. Open keeps it."
+		case soon:
+			l.Text, l.After = "Stops at ", ", "+minutes(left)+". Open keeps it running. Its files stay."
+		case row.IdleGivesBack:
+			l.Text, l.After = "Goes back to its pool at ", " if nobody opens it, and its files are deleted."
+		default:
+			l.Text, l.After = "Stops at ", " if nobody opens it. Its files stay."
+		}
+		out = append(out, l)
+	}
+	if row.Claim != nil && !row.Claim.ReleaseAt.IsZero() {
+		at := row.Claim.ReleaseAt
+		l := line{Tone: desks.ToneWarn, Text: "Given back at ", At: at,
+			After: ": the desktop and its files are deleted. Open it before then to keep it."}
+		if !at.After(now) {
+			l = line{Tone: desks.ToneWarn, Text: "Given back now, nobody in it: the desktop and its files are deleted."}
+		}
+		out = append(out, l)
+	}
+	return out, soon
+}
+
+// startingURL is the row's start page: by its claim on a pool, whose
+// desktop may have no name yet, else by its desktop.
+func startingURL(row desks.Row) string {
+	q := url.Values{"ns": {row.Namespace}}
+	switch {
+	case row.Pool != "" && row.Claim != nil:
+		q.Set("claim", row.Claim.Name)
+	case row.Name != "":
+		q.Set("name", row.Name)
+	default:
+		return ""
+	}
+	return startingPath + "?" + q.Encode()
+}
+
+// windowName is the row's own window: Open in its own window reuses it.
+func windowName(row desks.Row) string {
+	key := row.Name
+	if row.Pool != "" && row.Claim != nil {
+		key = row.Claim.Name
+	}
+	return "desk-" + row.Namespace + "-" + key
 }
 
 // view is the person's list, or with at their desktop at alone. The
@@ -197,20 +368,20 @@ func (s *Server) manyNamespaces(v *desks.View) bool {
 // saids are what the page says after an act: fixed words, and no name
 // a link could choose.
 var saids = map[string]string{
-	actClaim:    "You asked a pool for a desktop.",
 	actStart:    "Start requested.",
 	actStop:     "Stop requested.",
 	actRestart:  "Restart requested.",
 	actGiveBack: "Given back.",
+	actLeave:    "You left the line.",
 }
 
 // Acts, as their routes and confirm pages name them.
 const (
-	actClaim    = "claim"
 	actStart    = "start"
 	actStop     = "stop"
 	actRestart  = "restart"
 	actGiveBack = "giveback"
+	actLeave    = "leave"
 	actOpen     = "open"
 	verbGive    = "Give back"
 )
@@ -319,7 +490,7 @@ func (s *Server) confirm(w http.ResponseWriter, r *http.Request, sess *auth.Sess
 }
 
 // act runs one of a person's acts, as them, and goes back to their
-// desktops; open goes to the player.
+// desktops; open goes to the player, or to the start first.
 func (s *Server) act(w http.ResponseWriter, r *http.Request, sess *auth.Session) {
 	ctx := r.Context()
 	ns, name := r.PostFormValue("ns"), r.PostFormValue("name")
@@ -327,8 +498,8 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request, sess *auth.Session)
 	claim, claimUID := r.PostFormValue("claim"), types.UID(r.PostFormValue("claimuid"))
 	var err error
 	switch act := r.PathValue("act"); act {
-	case actClaim:
-		err = s.cfg.Desks.Claim(ctx, sess, ns, r.PostFormValue("pool"))
+	case actLeave:
+		err = s.cfg.Desks.LeaveLine(ctx, sess, ns, claim, claimUID)
 	case actStart, actStop:
 		running := act == actStart
 		if claim != "" {
@@ -341,11 +512,8 @@ func (s *Server) act(w http.ResponseWriter, r *http.Request, sess *auth.Session)
 	case actGiveBack:
 		err = s.cfg.Desks.GiveBack(ctx, sess, ns, claim, claimUID)
 	case actOpen:
-		var id string
-		if id, err = s.cfg.Hub.Open(ctx, sess, ns, name); err == nil {
-			http.Redirect(w, r, "/player/"+id, http.StatusSeeOther)
-			return
-		}
+		s.open(w, r, sess)
+		return
 	default:
 		http.NotFound(w, r)
 		return

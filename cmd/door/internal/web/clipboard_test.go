@@ -391,7 +391,7 @@ func TestPlayerOffersClipboardWhenOn(t *testing.T) {
 	r := newClipRig(t)
 	for _, on := range []bool{false, true} {
 		r.desks.view.Rows = []desks.Row{{
-			Namespace: "ns", Name: "alice-desk", UID: "u", Open: true, Clipboard: on, State: desks.State{Label: "Ready"},
+			Namespace: "ns", Name: "alice-desk", UID: "u", Open: true, Ready: true, Clipboard: on, State: desks.State{Label: "Ready"},
 		}}
 		res, _ := r.rig.do(t, http.MethodPost, "/desktops/open", r.srv.URL, url.Values{
 			"csrf": {r.store.CSRF(r.sess)}, "ns": {"ns"}, "name": {"alice-desk"},

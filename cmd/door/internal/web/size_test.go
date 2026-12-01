@@ -142,7 +142,7 @@ func newSizeRig(t *testing.T) *sizeRig {
 		TTL: time.Minute, Ceiling: time.Hour, Recheck: time.Minute, PairTimeout: time.Minute,
 	})
 	fd := &fakeDesks{view: &desks.View{User: "alice", Rows: []desks.Row{{
-		Namespace: "ns", Name: "alice-desk", UID: "u", Open: true, State: desks.State{Label: "Ready"},
+		Namespace: "ns", Name: "alice-desk", UID: "u", Open: true, Ready: true, State: desks.State{Label: "Ready"},
 	}}}}
 	s, err := New(Config{Title: "Studio", Keys: keys, Store: store, Reviewer: reviewer, Desks: fd, Hub: hub, Paste: true})
 	if err != nil {
@@ -323,8 +323,9 @@ func TestBrowserPlayerFollowsTheWindow(t *testing.T) {
 	got := settled(2)
 	first := frameSize()
 	asked(got, first)
-	if first == "1000x700" || !strings.HasPrefix(first, "1000x") {
-		t.Fatalf("the frame is %s: the bar above it is gone, or its width", first)
+	// The controls float over the stream: the frame takes the window.
+	if first != "1000x700" {
+		t.Fatalf("the frame is %s; want the window's 1000x700", first)
 	}
 	if allow := c.Eval(t, `document.getElementById('screen').allow`); strings.Contains(allow, "fullscreen") {
 		t.Errorf("the frame may go full screen on its own: allow %q", allow)
@@ -371,27 +372,34 @@ func TestBrowserPlayerFollowsTheWindow(t *testing.T) {
 		t.Errorf("once loaded, the player still says %q", text)
 	}
 
-	// The door's Full screen button, in and out: each follows, and the
-	// reload keeps the frame full screen.
+	// The door's Full screen button holds the stage, controls and all, and
+	// says which keys reach the desktop. Headless, full screen is the
+	// window's size: a size taken in it is followed, and the reload keeps
+	// the stage full screen. Left alone, the controls stepped aside: the
+	// top edge brings them back.
+	c.Call(t, "Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": 1200, "y": 8}, nil)
+	time.Sleep(400 * time.Millisecond)
 	c.Click(t, "#fullscreen")
-	full := windowed
-	for deadline := time.Now().Add(5 * time.Second); full == windowed; full = frameSize() {
+	held := func() string {
+		return c.Eval(t, `String(document.fullscreenElement && document.fullscreenElement.id)`)
+	}
+	for deadline := time.Now().Add(5 * time.Second); held() != "stage"; {
 		if time.Now().After(deadline) {
-			t.Fatalf("full screen left the frame at %s", full)
+			t.Fatalf("full screen holds %q", held())
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if held := c.Eval(t, `document.fullscreenElement && document.fullscreenElement.id`); held != "screen" {
-		t.Fatalf("full screen holds %q", held)
-	}
+	// Chromium has Keyboard Lock: Esc is held to leave.
+	c.Until(t, "Hold Esc to leave full screen.")
+	metrics(1600, 900, 2)
+	full := frameSize()
 	events += 2
 	asked(settled(events), full)
-	if held := c.Eval(t, `document.fullscreenElement && document.fullscreenElement.id`); held != "screen" {
-		t.Errorf("after the reload, full screen holds %q", held)
+	if got := held(); got != "stage" {
+		t.Errorf("after the reload, full screen holds %q", got)
 	}
 	c.Await(t, `document.exitFullscreen().then(() => 'out')`)
-	events += 2
-	asked(settled(events), windowed)
+	settled(events)
 	t.Logf("first %s, windowed %s, full screen %s", first, windowed, full)
 
 	r.bridge.mu.Lock()

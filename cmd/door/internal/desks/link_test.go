@@ -97,7 +97,7 @@ func TestBrowserDesktopLink(t *testing.T) {
 	if got := c.Eval(t, "document.querySelector('h1').textContent"); got != "alice-link" {
 		t.Errorf("the page is headed %q", got)
 	}
-	cards := c.Eval(t, `Array.from(document.querySelectorAll('section.card')).map((s) => s.getAttribute('aria-label')).join(',')`)
+	cards := c.Eval(t, `Array.from(document.querySelectorAll('section.tile')).map((s) => s.getAttribute('aria-label')).join(',')`)
 	if cards != "alice-link" {
 		t.Errorf("the page shows %q; want alice-link alone", cards)
 	}
@@ -113,9 +113,10 @@ func TestBrowserDesktopLink(t *testing.T) {
 	if err := admin.Status().Update(ctx, v); err != nil {
 		t.Fatal(err)
 	}
+	// Its one Open stays: it starts the desktop first.
 	c.Until(t, "Stopped")
-	if got := c.Eval(t, `!!document.querySelector('form[action="/desktops/open"]')`); got != "false" {
-		t.Error("a stopped desktop still offers Open")
+	if got := c.Eval(t, `!!document.querySelector('form[action="/desktops/open"]')`); got != "true" {
+		t.Error("a stopped desktop offers no Open")
 	}
 
 	var answers []struct{ Status, Body string }
