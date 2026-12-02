@@ -48,6 +48,11 @@ var headers = map[string]string{
 // the person's session, and registers no service worker. No
 // allow-same-origin, no allow-top-navigation, no
 // allow-popups-to-escape-sandbox.
+// allow-pointer-lock lets games capture the mouse: the client locks it
+// only on its own "Lock Mouse", a click in the frame, and the browser
+// lets the person take it back with Esc. It hides the cursor and sends
+// relative motion, nothing more: no navigation, storage or origin comes
+// with it.
 //
 // The sources confine what the page fetches, and so what it could send
 // away, to the door. They name the origin: 'self' in an opaque-origin
@@ -61,7 +66,8 @@ func csp(origin string) string {
 	if !ok {
 		page, socket = "'none'", ""
 	}
-	return "sandbox allow-scripts; default-src " + page + "; connect-src " + strings.TrimSpace(page+" "+socket) +
+	return "sandbox allow-scripts allow-pointer-lock; default-src " + page +
+		"; connect-src " + strings.TrimSpace(page+" "+socket) +
 		"; script-src " + page + " 'wasm-unsafe-eval'; style-src " + page + " 'unsafe-inline'; frame-ancestors 'self'"
 }
 

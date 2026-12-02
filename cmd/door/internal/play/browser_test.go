@@ -129,3 +129,51 @@ func jsonString(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+// lock asks for the pointer on a click, as the client's "Lock Mouse"
+// does, and says what the browser answered.
+const lock = `const input = document.getElementById("input");
+document.addEventListener("pointerlockchange", () => {
+  document.body.dataset.said = document.pointerLockElement === input ? "locked" : "released";
+});
+document.addEventListener("pointerlockerror", () => { document.body.dataset.said = "refused"; });
+input.addEventListener("mousedown", async () => {
+  try { await input.requestPointerLock({ unadjustedMovement: true }); }
+  catch (e) {
+    if (e.name !== "NotSupportedError") { document.body.dataset.said = "refused " + e.name; return; }
+    try { await input.requestPointerLock(); } catch (e2) { document.body.dataset.said = "refused " + e2.name; }
+  }
+});
+`
+
+// The bridge's page, as the door serves it, may lock the pointer on a
+// click in it: games capture the mouse.
+func TestBrowserPlayPageLocksThePointer(t *testing.T) {
+	r := newRig(t, time.Minute)
+	_, src := r.open(t)
+	r.backend.mu.Lock()
+	r.backend.files = map[string]string{
+		"page.html": `<!doctype html><html><head><script src="config.js"></script></head>` +
+			`<body><div id="input" style="position:fixed;inset:0"></div><script src="lock.js"></script></body></html>`,
+		"lock.js": lock,
+	}
+	r.backend.mu.Unlock()
+	c := browsertest.Start(t)
+	c.Call(t, "Page.navigate", map[string]any{"url": r.door.URL + src + "page.html"}, nil)
+	deadline := time.Now().Add(15 * time.Second)
+	for c.Eval(t, "document.readyState === 'complete' && !!document.getElementById('input')") != "true" {
+		if time.Now().After(deadline) {
+			t.Fatal("the page never loaded")
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	c.Click(t, "#input")
+	said := ""
+	for deadline = time.Now().Add(5 * time.Second); said == "" && time.Now().Before(deadline); {
+		said = c.Eval(t, "document.body.dataset.said || ''")
+		time.Sleep(100 * time.Millisecond)
+	}
+	if said != "locked" {
+		t.Errorf("the page's pointer lock: %q; want locked", said)
+	}
+}

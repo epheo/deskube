@@ -44,7 +44,7 @@ import (
 // wantCSP is /play's policy for a door at origin, written out.
 func wantCSP(origin string) string {
 	ws := "ws" + strings.TrimPrefix(origin, "http")
-	return "sandbox allow-scripts; default-src " + origin + "; connect-src " + origin + " " + ws +
+	return "sandbox allow-scripts allow-pointer-lock; default-src " + origin + "; connect-src " + origin + " " + ws +
 		"; script-src " + origin + " 'wasm-unsafe-eval'; style-src " + origin + " 'unsafe-inline'; frame-ancestors 'self'"
 }
 

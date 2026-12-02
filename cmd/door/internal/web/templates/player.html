@@ -3,7 +3,7 @@
 <body data-page="player" data-grant="{{.ID}}" data-ns="{{.Status.Namespace}}" data-desktop="{{.Status.Desktop}}" data-window="{{.Window}}" class="playing">
 <div class="banner warn" id="again" role="status" hidden>Your sign-in ends <span id="ends"></span>. <a href="/signin?popup=1" data-popup>Sign in again</a> to keep this desktop open.</div>
 <main class="stage" id="stage">
-  <iframe id="screen" title="{{.Status.Desktop}}" sandbox="allow-scripts" allow="autoplay; gamepad" referrerpolicy="no-referrer" hidden></iframe>
+  <iframe id="screen" title="{{.Status.Desktop}}" sandbox="allow-scripts allow-pointer-lock" allow="autoplay; gamepad" referrerpolicy="no-referrer" hidden></iframe>
   <div class="note" id="note">
     <p id="note-text">{{if eq .Status.State "pairing"}}Connecting this browser to {{.Status.Desktop}}.{{else if eq .Status.State "ended"}}{{.Status.Reason}}{{else}}Opening {{.Status.Desktop}}.{{end}}</p>
     <p class="dim" id="note-took"></p>
@@ -58,9 +58,11 @@
     <p class="hint-head" data-lock>Your keys go to {{.Status.Desktop}}</p>
     <p data-lock><kbd>Super</kbd> <kbd>Alt</kbd>+<kbd>Tab</kbd> <kbd>Ctrl</kbd>+<kbd>W</kbd> and every other key reach the desktop.</p>
     <p data-lock>Hold <kbd>Esc</kbd> to leave full screen. Move the pointer to the top edge for the controls.</p>
+    <p data-lock>Lock Mouse, in the stream's side panel, captures the mouse for games. Holding <kbd>Esc</kbd> gives it back, and leaves full screen.</p>
     <p class="hint-head" data-nolock>Full screen</p>
     <p data-nolock><kbd>Ctrl</kbd>+<kbd>W</kbd> stays the browser's and closes this tab. <kbd>Super</kbd> and <kbd>Alt</kbd>+<kbd>Tab</kbd> stay your computer's. Chromium browsers give them to the desktop.</p>
     <p data-nolock>Press <kbd>Esc</kbd> to leave full screen. Move the pointer to the top edge for the controls.</p>
+    <p data-nolock>Lock Mouse, in the stream's side panel, captures the mouse for games. <kbd>Esc</kbd> gives it back.</p>
   </div>
 </main>
 </body>

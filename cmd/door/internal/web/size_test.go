@@ -53,6 +53,8 @@ type sizeBridge struct {
 	err    error
 	// hold, when set, keeps a close waiting until it closes.
 	hold chan struct{}
+	// files, when set, replace the frame's page and add its scripts.
+	files map[string]string
 }
 
 func (b *sizeBridge) Target(context.Context, *vdiv1alpha1.VdiInstance) (*url.URL, error) {
@@ -92,7 +94,18 @@ func (b *sizeBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	switch path.Base(r.URL.Path) {
+	name := path.Base(r.URL.Path)
+	if f, ok := b.files[name]; ok {
+		if name == "stream.html" {
+			b.log = append(b.log, "load "+r.URL.RawQuery)
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		} else {
+			w.Header().Set("Content-Type", "text/javascript")
+		}
+		_, _ = io.WriteString(w, f)
+		return
+	}
+	switch name {
 	case "stream.html":
 		b.log = append(b.log, "load "+r.URL.RawQuery)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
