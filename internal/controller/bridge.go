@@ -120,14 +120,19 @@ func fillBridge(c *corev1.Container, image string) {
 	c.Ports = []corev1.ContainerPort{
 		{Name: bridgeName, ContainerPort: vdiv1alpha1.BridgePort, Protocol: corev1.ProtocolTCP},
 	}
-	// Measured with podman, 1920x1080 at 60 fps over its WebSocket: 1.7 to
-	// 2.2 % of one CPU, 18 MiB resident at most. No CPU limit: a
-	// throttled stream stutters.
+	// Measured on OpenShift, 1920x1080 at 60 fps of scrolling noise over
+	// its WebSocket, software encoded: 29m at the page's default 10 Mbit/s,
+	// 62m at 100, whose worst 100 ms took 104m; 5.5 MiB at most.
+	// The limit is five times that worst slice: a GPU encoder pushes more
+	// bytes, and a throttled stream stutters. A quota on limits.cpu, and
+	// Kata sizing its VM, need one.
 	c.Resources = corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
-			corev1.ResourceCPU: resource.MustParse("25m"), corev1.ResourceMemory: resource.MustParse("32Mi"),
+			corev1.ResourceCPU: resource.MustParse("50m"), corev1.ResourceMemory: resource.MustParse("32Mi"),
 		},
-		Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("128Mi"),
+		},
 	}
 	c.VolumeMounts = []corev1.VolumeMount{{Name: bridgeName, MountPath: bridgeStatePath}}
 	c.SecurityContext = &corev1.SecurityContext{
