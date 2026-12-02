@@ -1367,6 +1367,16 @@ spec:
                   pod requests: its own resources, else its class's. Each request,
                   else its limit. Absent when it requests none.
                 type: object
+              homeSize:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  HomeSize is the home's size as its claim is bound, else as asked
+                  until bound: what billing counts as storage, running or not.
+                  Absent while it has no home.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
               idleStopped:
                 description: |-
                   IdleStopped is when a desktop no claim holds was turned off: by
@@ -1431,6 +1441,14 @@ spec:
                   Restart is the last vdi.desku.be/restart annotation the operator
                   rolled out, once the Deployment's pod template carries it. While
                   the annotation holds another value, its restart is still to come.
+                type: string
+              runningSince:
+                description: |-
+                  RunningSince is when the desktop's current pod was scheduled to a
+                  node, its requests held there from then: what billing counts as
+                  running. Absent while no pod of it is scheduled. A new pod, after a
+                  restart or a stop and start, sets it anew.
+                format: date-time
                 type: string
               sessionSince:
                 description: |-

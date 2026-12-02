@@ -702,6 +702,15 @@ func (in *VdiInstanceStatus) DeepCopyInto(out *VdiInstanceStatus) {
 			(*out)[key] = val.DeepCopy()
 		}
 	}
+	if in.RunningSince != nil {
+		in, out := &in.RunningSince, &out.RunningSince
+		*out = (*in).DeepCopy()
+	}
+	if in.HomeSize != nil {
+		in, out := &in.HomeSize, &out.HomeSize
+		x := (*in).DeepCopy()
+		*out = &x
+	}
 	if in.LastActive != nil {
 		in, out := &in.LastActive, &out.LastActive
 		*out = (*in).DeepCopy()

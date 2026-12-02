@@ -288,6 +288,17 @@ type VdiInstanceStatus struct {
 	// else its limit. Absent when it requests none.
 	// +optional
 	GPU corev1.ResourceList `json:"gpu,omitempty"`
+	// RunningSince is when the desktop's current pod was scheduled to a
+	// node, its requests held there from then: what billing counts as
+	// running. Absent while no pod of it is scheduled. A new pod, after a
+	// restart or a stop and start, sets it anew.
+	// +optional
+	RunningSince *metav1.Time `json:"runningSince,omitempty"`
+	// HomeSize is the home's size as its claim is bound, else as asked
+	// until bound: what billing counts as storage, running or not.
+	// Absent while it has no home.
+	// +optional
+	HomeSize *resource.Quantity `json:"homeSize,omitempty"`
 	// LastActive is when a session was last seen, or when the desktop became Ready.
 	// +optional
 	LastActive *metav1.Time `json:"lastActive,omitempty"`

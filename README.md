@@ -1789,6 +1789,7 @@ empty otherwise.
 `status.sessionSince`, `status.stream` and `status.gpu`: see Watching
 desktops.
 `status.stopAt` is when the idle stop acts: see Watching desktops.
+`status.runningSince` and `status.homeSize`: see Billing.
 `status.idleStopped` is when the idle stop turned off a desktop no
 claim holds.
 `status.pairing` is the owner's last pairing request: its name and
@@ -1848,10 +1849,65 @@ the person who looks. Each sits on an object its viewers read already.
   running or not Ready, a pool's warm desktop. Past, the stop is under
   way.
 
-No Prometheus metrics yet: a namespace's series reach whoever reads
-its metrics, `cluster-monitoring-view` included, who may not read its
-desktops. They wait until a series tells nobody more than the objects
-do.
+The manager serves no Prometheus metrics of desktops: a namespace's
+series reach whoever reads its metrics, `cluster-monitoring-view`
+included, who may not read its desktops. They wait until a series
+tells nobody more than the objects do. Billing reads status through a
+kube-state-metrics of the provider's own, see Billing.
+
+## Billing
+
+What an hourly billing run counts, all in a desktop's status and spec,
+read by whoever reads the desktop:
+
+- `status.runningSince`: when the desktop's current pod was scheduled
+  to a node, which holds its requests from then. Absent while no pod
+  of it is. A new pod, after a restart or a stop and start, sets it
+  anew: count the time it is present, not the time since.
+- `status.gpu`: the GPUs or shares of one its pod requests.
+- `status.homeSize`: the home's size as bound, else as asked. Billed
+  while the desktop exists, running or not.
+- `spec.className` and the `vdi.desku.be/pool` label: what to price
+  it as. A desktop made from an image alone names no class: a provider
+  either prices "no class", or refuses such desktops in its project
+  namespaces.
+
+`config/samples/kube-state-metrics/vdiinstance-billing.yaml` gives
+kube-state-metrics, with `--custom-resource-state-config-file`, these
+series, each by namespace and name:
+
+| Series | From |
+|---|---|
+| `deskube_vdiinstance_info{class,pool}` | spec.className, the pool label |
+| `deskube_vdiinstance_phase{phase}` | status.phase, 1 for the one it is in |
+| `deskube_vdiinstance_running_since_seconds` | status.runningSince, Unix seconds |
+| `deskube_vdiinstance_gpu_requests{resource}` | status.gpu, one per resource |
+| `deskube_vdiinstance_home_bytes` | status.homeSize |
+
+- kube-state-metrics needs list and watch on `vdiinstances` and on
+  `customresourcedefinitions`.
+- No owner in any series: projects are billed, and the namespace says
+  which. A person's name stays out of staff metrics.
+- Whoever may scrape that kube-state-metrics reads every desktop's
+  status: keep it to staff.
+- Checked with kube-state-metrics v2.19.1, every series as above.
+
+An hour's counts, with a 1 minute resolution, to start from:
+
+    # seat hours, by namespace and class
+    sum by (namespace, class) (
+      count_over_time(deskube_vdiinstance_running_since_seconds[1h:1m])
+      * on (namespace, name) group_left (class) deskube_vdiinstance_info
+    ) / 60
+    # GPU share hours, by namespace and resource
+    sum by (namespace, resource) (sum_over_time(
+      (deskube_vdiinstance_gpu_requests
+        and on (namespace, name) deskube_vdiinstance_running_since_seconds)[1h:1m]
+    )) / 60
+    # home GiB hours, by namespace
+    sum by (namespace) (sum_over_time(deskube_vdiinstance_home_bytes[1h:1m])) / 60 / 2^30
+
+The queries are not run here: no Prometheus took part in the check.
 
 ## Exposure
 

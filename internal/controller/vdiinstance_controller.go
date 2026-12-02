@@ -549,7 +549,11 @@ func (r *VdiInstanceReconciler) ensureHome(
 		}
 		return controllerutil.SetControllerReference(vdi, pvc, r.Scheme)
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	vdi.Status.HomeSize = homeSize(pvc)
+	return nil
 }
 
 var errNoSandboxSCCRole = errors.New("does not exist: the desktop starts once it does")
@@ -1086,6 +1090,7 @@ func (r *VdiInstanceReconciler) updateStatus(
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	vdi.Status.RunningSince = scheduledAt(pod)
 	// The readiness probe is Sunshine answering, so a ready pod streams.
 	podReady := dep.Status.ReadyReplicas > 0
 	refused := podRefused(ctx, vdi, dep, podReady, running)
