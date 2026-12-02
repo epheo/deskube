@@ -99,6 +99,11 @@ func main() {
 		"ClusterRole a pool binds its subjects to for the claim verbs, and a declared desktop its owner. "+
 			"The manager needs bind on it by name: "+
 			"deployed under another name prefix, change both this and that rule.")
+	var sandboxSCCRole string
+	flag.StringVar(&sandboxSCCRole, "sandbox-scc-role", "",
+		"ClusterRole granting use of the SCC that desktops with nestedSandboxes run under, bound to each one's "+
+			"own service account. Empty: OpenShift's "+controller.NestedSCCRole+", where it exists. "+
+			"Named, it must exist, and the manager needs get and bind on it by name: add it to that rule.")
 	var bridgeImage string
 	flag.StringVar(&bridgeImage, "bridge-image", controller.DefaultBridgeImage,
 		"Image of the web bridge, run beside each desktop unless expose.browser is false. Pin it by digest. "+
@@ -183,6 +188,7 @@ func main() {
 		ManagerNamespace:      managerNamespace,
 		APIReader:             mgr.GetAPIReader(),
 		SandboxSeccompProfile: sandboxSeccompProfile,
+		SandboxSCCRole:        sandboxSCCRole,
 		ClaimUserRole:         claimUserRole,
 		BridgeImage:           bridgeImage,
 	}).SetupWithManager(mgr); err != nil {

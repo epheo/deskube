@@ -105,20 +105,31 @@ From a release, install it as above and start at step 3.
    In the cluster the manager reads its namespace from `POD_NAMESPACE`,
    set by `config/manager`; without it or `--probe-external` it exits.
 
-3. Create a desktop:
+3. Create a class, and a desktop of it:
 
+       apiVersion: vdi.desku.be/v1alpha1
+       kind: VdiClass
+       metadata:
+         name: desktop
+       spec:
+         image: ghcr.io/epheo/deskube-desktop:main
+         # Its Chromium builds sandboxes of its own.
+         nestedSandboxes: true
+         resources:
+           requests: {cpu: "2", memory: 4Gi}
+           limits: {memory: 4Gi}
+       ---
        apiVersion: vdi.desku.be/v1alpha1
        kind: VdiInstance
        metadata:
          name: alice-desk
        spec:
-         image: ghcr.io/epheo/deskube-desktop:main
+         className: desktop
          owner: alice
-         resources:
-           requests: {cpu: "2", memory: 4Gi}
-           limits: {memory: 4Gi}
 
-   Or name a class instead of an image, see Classes.
+   `nestedSandboxes` goes on a class: on a desktop it asks create on
+   classes. Naming the class asks `use` on it in the namespace.
+   A cluster admin holds both; see Who may name a class.
 
 4. Wait for `Ready` and read the address:
 
@@ -293,6 +304,45 @@ Owners need none: `className` and `placement` are admin fields.
   their pod.
 - `priorityClassName` can preempt other pods, and `tolerations` can
   land desktops on tainted nodes. Owners cannot set either.
+
+### Who may name a class
+
+A class decides a desktop's isolation: nested sandboxes, the runtime,
+the nodes.
+A policy from `config/policy` asks, of whoever sets or changes
+`className` on a pool or a desktop, `use` on that class, by name, in
+the object's namespace:
+
+    apiVersion: rbac.authorization.k8s.io/v1
+    kind: ClusterRole
+    metadata:
+      name: kata-classes
+    rules:
+    - apiGroups: [vdi.desku.be]
+      resources: [vdiclasses]
+      resourceNames: [desktop-kata]
+      verbs: [use]
+
+- A RoleBinding grants those classes in its namespace; a
+  ClusterRoleBinding, everywhere.
+- `deskube-vdiclass-user-role` grants every class. Bound in a
+  namespace, it opens sandbox and GPU classes there too.
+- A platform with tiers writes one such role per tier, and binds it
+  where the tier is on.
+- `use` lists nothing: `get` and `list` on classes show them.
+- A pool's desktops take its class unasked: its author was asked.
+- Asked when written, never again: a pool or a desktop keeps its class
+  after its writer loses `use`, and a re-apply that keeps it passes.
+- The policy answers dry runs too: a GitOps tool's dry run sees the
+  refusal before its sync.
+
+On a desktop itself, `nestedSandboxes: true` or any `placement` field
+asks `create` on VdiClasses, cluster wide: what writing them into a
+class takes. Name a class that sets them instead.
+
+- Kept, set false, or removed, they ask nothing.
+- `image`, `resources`, `home`, `expose`, `stream` and the timeouts
+  stay free: the pod's SCC and the namespace's quota hold those.
 
 ## Pools
 
@@ -780,6 +830,8 @@ among them, or have it sync as such an account: Argo CD's sync
 impersonation, `application.sync.impersonation.enabled` in
 `argocd-cm` and `destinationServiceAccounts` on the AppProject.
 A cluster admin holds `*` too, and may do all of that by hand.
+It needs `use` on each class its pools and desktops name, in their
+namespace: see Who may name a class.
 
 ## Pairing
 
@@ -1532,8 +1584,9 @@ with as little as it takes:
 
 - the pod runs in its own user namespace, as UID 1000 inside it;
 - `/proc` is unmasked, so a sandbox can mount its own;
-- on OpenShift a service account made for this one desktop is bound to
-  the stock `nested-container` SCC.
+- a service account made for this one desktop is bound to the stock
+  `nested-container` SCC on OpenShift, or to the SCC role
+  `--sandbox-scc-role` names.
 
 It stays unprivileged: no capability, no privilege escalation, no API
 token. The runtime's default seccomp filter refuses nested namespaces,
@@ -1553,6 +1606,34 @@ container without capabilities by `hack/seccomp/flatten.py`.
 One change: it allows `chroot`. The kernel checks its capability in
 the caller's own user namespace, so it fails in the desktop's and
 works only inside a nested one, where Chromium's sandbox needs it.
+
+### A cloud's own sandbox SCC
+
+MicroShift ships no `nested-container` SCC: a cloud writes its own,
+and a ClusterRole granting `use` of it.
+The manager binds that role with `--sandbox-scc-role=<ClusterRole>`.
+
+- The manager gets and binds it by name. Its shipped role names
+  OpenShift's alone; an install adds, for its account:
+
+      apiVersion: rbac.authorization.k8s.io/v1
+      kind: ClusterRole
+      metadata:
+        name: deskube-sandbox-scc-binder
+      rules:
+      - apiGroups: [rbac.authorization.k8s.io]
+        resources: [clusterroles]
+        resourceNames: [<ClusterRole>]
+        verbs: [get, bind]
+
+  and a ClusterRoleBinding of it to the ServiceAccount
+  `deskube-controller-manager` in `deskube-system`.
+- Named and missing, no sandbox desktop starts: phase Failed, PodReady
+  False, reason `SandboxSCCRoleMissing`. Later passes retry.
+- Unset, the manager binds OpenShift's role where it exists, nothing
+  elsewhere.
+- Renamed, each desktop's binding moves to the new role on its next
+  pass.
 
 ## What an image needs
 
@@ -1579,6 +1660,8 @@ An admin acts on it, not the owner:
   `spec.nestedSandboxes`.
 - A pool's desktop takes it from its class alone: the pool fields
   policy refuses it on the desktop.
+- On any other desktop, the class use policy asks create on
+  VdiClasses: see Who may name a class.
 
 Before granting it:
 
@@ -1936,6 +2019,19 @@ metadata.
   bridge.
 - The manager gains no right. See Rights.
 
+## Upgrading to classes by use
+
+- Pools and desktops that exist keep their class and run on.
+- From then on, setting or changing `className` asks `use` on the
+  class, a GitOps tool's sync included. Cluster admins hold it.
+- To keep today's behaviour in a namespace, bind
+  `deskube-vdiclass-user-role` there to whoever writes pools and
+  desktops. Or bind a role per class: see Who may name a class.
+- `nestedSandboxes: true` or `placement` set on a desktop asks create
+  on VdiClasses: move them to a class and name it.
+- `make deploy` adds the policy, its binding and the role. The manager
+  gains no right.
+
 ## Development
 
     make test                  # envtest
@@ -1963,8 +2059,10 @@ cluster: the deskube-images README.
   warm ones are orphaned. Give-backs, foreground prunes and namespace
   deletions complete: whoever may delete a desktop removes the
   finalizers a delete put there.
-- Whoever may create a pool may name any class, sandboxed and GPU
-  ones included: no class is limited to some namespaces yet.
+- `use` covers a class whole, as it is and as it becomes: an admin
+  who later adds `nestedSandboxes` or `placement` to a class widens
+  every desktop naming it, and nobody is asked. Class authors own
+  that: a wider tier is a new class.
 - A pending VdiPairing's PIN is read by whoever may read VdiPairings
   in the namespace, for up to ten minutes, and pairs the first client
   that presents it: admins, and the pairing viewer and editor roles.

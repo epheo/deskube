@@ -508,6 +508,8 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		// The manager names the owner of every desktop it makes for a claim.
 		installOwnerGrantsPolicy(spaces...)
 		installPoolFieldsPolicy(spaces...)
+		// It names the pool's class on desktops, with no use of its own.
+		installClassPolicy(spaces...)
 		manager := managerClient("pool-manager")
 		r = &VdiInstanceReconciler{
 			Client: manager, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",

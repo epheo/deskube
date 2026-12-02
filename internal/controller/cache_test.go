@@ -97,7 +97,7 @@ var _ = Describe("The manager's cache", Ordered, func() {
 			ImagePullSecrets: []corev1.LocalObjectReference{{Name: "registry"}},
 		})).To(Succeed())
 		// Another spec may have made it first; whoever makes it removes it.
-		scc := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: nestedSCCRole}}
+		scc := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: NestedSCCRole}}
 		if err := k8sClient.Create(ctx, scc); err == nil {
 			DeferCleanup(k8sClient.Delete, ctx, scc)
 		} else {

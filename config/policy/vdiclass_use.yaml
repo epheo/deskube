@@ -1,0 +1,70 @@
+# A class decides a desktop's isolation: nested sandboxes, the runtime,
+# the nodes and priority it runs with. RBAC cannot tell a pool or a
+# desktop naming one class from one naming another. This asks use on
+# the class, by name, in the namespace, as PodSecurityPolicy's use was:
+# a RoleBinding there grants it, a ClusterRoleBinding everywhere.
+# Asked when className is set or changed, never again: what was allowed
+# when written keeps running, and a re-apply that keeps it passes.
+# Isolation set on the desktop itself would bypass its class. It asks
+# what writing it into a class takes, create on VdiClasses, cluster
+# wide: a RoleBinding cannot make a cluster object, nor pass here.
+# The rest stays free, image, resources, home, expose, stream and the
+# timeouts: the pod's SCC and the namespace's quota hold those.
+# internal/controller/class_policy_test.go fails on a class field
+# added to neither list.
+# A pool's desktops take the pool's class, whose author was asked.
+# Only the manager, which holds seat on the pool, writes a pooled
+# desktop: vdiinstance_pool_fields.yaml.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vdiclass-use
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["vdi.desku.be"]
+      apiVersions: ["*"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["vdiinstances", "vdipools"]
+  variables:
+  - name: className
+    expression: object.spec.?className.orValue('')
+  - name: named
+    expression: >-
+      variables.className != '' && (request.operation == 'CREATE' ||
+      variables.className != oldObject.spec.?className.orValue(''))
+  # Read as internal/controller pooledBy reads it. A pool carries no
+  # such label of its own that could pass it.
+  - name: pooled
+    expression: >-
+      request.resource.resource == 'vdiinstances' &&
+      ('vdi.desku.be/pool' in object.metadata.?labels.orValue({}) ||
+      object.metadata.?ownerReferences.orValue([]).exists(o, o.kind == 'VdiPool' &&
+      o.apiVersion.startsWith('vdi.desku.be/') && o.?controller.orValue(false)))
+  # Turned on, not kept on: false or unset is the class's or tighter.
+  - name: sandboxes
+    expression: >-
+      object.spec.?nestedSandboxes.orValue(false) &&
+      !(request.operation == 'UPDATE' && oldObject.spec.?nestedSandboxes.orValue(false))
+  # Whole, so a field Placement gains later is asked too. Removed, the
+  # class's applies.
+  - name: placed
+    expression: >-
+      object.spec.?placement.hasValue() &&
+      (request.operation == 'CREATE' || object.spec.?placement != oldObject.spec.?placement)
+  - name: writesClasses
+    expression: authorizer.group('vdi.desku.be').resource('vdiclasses').check('create').allowed()
+  validations:
+  - expression: >-
+      !variables.named || variables.pooled ||
+      authorizer.group('vdi.desku.be').resource('vdiclasses').namespace(request.namespace)
+      .name(variables.className).check('use').allowed()
+    messageExpression: "'you may not use VdiClass ' + variables.className + ' in namespace ' + request.namespace"
+    reason: Forbidden
+  - expression: "!variables.sandboxes || variables.pooled || variables.writesClasses"
+    message: "only who may create VdiClasses may set spec.nestedSandboxes on a desktop: name a class that sets it"
+    reason: Forbidden
+  - expression: "!variables.placed || variables.pooled || variables.writesClasses"
+    message: "only who may create VdiClasses may set spec.placement on a desktop: name a class that sets it"
+    reason: Forbidden
