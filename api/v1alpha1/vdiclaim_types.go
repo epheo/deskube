@@ -79,6 +79,11 @@ type VdiClaimStatus struct {
 	// waits for a seat.
 	// +optional
 	Position int32 `json:"position,omitempty"`
+	// Reason is why the claim waits, or why its desktop does not start,
+	// in one word: QuotaExceeded when the namespace's quota has no room,
+	// QuotaUnmet when it asks what the desktop's pod leaves unset.
+	// +optional
+	Reason string `json:"reason,omitempty"`
 	// +optional
 	Message string `json:"message,omitempty"`
 	// LastUsed is where the pool's releaseAfter counts from: when the

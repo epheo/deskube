@@ -42,10 +42,12 @@ const (
 const (
 	NotReadYet   = "Not read yet"
 	ClassMissing = "Class missing"
-	NotReady     = "Not ready"
-	restartNote  = "restart requested"
-	InSession    = "In session"
-	NoSession    = "No session"
+	// The namespace's quota has no room: it starts once there is.
+	WaitingForRoom = "Waiting for room"
+	NotReady       = "Not ready"
+	restartNote    = "restart requested"
+	InSession      = "In session"
+	NoSession      = "No session"
 )
 
 // State is how a desktop, claim or pool stands, in DeskuBe's words.
@@ -168,6 +170,11 @@ func DesktopState(v *vdiv1alpha1.VdiInstance) State {
 	if ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason == "ClassNotFound" {
 		s.Label, s.Tone = ClassMissing, ToneDanger
 		s.Message = "Its class does not exist: an admin makes it."
+		return s
+	}
+	if c := meta.FindStatusCondition(v.Status.Conditions, "PodReady"); c != nil && c.Status == metav1.ConditionFalse &&
+		c.Reason == quotaExceeded {
+		s.Label, s.Tone, s.Message = WaitingForRoom, ToneWarn, c.Message
 		return s
 	}
 	s.Label = string(v.Status.Phase)
@@ -382,6 +389,10 @@ const (
 	sessionFree = "free"
 )
 
+// The manager's reason for a desktop or a claim its namespace's quota
+// has no room for. Its message names the kinds of resource alone.
+const quotaExceeded = "QuotaExceeded"
+
 // problemOf is what a desktop that cannot start says of itself: the
 // condition that is False and says why.
 func problemOf(v *vdiv1alpha1.VdiInstance) string {
@@ -400,6 +411,30 @@ func problemOf(v *vdiv1alpha1.VdiInstance) string {
 	return head + ", phase " + string(v.Status.Phase) + "."
 }
 
+// seatOf is a pool's claim's seat as a step, and whether it holds one.
+func seatOf(v *vdiv1alpha1.VdiInstance, c *vdiv1alpha1.VdiClaim) (Step, bool) {
+	seat := Step{Label: "A seat for you", State: StepNow, Since: c.CreationTimestamp.Time}
+	switch {
+	case c.Status.Phase == vdiv1alpha1.ClaimRefused:
+		seat.State, seat.Note = StepFailed, c.Status.Message
+	case c.Status.Reason == quotaExceeded && c.Status.DesktopName == "":
+		seat.Note = "waiting for room in the quota"
+	case c.Status.DesktopName != "" && v != nil:
+		seat.State = StepDone
+		// lastUsed dates the seat only on a claim never started or
+		// stopped since: on a later one it dates that.
+		if c.Generation == 1 && c.Status.ObservedGeneration == 1 && c.Status.LastUsed != nil {
+			seat.Until = c.Status.LastUsed.Time
+		} else {
+			seat.Since = time.Time{}
+		}
+		return seat, true
+	case c.Status.Position > 0:
+		seat.Note = Ordinal(c.Status.Position) + " in line"
+	}
+	return seat, false
+}
+
 // stepsOf is a start as status says it: the claim's seat, the desktop's
 // phase until its pod is ready, then until it is Ready. Connecting the
 // browser is the player's, once it opens.
@@ -407,22 +442,8 @@ func stepsOf(v *vdiv1alpha1.VdiInstance, c *vdiv1alpha1.VdiClaim, pooled, runnin
 	var out []Step
 	seated := !pooled
 	if pooled && c != nil {
-		seat := Step{Label: "A seat for you", State: StepNow, Since: c.CreationTimestamp.Time}
-		switch {
-		case c.Status.Phase == vdiv1alpha1.ClaimRefused:
-			seat.State, seat.Note = StepFailed, c.Status.Message
-		case c.Status.DesktopName != "" && v != nil:
-			seat.State, seated = StepDone, true
-			// lastUsed dates the seat only on a claim never started or
-			// stopped since: on a later one it dates that.
-			if c.Generation == 1 && c.Status.ObservedGeneration == 1 && c.Status.LastUsed != nil {
-				seat.Until = c.Status.LastUsed.Time
-			} else {
-				seat.Since = time.Time{}
-			}
-		case c.Status.Position > 0:
-			seat.Note = Ordinal(c.Status.Position) + " in line"
-		}
+		var seat Step
+		seat, seated = seatOf(v, c)
 		out = append(out, seat)
 	}
 	start := Step{Label: "Starting the desktop", State: StepTodo}
@@ -504,7 +525,10 @@ func claimRow(c *vdiv1alpha1.VdiClaim) Row {
 	case vdiv1alpha1.ClaimWaiting:
 		row.State = State{Label: string(c.Status.Phase), Tone: ToneWarn}
 		row.Line = c.Spec.PoolName != "" && c.Status.DesktopName == ""
-		if row.Line && c.Status.Position > 0 {
+		switch {
+		case c.Status.Reason == quotaExceeded:
+			row.State.Label = WaitingForRoom
+		case row.Line && c.Status.Position > 0:
 			row.State.Label = Ordinal(c.Status.Position) + " in line"
 			row.Hint = "Every seat is taken. When one frees up, it starts for you."
 		}

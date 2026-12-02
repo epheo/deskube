@@ -133,6 +133,8 @@ type VdiInstanceReconciler struct {
 	// BridgeImage is the web bridge's image, DefaultBridgeImage when
 	// empty.
 	BridgeImage string
+	// quota spaces the passes that try again what a quota refused.
+	quota *quotaRetry
 }
 
 // +kubebuilder:rbac:groups=vdi.desku.be,resources=vdiinstances,verbs=get;list;watch;create;update;patch;delete
@@ -153,6 +155,7 @@ func (r *VdiInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	vdi := &vdiv1alpha1.VdiInstance{}
 	if err := r.Get(ctx, req.NamespacedName, vdi); err != nil {
 		if apierrors.IsNotFound(err) {
+			r.quota.done(desktopRetry(req.NamespacedName))
 			if err := r.desktopGone(ctx, req.NamespacedName); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -162,6 +165,7 @@ func (r *VdiInstanceReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	}
 	// Children carry owner references, garbage collection removes them.
 	if !vdi.DeletionTimestamp.IsZero() {
+		r.quota.done(desktopRetry(req.NamespacedName))
 		return ctrl.Result{}, r.pairingsGone(ctx, req.NamespacedName, "is being deleted")
 	}
 	served, left, err := r.settlePairings(ctx, vdi)
@@ -1065,6 +1069,7 @@ func (r *VdiInstanceReconciler) updateStatus(
 	claim *vdiv1alpha1.VdiClaim, running bool, dep *appsv1.Deployment, svc *corev1.Service, live *sessionRead,
 	mark string, serving *corev1.Pod,
 ) (ctrl.Result, error) {
+	r.quota.done(desktopRetry(client.ObjectKeyFromObject(vdi)))
 	vdi.Status.AdminSecret = adminSecretName(vdi)
 	vdi.Status.ObservedGeneration = vdi.Generation
 	vdi.Status.Restart = dep.Spec.Template.Annotations[annotationRestart]
@@ -1083,7 +1088,9 @@ func (r *VdiInstanceReconciler) updateStatus(
 	}
 	// The readiness probe is Sunshine answering, so a ready pod streams.
 	podReady := dep.Status.ReadyReplicas > 0
+	refused := podRefused(ctx, vdi, dep, podReady, running)
 	reason, message := reportNeeds(vdi, pod, podReady)
+	reason, message = refused.over(vdi.Namespace, reason, message)
 	setCondition(vdi, ConditionPodReady, podReady, reason, message)
 
 	host, err := r.clientHost(ctx, vdi, svc, pod)
@@ -1115,7 +1122,7 @@ func (r *VdiInstanceReconciler) updateStatus(
 	}
 
 	ready := podReady && streaming && host != ""
-	reason = "Aggregate"
+	reason, _ = refused.over(vdi.Namespace, "Aggregate", "")
 	switch {
 	case ready && (serving == nil || pod == nil || serving.UID != pod.UID):
 		// The Services select no pod: until the manager names this one,
@@ -1131,7 +1138,7 @@ func (r *VdiInstanceReconciler) updateStatus(
 		return ctrl.Result{}, err
 	}
 	running = running && !stopped
-	vdi.Status.Phase = phase(running, ready, pod, len(vdi.Status.UnmetNeeds) > 0)
+	vdi.Status.Phase = refused.phase(phase(running, ready, pod, len(vdi.Status.UnmetNeeds) > 0))
 
 	if err := r.Status().Update(ctx, vdi); err != nil {
 		return ctrl.Result{}, err
@@ -1430,6 +1437,9 @@ func nodeAddress(node *corev1.Node) string {
 func (r *VdiInstanceReconciler) fail(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, condition, reason string, cause error,
 ) (ctrl.Result, error) {
+	if q := asQuotaRefusal(cause); q != nil {
+		return r.waitQuota(ctx, vdi, condition, q)
+	}
 	setCondition(vdi, condition, false, reason, cause.Error())
 	setCondition(vdi, ConditionReady, false, reason, "")
 	vdi.Status.Phase, vdi.Status.StopAt = vdiv1alpha1.PhaseFailed, nil
@@ -1437,6 +1447,29 @@ func (r *VdiInstanceReconciler) fail(
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, cause
+}
+
+// waitQuota reports what a quota refused, in words the desktop's person
+// may read, and tries again later: the quota may free, or be raised.
+func (r *VdiInstanceReconciler) waitQuota(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, condition string, q *quotaRefusal,
+) (ctrl.Result, error) {
+	logf.FromContext(ctx).Info("refused by a quota", "desktop", vdi.Name, "detail", q.detail)
+	setCondition(vdi, condition, false, q.reason, q.desktopMessage(vdi.Namespace))
+	setCondition(vdi, ConditionReady, false, q.reason, "")
+	vdi.Status.Phase, vdi.Status.StopAt = quotaPhase(q.reason), nil
+	if err := r.Status().Update(ctx, vdi); err != nil && !apierrors.IsConflict(err) {
+		return ctrl.Result{}, err
+	}
+	return ctrl.Result{RequeueAfter: r.quota.next(desktopRetry(client.ObjectKeyFromObject(vdi)))}, nil
+}
+
+// quotaPhase: room may come by itself, a pod spec does not change itself.
+func quotaPhase(reason string) vdiv1alpha1.VdiInstancePhase {
+	if reason == reasonQuotaUnmet {
+		return vdiv1alpha1.PhaseFailed
+	}
+	return vdiv1alpha1.PhaseProvisioning
 }
 
 // isTransient covers the two errors a stale informer cache produces.
@@ -1518,6 +1551,7 @@ func labelManaged(obj metav1.Object, instance string) {
 // controller keeps those classes from going away; both read the one
 // index. A third seats the claims of each pool.
 func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	r.quota = &quotaRetry{}
 	if err := indexFields(context.Background(), mgr.GetFieldIndexer()); err != nil {
 		return err
 	}

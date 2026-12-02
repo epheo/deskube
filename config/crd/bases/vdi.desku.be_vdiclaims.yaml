@@ -153,6 +153,12 @@ spec:
                   waits for a seat.
                 format: int32
                 type: integer
+              reason:
+                description: |-
+                  Reason is why the claim waits, or why its desktop does not start,
+                  in one word: QuotaExceeded when the namespace's quota has no room,
+                  QuotaUnmet when it asks what the desktop's pod leaves unset.
+                type: string
               releaseAt:
                 description: |-
                   ReleaseAt is when the pool deletes the claim, its desktop and its

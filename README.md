@@ -1581,6 +1581,38 @@ door serves.
 - GPU memory and GPU time have no limit in Kubernetes. A frame cap and
   a resolution cap per desktop are what bound them.
 
+### When a quota refuses a desktop
+
+A namespace's ResourceQuota may have no room for a desktop's home, its
+pod, or, on a pool, the desktop itself.
+The desktop and its claim say so, in words its person may read:
+
+- The desktop: PodReady and Ready False, reason `QuotaExceeded`, phase
+  Provisioning. "The quota of namespace design has no room for this
+  desktop's GPU. It starts once there is: when another desktop stops,
+  or an admin raises the quota."
+- A claim no desktop could be made for: Waiting, `status.reason`
+  `QuotaExceeded`, "...has no room for another desktop. You get one
+  once there is: when another is given back, or an admin raises the
+  quota."
+- A claim that holds such a desktop carries its reason and message.
+- The door shows "Waiting for room", and the message.
+
+A quota that asks each pod to set a limit or a request it leaves
+unset: reason `QuotaUnmet`, phase Failed. An admin changes the class,
+or the quota.
+
+The person may get their desktop and claim, not list quotas. Status
+names the kinds of resource alone: CPU, memory, GPU, storage,
+desktops, pods. The quota's name, its limits, the namespace's usage
+and a storage class's name stay in the manager's log, as the
+apiserver wrote them. A project admin reads their quota itself.
+
+It clears by itself once the home, the pod or the desktop is made.
+Nothing watches quotas: the manager tries a refused home or desktop
+again after 30 s, 60 s, then every 2 minutes; a pod's ReplicaSet tries
+again by itself.
+
 ## The desktop's group
 
 The desktop's home and its admin password file belong to the pod's
@@ -2142,6 +2174,9 @@ cluster: the deskube-images README.
 - A door serves six listed namespaces at most: a project with more
   desktop namespaces needs a selector, and so cluster wide rights, or
   several doors.
+- A quota on `limits.cpu` refuses every desktop with a web bridge: the
+  bridge sets no CPU limit, a throttled stream stutters. Quota
+  `requests.cpu` instead.
 - `hack/e2e-operator.sh` stops and starts its desktop through a claim,
   not run on a cluster yet.
 - A desktop deleted and made again under its name reports `HomeApply`

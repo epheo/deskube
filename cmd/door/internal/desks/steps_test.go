@@ -127,3 +127,44 @@ func TestProblemIsTheDesktopsOwnWords(t *testing.T) {
 		t.Errorf("a failed desktop's start: %+v", steps)
 	}
 }
+
+// A quota with no room is said as it is, in the manager's words, which
+// name the kind of resource alone: no problem to send an admin, and the
+// desktop and its claim say what happens next.
+func TestQuotaWithNoRoom(t *testing.T) {
+	said := "The quota of namespace lab has no room for this desktop's GPU. " +
+		"It starts once there is: when another desktop stops, or an admin raises the quota."
+	v := &vdiv1alpha1.VdiInstance{}
+	v.Namespace, v.Name = "lab", "design-alex"
+	v.Status.Phase = vdiv1alpha1.PhaseProvisioning
+	v.Status.Conditions = []metav1.Condition{
+		{Type: "PodReady", Status: metav1.ConditionFalse, Reason: "QuotaExceeded", Message: said},
+		{Type: "Ready", Status: metav1.ConditionFalse, Reason: "QuotaExceeded"},
+	}
+	s := DesktopState(v)
+	if s.Label != WaitingForRoom || s.Tone != ToneWarn || s.Message != said {
+		t.Errorf("desktop: %+v", s)
+	}
+	if hint := hintOf(v, s, true); hint != said {
+		t.Errorf("hint %q, want the desktop's words", hint)
+	}
+	steps := stepsOf(v, nil, false, true)
+	if steps[0].State != StepNow || steps[0].Note != WaitingForRoom {
+		t.Errorf("its start: %+v", steps)
+	}
+
+	claim := &vdiv1alpha1.VdiClaim{}
+	claim.Namespace, claim.Name, claim.Spec.PoolName = "lab", "alex", "design"
+	claim.Status = vdiv1alpha1.VdiClaimStatus{
+		Phase: vdiv1alpha1.ClaimWaiting, Reason: "QuotaExceeded",
+		Message: "The quota of namespace lab has no room for another desktop. " +
+			"You get one once there is: when another is given back, or an admin raises the quota.",
+	}
+	row := claimRow(claim)
+	if row.State.Label != WaitingForRoom || row.Hint != claim.Status.Message || row.Problem != "" || !row.Line {
+		t.Errorf("claim: %+v", row)
+	}
+	if seat := row.Steps[0]; seat.State != StepNow || seat.Note != "waiting for room in the quota" {
+		t.Errorf("its seat: %+v", seat)
+	}
+}
