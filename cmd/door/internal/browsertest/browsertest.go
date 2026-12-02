@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"syscall"
@@ -89,6 +90,52 @@ func (t *tail) String() string {
 	return string(t.buf)
 }
 
+// A cold start answers far later than any call after it: on CI's four
+// cores, beside envtest's apiservers and another package's browser, it
+// passed 20 s twice (runs 46365863665 and 46923048405).
+const (
+	startupDeadline = 90 * time.Second
+	callDeadline    = 20 * time.Second
+)
+
+// startLock makes one browser at a time start on this machine, across
+// the packages go test runs at once: the start is what they contend
+// for. It returns when this one may start, and its release.
+func startLock(t testing.TB) func() {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(os.TempDir(), "deskube-browsertest.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			_ = f.Close()
+		})
+	}
+}
+
+// reportStartup says how long the browser took to answer first, and
+// how long it waited for another's start: in the test's log and, on
+// GitHub Actions, in the job's summary, where a passing run shows it.
+func reportStartup(t testing.TB, waited, took time.Duration) {
+	t.Helper()
+	line := fmt.Sprintf("browser start-up %.1f s, after %.1f s waiting for another's, in %s",
+		took.Seconds(), waited.Seconds(), t.Name())
+	t.Log(line)
+	if summary := os.Getenv("GITHUB_STEP_SUMMARY"); summary != "" {
+		if f, err := os.OpenFile(summary, os.O_APPEND|os.O_WRONLY, 0); err == nil {
+			_, _ = fmt.Fprintln(f, "- "+line)
+			_ = f.Close()
+		}
+	}
+}
+
 // Start runs a browser with one blank tab, gone when t ends.
 func Start(t testing.TB) *Browser {
 	t.Helper()
@@ -112,6 +159,10 @@ func Start(t testing.TB) *Browser {
 	cmd.Stderr = b.stderr
 	// Its own group: the browser's helpers go with it.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	asked := time.Now()
+	release := startLock(t)
+	defer release()
+	began := time.Now()
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +181,9 @@ func Start(t testing.TB) *Browser {
 	var target struct {
 		TargetID string `json:"targetId"`
 	}
-	b.Call(t, "Target.createTarget", map[string]any{"url": "about:blank"}, &target)
+	b.send(t, "", "Target.createTarget", map[string]any{"url": "about:blank"}, &target, startupDeadline)
+	release()
+	reportStartup(t, began.Sub(asked), time.Since(began))
 	var attached struct {
 		SessionID string `json:"sessionId"`
 	}
@@ -171,17 +224,17 @@ func (b *Browser) read(from *os.File) {
 // Call sends method to the tab and decodes its answer into out.
 func (b *Browser) Call(t testing.TB, method string, params map[string]any, out any) {
 	t.Helper()
-	b.send(t, b.session, method, params, out)
+	b.send(t, b.session, method, params, out, callDeadline)
 }
 
 // Root sends method to the browser itself, as Browser.grantPermissions
 // needs.
 func (b *Browser) Root(t testing.TB, method string, params map[string]any, out any) {
 	t.Helper()
-	b.send(t, "", method, params, out)
+	b.send(t, "", method, params, out, callDeadline)
 }
 
-func (b *Browser) send(t testing.TB, session, method string, params map[string]any, out any) {
+func (b *Browser) send(t testing.TB, session, method string, params map[string]any, out any, within time.Duration) {
 	t.Helper()
 	b.mu.Lock()
 	b.next++
@@ -207,8 +260,8 @@ func (b *Browser) send(t testing.TB, session, method string, params map[string]a
 		}
 	case <-b.exited:
 		t.Fatalf("%s: the browser exited, %v; it said:\n%s", method, b.waitErr, b.stderr)
-	case <-time.After(20 * time.Second):
-		t.Fatalf("%s: no answer from the browser in 20 s; it said:\n%s", method, b.stderr)
+	case <-time.After(within):
+		t.Fatalf("%s: no answer from the browser in %s; it said:\n%s", method, within, b.stderr)
 	}
 }
 
