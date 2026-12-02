@@ -564,7 +564,7 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 	})
 
 	It("gives a sandbox desktop its own identity and user namespace, and nothing more", func() {
-		Expect(k8sClient.Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: nestedSCCRole}})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: NestedSCCRole}})).To(Succeed())
 		// envtest runs no service account controller.
 		Expect(k8sClient.Create(ctx, &corev1.ServiceAccount{
 			ObjectMeta:       metav1.ObjectMeta{Name: "default", Namespace: testNS},
@@ -585,7 +585,7 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		binding := &rbacv1.RoleBinding{}
 		get("carol-desktop", binding)
 		Expect(binding.RoleRef.Kind).To(Equal("ClusterRole"))
-		Expect(binding.RoleRef.Name).To(Equal(nestedSCCRole))
+		Expect(binding.RoleRef.Name).To(Equal(NestedSCCRole))
 		Expect(binding.Subjects).To(ConsistOf(rbacv1.Subject{Kind: "ServiceAccount", Name: "carol-desktop", Namespace: testNS}))
 		expectLabeled("carol", sa, binding)
 
@@ -628,6 +628,28 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		Expect(*seccomp.LocalhostProfile).To(Equal("profiles/sandbox.json"))
 		get("carol", carol)
 		Expect(meta.IsStatusConditionTrue(carol.Status.Conditions, ConditionSeccompFiltered)).To(BeTrue())
+
+		// A cloud names its own SCC role. Missing, it is no OpenShift's
+		// absence: the desktop says so. Made, the binding moves to it.
+		r.SandboxSCCRole = "cloud-sandbox-scc"
+		DeferCleanup(func() { r.SandboxSCCRole = "" })
+		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "carol", Namespace: testNS}})
+		Expect(err).To(MatchError(errNoSandboxSCCRole))
+		get("carol", carol)
+		Expect(carol.Status.Phase).To(Equal(vdiv1alpha1.PhaseFailed))
+		podReady := meta.FindStatusCondition(carol.Status.Conditions, ConditionPodReady)
+		Expect(podReady.Reason).To(Equal(reasonNoSandboxSCCRole))
+		Expect(podReady.Message).To(ContainSubstring("ClusterRole cloud-sandbox-scc"))
+		cloud := &rbacv1.ClusterRole{ObjectMeta: metav1.ObjectMeta{Name: "cloud-sandbox-scc"}}
+		Expect(k8sClient.Create(ctx, cloud)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, cloud)
+		reconcile("carol")
+		reconcile("carol")
+		get("carol-desktop", binding)
+		Expect(binding.RoleRef.Name).To(Equal("cloud-sandbox-scc"))
+		Expect(binding.Subjects).To(ConsistOf(rbacv1.Subject{Kind: "ServiceAccount", Name: "carol-desktop", Namespace: testNS}))
+		r.SandboxSCCRole = ""
+		get("carol", carol)
 
 		carol.Spec.NestedSandboxes = nil
 		Expect(k8sClient.Update(ctx, carol)).To(Succeed())

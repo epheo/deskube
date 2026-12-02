@@ -81,7 +81,7 @@ const (
 	// the image's user and group.
 	desktopUID = int64(1000)
 	// OpenShift's ClusterRole that grants use of the nested-container SCC.
-	nestedSCCRole = "system:openshift:scc:nested-container"
+	NestedSCCRole = "system:openshift:scc:nested-container"
 
 	requeueStarting = 10 * time.Second
 	requeueReady    = 30 * time.Second
@@ -121,6 +121,11 @@ type VdiInstanceReconciler struct {
 	// desktops. It overrides the profile the manager would otherwise
 	// have the Security Profiles Operator install.
 	SandboxSeccompProfile string
+	// SandboxSCCRole names the ClusterRole a sandbox desktop's account is
+	// bound to, for its SCC. Empty is NestedSCCRole, and a cluster
+	// without it is no OpenShift. A name given must exist: a cloud that
+	// names its own SCC would otherwise run sandbox desktops under none.
+	SandboxSCCRole string
 	// ClaimUserRole names the ClusterRole a pool binds its subjects to
 	// for the claim verbs, and a declared desktop its owner,
 	// DefaultClaimUserRole when empty. The manager may bind no other.
@@ -246,7 +251,7 @@ func (r *VdiInstanceReconciler) reconcile(
 	}
 	pullSecrets, err := r.ensureSandboxIdentity(ctx, vdi, &settings)
 	if err != nil {
-		return r.fail(ctx, vdi, ConditionPodReady, "SandboxIdentity", err)
+		return r.fail(ctx, vdi, ConditionPodReady, sandboxReason(err), err)
 	}
 	seccomp, err := r.chooseSeccomp(ctx, vdi, &settings)
 	if err != nil {
@@ -543,11 +548,23 @@ func (r *VdiInstanceReconciler) ensureHome(
 	return err
 }
 
+var errNoSandboxSCCRole = errors.New("does not exist: the desktop starts once it does")
+
+const reasonNoSandboxSCCRole = "SandboxSCCRoleMissing"
+
+func sandboxReason(err error) string {
+	if errors.Is(err, errNoSandboxSCCRole) {
+		return reasonNoSandboxSCCRole
+	}
+	return "SandboxIdentity"
+}
+
 // ensureSandboxIdentity gives a sandbox desktop a service account of
 // its own and, on OpenShift, binds only that account to the
-// nested-container SCC. Other desktops keep the namespace default and
-// its restricted SCC. It returns the pull secrets the default account
-// carries, which the new account does not inherit.
+// nested-container SCC, or the SCC role the manager was given. Other
+// desktops keep the namespace default and its restricted SCC. It
+// returns the pull secrets the default account carries, which the new
+// account does not inherit.
 func (r *VdiInstanceReconciler) ensureSandboxIdentity(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
 ) ([]corev1.LocalObjectReference, error) {
@@ -566,19 +583,34 @@ func (r *VdiInstanceReconciler) ensureSandboxIdentity(
 		return nil, err
 	}
 
-	err := r.reader().Get(ctx, client.ObjectKey{Name: nestedSCCRole}, &rbacv1.ClusterRole{})
+	role := r.SandboxSCCRole
+	if role == "" {
+		role = NestedSCCRole
+	}
+	err := r.reader().Get(ctx, client.ObjectKey{Name: role}, &rbacv1.ClusterRole{})
 	switch {
+	case apierrors.IsNotFound(err) && r.SandboxSCCRole != "":
+		return nil, fmt.Errorf("ClusterRole %s, named by the manager's --sandbox-scc-role, %w", role, errNoSandboxSCCRole)
 	case apierrors.IsNotFound(err):
 		// Not OpenShift: Pod Security Admission decides, nothing to bind.
 	case err != nil:
 		return nil, err
 	default:
-		if _, err := r.createOrUpdate(ctx, binding, func() error {
+		ref := rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: role}
+		_, err := r.createOrUpdate(ctx, binding, func() error {
+			if binding.UID != "" && binding.RoleRef != ref {
+				return errOtherRole
+			}
 			labelManaged(binding, vdi.Name)
 			binding.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: sa.Name, Namespace: sa.Namespace}}
-			binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: nestedSCCRole}
+			binding.RoleRef = ref
 			return controllerutil.SetControllerReference(vdi, binding, r.Scheme)
-		}); err != nil {
+		})
+		if errors.Is(err, errOtherRole) {
+			// The role was renamed: its deletion brings the pass that binds the new one.
+			err = r.deleteOwned(ctx, vdi, binding)
+		}
+		if err != nil {
 			return nil, err
 		}
 	}

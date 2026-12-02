@@ -1,0 +1,20 @@
+# Every class, in the namespaces where it is bound: what writing a pool
+# or a desktop that names a class asks since config/policy/vdiclass_use.yaml.
+# Not aggregated: bound in a namespace, it opens sandbox and GPU
+# classes there as well as the rest. A platform with tiers writes its
+# own role per tier instead, with resourceNames.
+# use is no get: it lists no class.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: deskube
+    app.kubernetes.io/managed-by: kustomize
+  name: vdiclass-user-role
+rules:
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdiclasses
+  verbs:
+  - use
