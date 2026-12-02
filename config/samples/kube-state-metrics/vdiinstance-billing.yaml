@@ -1,0 +1,54 @@
+# kube-state-metrics' custom resource state for what an hourly billing
+# run reads of each desktop. Give it to kube-state-metrics with
+# --custom-resource-state-config-file, and list and watch on vdiinstances
+# and on customresourcedefinitions; see Billing in the README.
+# Every series names the desktop's namespace, the project billed, and
+# never its owner: a person's name has no place in staff metrics.
+# Whoever may scrape it reads every desktop's status: keep it to staff.
+kind: CustomResourceStateMetrics
+spec:
+  resources:
+  - groupVersionKind:
+      group: vdi.desku.be
+      version: v1alpha1
+      kind: VdiInstance
+    metricNamePrefix: deskube_vdiinstance
+    labelsFromPath:
+      namespace: [metadata, namespace]
+      name: [metadata, name]
+    metrics:
+    - name: info
+      help: A desktop's class and pool; an empty class is a desktop made from an image alone.
+      each:
+        type: Info
+        info:
+          labelsFromPath:
+            class: [spec, className]
+            pool: [metadata, labels, vdi.desku.be/pool]
+    - name: phase
+      help: The desktop's phase, 1 for the one it is in.
+      each:
+        type: StateSet
+        stateSet:
+          labelName: phase
+          path: [status, phase]
+          list: [Provisioning, Starting, Ready, Stopping, Stopped, Failed]
+    - name: running_since_seconds
+      help: When the desktop's current pod was scheduled to a node, in Unix seconds; absent while none is.
+      each:
+        type: Gauge
+        gauge:
+          path: [status, runningSince]
+    - name: gpu_requests
+      help: The GPUs or shares of one the desktop's pod requests, one series per resource.
+      each:
+        type: Gauge
+        gauge:
+          path: [status, gpu]
+          labelFromKey: resource
+    - name: home_bytes
+      help: The home's size as bound, else as asked; billed running or not.
+      each:
+        type: Gauge
+        gauge:
+          path: [status, homeSize]
