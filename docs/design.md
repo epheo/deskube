@@ -1349,10 +1349,11 @@ Its Service, `<desktop>-bridge`:
 - Desktops named `<name>` and `<name>-bridge` take one Service name:
   the second pass to reach it fails, and its message names the other.
 
-Cost per desktop: 25m CPU and 32Mi requested, 128Mi of memory at most,
-an emptyDir of 16Mi at most, a ClusterIP and its EndpointSlice.
-Measured with podman, 1920x1080 at 60 fps over the WebSocket: 1.7 to
-2.2 % of one CPU, 18 MiB resident at most. The image is 38 MB.
+Cost per desktop: 50m CPU and 32Mi requested, 500m CPU and 128Mi of
+memory at most, an emptyDir of 16Mi at most, a ClusterIP and its
+EndpointSlice. Measured on OpenShift at 1080p60 over the WebSocket:
+29m at 10 Mbit/s, 62m at 100 Mbit/s whose worst 100 ms took 104m,
+5.5 MiB at most; see the README. The image is 38 MB.
 
 ### Doors
 

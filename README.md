@@ -926,10 +926,22 @@ door.
   and another image must too. A new image restarts every desktop, each
   once its session ends.
 
-Per desktop: 25m CPU and 32Mi requested, 128Mi of memory at most, an
-emptyDir of 16Mi at most, one ClusterIP and its EndpointSlice.
-Measured with podman, streaming 1920x1080 at 60 fps: 1.7 to 2.2 % of
-one CPU, 18 MiB resident at most.
+Per desktop: 50m CPU and 32Mi requested, 500m CPU and 128Mi of memory
+at most, an emptyDir of 16Mi at most, one ClusterIP and its
+EndpointSlice.
+Measured on OpenShift, 1920x1080 at 60 fps of scrolling noise,
+software encoded:
+
+| Bitrate asked | Sunshine's target | CPU, mean | CPU, highest 10 s | Memory, most |
+|---|---|---|---|---|
+| 10 Mbit/s, the page's default | 7 Mbit/s | 29m | 55m | 4.8 MiB |
+| 30 Mbit/s | 23 Mbit/s | 38m | 79m | 5.3 MiB |
+| 100 Mbit/s | 79 Mbit/s | 62m | 119m | 5.5 MiB |
+
+At 100 Mbit/s, read every 100 ms, the period a CPU limit throttles
+in: 66m at the median, 86m at the 99th percentile, 104m at worst.
+The limit is five times that: a GPU encoder sends more bytes than
+this one did, and a throttled stream stutters.
 The image is 38 MB, pulled once per node.
 
 ### Doors
@@ -1612,7 +1624,8 @@ The desktop and its claim say so, in words its person may read:
 
 A quota that asks each pod to set a limit or a request it leaves
 unset: reason `QuotaUnmet`, phase Failed. An admin changes the class,
-or the quota.
+or the quota. The bridge sets both its own; a quota on `limits.cpu`
+needs `resources.limits.cpu` on the desktop's class too.
 
 The person may get their desktop and claim, not list quotas. Status
 names the kinds of resource alone: CPU, memory, GPU, storage,
@@ -2098,6 +2111,14 @@ metadata.
 - `make deploy` adds the policy, its binding and the role. The manager
   gains no right.
 
+## Upgrading to a bridge with a CPU limit
+
+- The bridge asks 50m CPU, up from 25m, and may use 500m at most, where
+  it had no limit. Its pod changes: every desktop with a bridge
+  restarts once, each once its session ends.
+- A namespace whose quota counts `requests.cpu` takes 25m more per
+  such desktop.
+
 ## Upgrading to doors asked per namespace
 
 - A door that lists its namespaces, with no selector, now asks its
@@ -2186,9 +2207,6 @@ cluster: the deskube-images README.
 - A door serves six listed namespaces at most: a project with more
   desktop namespaces needs a selector, and so cluster wide rights, or
   several doors.
-- A quota on `limits.cpu` refuses every desktop with a web bridge: the
-  bridge sets no CPU limit, a throttled stream stutters. Quota
-  `requests.cpu` instead.
 - `hack/e2e-operator.sh` stops and starts its desktop through a claim,
   not run on a cluster yet.
 - A desktop deleted and made again under its name reports `HomeApply`

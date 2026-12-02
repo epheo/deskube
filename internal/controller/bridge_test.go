@@ -372,10 +372,10 @@ var _ = Describe("Browser play", Ordered, func() {
 		Expect(sc.Capabilities.Drop).To(ConsistOf(corev1.Capability("ALL")))
 		Expect(*sc.ReadOnlyRootFilesystem).To(BeTrue())
 		Expect(sc.SeccompProfile).To(Equal(&corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}))
-		Expect(bridge.Resources.Requests.Cpu().String()).To(Equal("25m"))
+		Expect(bridge.Resources.Requests.Cpu().String()).To(Equal("50m"))
 		Expect(bridge.Resources.Requests.Memory().String()).To(Equal("32Mi"))
 		Expect(bridge.Resources.Limits.Memory().String()).To(Equal("128Mi"))
-		Expect(bridge.Resources.Limits.Cpu().IsZero()).To(BeTrue())
+		Expect(bridge.Resources.Limits.Cpu().String()).To(Equal("500m"))
 		// The pairing key: never the home, which the desktop's programs read.
 		Expect(bridge.VolumeMounts).To(ConsistOf(corev1.VolumeMount{Name: bridgeName, MountPath: "/moonlight-web/server"}))
 		state := slices.IndexFunc(pod("b-on").Volumes, func(v corev1.Volume) bool { return v.Name == bridgeName })
