@@ -105,6 +105,9 @@ func (r *VdiInstanceReconciler) desktopClaim(
 				// an admin tells it from a power off git declares.
 				want.Message = "VdiInstance " + vdi.Name + " is powered off by its spec.running: an admin turns it on"
 			}
+			if reason, message := quotaOf(vdi); reason != "" {
+				want.Reason, want.Message = reason, message
+			}
 		case pool != "":
 			want.Message = "VdiInstance " + vdi.Name + " is a desktop of pool " + pool + ": claim one there"
 		case c.Spec.User != owner:

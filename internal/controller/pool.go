@@ -86,11 +86,16 @@ func (r *VdiInstanceReconciler) reconcilePool(ctx context.Context, req reconcile
 	pool := &vdiv1alpha1.VdiPool{}
 	err := r.Get(ctx, req.NamespacedName, pool)
 	if apierrors.IsNotFound(err) {
+		r.quota.done(poolRetry(req.NamespacedName))
 		return reconcile.Result{}, r.poolGone(ctx, req.NamespacedName)
 	}
-	// Its desktops carry owner references, garbage collection removes them.
-	if err != nil || !pool.DeletionTimestamp.IsZero() {
+	if err != nil {
 		return reconcile.Result{}, err
+	}
+	// Its desktops carry owner references, garbage collection removes them.
+	if !pool.DeletionTimestamp.IsZero() {
+		r.quota.done(poolRetry(req.NamespacedName))
+		return reconcile.Result{}, nil
 	}
 	result, err := r.servePool(ctx, pool)
 	// NotFound: the pool, or a desktop, was deleted since the read.
@@ -139,6 +144,11 @@ func (r *VdiInstanceReconciler) servePool(ctx context.Context, pool *vdiv1alpha1
 			return reconcile.Result{}, err
 		}
 	}
+	if s.refused == nil {
+		r.quota.done(poolRetry(client.ObjectKeyFromObject(pool)))
+	} else if retry := r.quota.next(poolRetry(client.ObjectKeyFromObject(pool))); next == 0 || retry < next {
+		next = retry
+	}
 	return reconcile.Result{RequeueAfter: next}, r.reportPool(ctx, pool, s, classFound)
 }
 
@@ -150,6 +160,7 @@ type seat struct {
 	// one is to be made.
 	desktop  *vdiv1alpha1.VdiInstance
 	position int32
+	reason   string
 	message  string
 	// used is the claim's status.lastUsed as this pass leaves it.
 	used     *metav1.Time
@@ -158,8 +169,15 @@ type seat struct {
 	releaseAt *metav1.Time
 }
 
+// waitRoom leaves a claim waiting for the room a quota did not have.
+func (st *seat) waitRoom(q *quotaRefusal, namespace string) {
+	st.phase, st.desktop, st.reason, st.message = vdiv1alpha1.ClaimWaiting, nil, q.reason, q.claimMessage(namespace)
+}
+
 // seating is one pass's reading of a pool.
 type seating struct {
+	// refused is a quota's refusal of a desktop this pass made.
+	refused *quotaRefusal
 	// seats has one entry per live claim, in the pool's order.
 	seats []seat
 	// warm desktops are held by no claim; remove lists the ones over the
@@ -355,8 +373,15 @@ func (r *VdiInstanceReconciler) applySeating(ctx context.Context, pool *vdiv1alp
 		var err error
 		switch {
 		case st.phase != vdiv1alpha1.ClaimBound:
+		case st.desktop == nil && s.refused != nil:
+			// The next one would be refused too.
+			st.waitRoom(s.refused, pool.Namespace)
 		case st.desktop == nil:
 			st.desktop, err = r.makeDesktop(ctx, pool, st.claim)
+			if s.refused = asQuotaRefusal(err); s.refused != nil {
+				err = nil
+				st.waitRoom(s.refused, pool.Namespace)
+			}
 		default:
 			err = r.syncDesktop(ctx, pool, st.desktop, st.claim)
 		}
@@ -370,11 +395,20 @@ func (r *VdiInstanceReconciler) applySeating(ctx context.Context, pool *vdiv1alp
 		}
 	}
 	for range s.makeWarm {
+		if s.refused != nil {
+			break
+		}
 		d, err := r.makeDesktop(ctx, pool, nil)
+		if s.refused = asQuotaRefusal(err); s.refused != nil {
+			break
+		}
 		if err != nil {
 			return err
 		}
 		s.warm = append(s.warm, d)
+	}
+	if s.refused != nil {
+		logf.FromContext(ctx).Info("a quota refused a desktop of the pool", "pool", pool.Name, "detail", s.refused.detail)
 	}
 	return nil
 }
@@ -595,11 +629,14 @@ func (r *VdiInstanceReconciler) reportSeat(ctx context.Context, st *seat) error 
 		return nil
 	}
 	want := vdiv1alpha1.VdiClaimStatus{
-		Phase: st.phase, Position: st.position, Message: st.message, ObservedGeneration: st.claim.Generation,
-		LastUsed: st.used, ReleaseAt: st.releaseAt,
+		Phase: st.phase, Position: st.position, Reason: st.reason, Message: st.message,
+		ObservedGeneration: st.claim.Generation, LastUsed: st.used, ReleaseAt: st.releaseAt,
 	}
 	if st.desktop != nil {
 		want.DesktopName = st.desktop.Name
+		if reason, message := quotaOf(st.desktop); reason != "" {
+			want.Reason, want.Message = reason, message
+		}
 	}
 	return r.setClaimStatus(ctx, st.claim, want)
 }
