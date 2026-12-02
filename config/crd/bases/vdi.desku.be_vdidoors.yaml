@@ -131,12 +131,16 @@ spec:
                     && size(e.values) > 0) : (!has(e.values) || size(e.values) ==
                     0))'
               namespaces:
-                description: Namespaces are those whose desktops the door serves,
-                  by name.
+                description: |-
+                  Namespaces are those whose desktops the door serves, by name.
+                  Six at most: without a namespaceSelector, config/policy asks its
+                  writer three authorizer checks in each, and CEL's cost budget
+                  holds about twenty-eight a policy. Select more instead.
                 items:
                   maxLength: 63
                   pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                   type: string
+                maxItems: 6
                 minItems: 1
                 type: array
                 x-kubernetes-list-type: set
@@ -299,6 +303,15 @@ spec:
                   PasteToken offers signing in with a pasted token, for admins and
                   tests. When unset, on only while neither oauth nor oidc is set.
                 type: boolean
+              podAnnotations:
+                additionalProperties:
+                  type: string
+                description: |-
+                  PodAnnotations go on the door's pods: k8s.v1.cni.cncf.io/networks,
+                  say, attaches them to a network. Writing them asks what annotating
+                  a pod there by hand takes, create on Deployments in spec.namespace.
+                  A change rolls the door out, signing everyone out.
+                type: object
               publicURL:
                 description: |-
                   PublicURL is the door's address as browsers use it. Sign-in flows

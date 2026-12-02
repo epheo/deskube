@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +25,7 @@ import (
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
@@ -122,5 +124,34 @@ func TestDoorOpenShiftTemplate(t *testing.T) {
 	}
 	if uris, _ := client["redirectURIs"].([]any); len(uris) != 1 || uris[0] != door.Spec.PublicURL+"/auth/callback" {
 		t.Errorf("the OAuthClient redirects to %v; the door comes back to %s/auth/callback", uris, door.Spec.PublicURL)
+	}
+}
+
+// A door's pod annotations follow its spec: one dropped leaves the pods,
+// another's stays.
+func TestDoorPodAnnotations(t *testing.T) {
+	door := &vdiv1alpha1.VdiDoor{Spec: vdiv1alpha1.VdiDoorSpec{PodAnnotations: map[string]string{
+		"k8s.v1.cni.cncf.io/networks": "transit", "example.org/team": "studio",
+	}}}
+	d := &appsv1.Deployment{}
+	fillDoorDeployment(d, door, DefaultDoorImage)
+	if got := d.Spec.Template.Annotations; !maps.Equal(got, door.Spec.PodAnnotations) {
+		t.Errorf("pod annotations %v, want %v", got, door.Spec.PodAnnotations)
+	}
+	const restarted = "kubectl.kubernetes.io/restartedAt"
+	d.Spec.Template.Annotations[restarted] = "2026-12-02T10:00:00Z"
+	door.Spec.PodAnnotations = map[string]string{"k8s.v1.cni.cncf.io/networks": "other"}
+	fillDoorDeployment(d, door, DefaultDoorImage)
+	want := map[string]string{"k8s.v1.cni.cncf.io/networks": "other", restarted: "2026-12-02T10:00:00Z"}
+	if got := d.Spec.Template.Annotations; !maps.Equal(got, want) {
+		t.Errorf("pod annotations %v, want %v", got, want)
+	}
+	door.Spec.PodAnnotations = nil
+	fillDoorDeployment(d, door, DefaultDoorImage)
+	if got := d.Spec.Template.Annotations; !maps.Equal(got, map[string]string{restarted: "2026-12-02T10:00:00Z"}) {
+		t.Errorf("pod annotations %v, want kubectl's alone", got)
+	}
+	if _, ok := d.Annotations[annotationDoorPodKeys]; ok {
+		t.Errorf("the record stays with no annotation to record: %v", d.Annotations)
 	}
 }

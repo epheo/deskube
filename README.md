@@ -951,6 +951,12 @@ It is cluster scoped, and a platform admin's:
 
 - It serves the namespaces it names and those its selector matches,
   either or both. `status.namespaces` says which it serves now.
+- It names six namespaces at most: see Rights for why. More are
+  selected.
+- `podAnnotations` go on its pods: `k8s.v1.cni.cncf.io/networks`, say,
+  attaches them to a network. A change rolls the door out, signing
+  everyone out. Annotations others put on the pods, as
+  `kubectl rollout restart`'s, stay.
 - Pods of `deskube-door` labeled `vdi.desku.be/door: door` reach port
   8090 of every desktop it serves, and 8091 while its clipboard is on,
   and nothing more.
@@ -1505,21 +1511,37 @@ every namespace served. A policy from `config/policy` asks of whoever
 sets or changes a door's spec what doing that by hand would take:
 
 - create on Deployments, ServiceAccounts, Services and Secrets in
-  `spec.namespace`;
-- get on each Secret and ConfigMap the spec names there;
+  `spec.namespace`, which `podAnnotations` take too;
+- get on each Secret and ConfigMap the spec names there.
+
+A door with a `namespaceSelector` asks, in every namespace, cluster
+wide:
+
 - create on RoleBindings, and list and watch on every kind the reader
-  role grants, in every namespace: asked cluster wide, as CEL allows
-  two authorizer checks per expression;
-- create on NetworkPolicies in every namespace: each pod of
-  `spec.namespace` labeled with the door's name reaches the bridge of
-  every desktop served, which believes the user its header names, and
-  its clipboard agent, which asks nobody. By hand, letting pods in
-  takes writing those policies.
+  role grants;
+- create on NetworkPolicies: each pod of `spec.namespace` labeled with
+  the door's name reaches the bridge of every desktop served, which
+  believes the user its header names, and its clipboard agent, which
+  asks nobody. By hand, letting pods in takes writing those policies.
+
+A door that only lists `namespaces` asks the same in each one listed,
+so its writer needs nothing cluster wide:
+
+- create on RoleBindings, and bind on `deskube-door-reader-role`;
+  bind is RBAC's own test for making that binding without holding the
+  role's rules. A writer who holds the rules but not bind is refused:
+  grant bind on that one role;
+- create on NetworkPolicies.
+
+Why six at most: an authorizer check costs CEL 350000, an expression
+may spend 1000000 and a policy 10000000. That is two checks per
+expression and about twenty-eight per policy: three in each of six
+namespaces, beside the eight the door's own namespace may take.
 
 A change to anything but the spec, the garbage collector's included,
 is not asked. In practice VdiDoor is a platform admin's.
-A selector is asked as names are, cluster wide. A namespace labeled
-later is not asked at all: the label is the authorization, see Doors.
+A namespace labeled later is not asked at all: the label is the
+authorization, see Doors.
 Without the policy, whoever may write VdiDoors runs pods of the
 manager's making in any namespace, reads any Secret through an issuer
 of their own, and reads every desktop and claim of the namespaces a
@@ -2032,6 +2054,17 @@ metadata.
 - `make deploy` adds the policy, its binding and the role. The manager
   gains no right.
 
+## Upgrading to doors asked per namespace
+
+- A door that lists its namespaces, with no selector, now asks its
+  writer in each one listed, not cluster wide: see Rights.
+- That asks bind on `deskube-door-reader-role` where the reader rules
+  were asked. An account that held the rules but not bind is refused:
+  grant it bind on that role. Cluster admins hold it.
+- A door listing more than six namespaces keeps running. Its next spec
+  write is refused until it lists six or selects them.
+- Doors that exist are not asked again until their spec is written.
+
 ## Development
 
     make test                  # envtest
@@ -2106,6 +2139,9 @@ cluster: the deskube-images README.
   one is made again under it for another. An admin deletes it.
 - `oc get vdiclaims --field-selector spec.desktopName=<name>` needs
   Kubernetes 1.31; the operator does not.
+- A door serves six listed namespaces at most: a project with more
+  desktop namespaces needs a selector, and so cluster wide rights, or
+  several doors.
 - `hack/e2e-operator.sh` stops and starts its desktop through a claim,
   not run on a cluster yet.
 - A desktop deleted and made again under its name reports `HomeApply`

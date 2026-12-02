@@ -17,9 +17,12 @@ limitations under the License.
 package controller
 
 import (
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -89,8 +92,9 @@ var _ = Describe("Door policy", Ordered, func() {
 
 	door := func(name string, spec vdiv1alpha1.VdiDoorSpec) *vdiv1alpha1.VdiDoor {
 		spec.Namespace = home
-		if spec.Namespaces == nil {
-			spec.Namespaces = []string{"door-policy-served"}
+		// Selected: what is asked cluster wide.
+		if spec.Namespaces == nil && spec.NamespaceSelector == nil {
+			spec.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"desks": "on"}}
 		}
 		return &vdiv1alpha1.VdiDoor{ObjectMeta: metav1.ObjectMeta{Name: name}, Spec: spec}
 	}
@@ -229,5 +233,218 @@ var _ = Describe("Door policy", Ordered, func() {
 		before := got.DeepCopy()
 		got.Spec.Title = "Studio"
 		refused(labeler.Patch(ctx, got, client.MergeFrom(before)), "only who may create Deployments in "+home)
+		// Annotating the door's pods by hand takes making them.
+		got.Spec.Title = ""
+		got.Spec.PodAnnotations = map[string]string{"k8s.v1.cni.cncf.io/networks": "transit"}
+		refused(labeler.Patch(ctx, got, client.MergeFrom(before)), "only who may create Deployments in "+home)
+	})
+})
+
+// The CRD's cap on spec.namespaces, read from the CRD itself.
+func doorNamespacesCap(t *testing.T) int {
+	t.Helper()
+	var crd struct {
+		Spec struct {
+			Versions []struct {
+				Schema struct {
+					OpenAPIV3Schema struct {
+						Properties map[string]struct {
+							Properties map[string]struct {
+								MaxItems *int `json:"maxItems"`
+							} `json:"properties"`
+						} `json:"properties"`
+					} `json:"openAPIV3Schema"`
+				} `json:"schema"`
+			} `json:"versions"`
+		} `json:"spec"`
+	}
+	if err := readManifest(filepath.Join("..", "..", "config", "crd", "bases", "vdi.desku.be_vdidoors.yaml"), &crd); err != nil {
+		t.Fatal(err)
+	}
+	if len(crd.Spec.Versions) != 1 {
+		t.Fatalf("%d versions, want 1", len(crd.Spec.Versions))
+	}
+	most := crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties["spec"].Properties["namespaces"].MaxItems
+	if most == nil {
+		t.Fatal("spec.namespaces has no maxItems")
+	}
+	return *most
+}
+
+var (
+	// A check in a namespace the door lists, by its place in the list.
+	doorPolicyListed = regexp.MustCompile(
+		`authorizer\.group\('([^']*)'\)\.resource\('([^']*)'\)\.namespace\(variables\.served\[(\d+)\]\)\s*(\.name\(variables\.readerRole\))?\s*\.check\('(\w+)'\)`)
+	doorPolicyChecks = regexp.MustCompile(`\.check\(`)
+)
+
+// A door that lists its namespaces asks, in each place the CRD allows,
+// what binding the reader role and letting its pods in take there; and
+// whichever branch runs fits CEL's cost budget.
+func TestDoorPolicyAsksInEachNamespaceListed(t *testing.T) {
+	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
+	if err := readManifest(doorPolicyFile, policy); err != nil {
+		t.Fatal(err)
+	}
+	capped := doorNamespacesCap(t)
+	for _, v := range policy.Spec.Variables {
+		if v.Name == "readerRole" && v.Expression != "'"+DefaultDoorReaderRole+"'" {
+			t.Errorf("the policy names the reader role %s, the manager binds %s", v.Expression, DefaultDoorReaderRole)
+		}
+	}
+	want := []string{
+		"networking.k8s.io/networkpolicies/create",
+		"rbac.authorization.k8s.io/clusterroles/bind",
+		"rbac.authorization.k8s.io/rolebindings/create",
+	}
+	asked := map[int][]string{}
+	guarded := false
+	// An authorizer check costs 350000; an expression may spend 1000000,
+	// a policy 10000000.
+	const check, perExpression, perPolicy = 350000, 1000000, 10000000
+	listed, selected := 0, 0
+	for _, v := range policy.Spec.Validations {
+		n := len(doorPolicyChecks.FindAllString(v.Expression, -1))
+		if n*check > perExpression {
+			t.Errorf("%d checks in one expression: %q", n, v.Expression)
+		}
+		if !strings.HasPrefix(v.Expression, "!variables.wide ||") {
+			listed += n
+		}
+		if !strings.HasPrefix(v.Expression, "variables.wide ||") {
+			selected += n
+		}
+		if v.Expression == fmt.Sprintf("variables.wide || variables.served.size() <= %d", capped) {
+			guarded = true
+		}
+		for _, m := range doorPolicyListed.FindAllStringSubmatch(v.Expression, -1) {
+			i, _ := strconv.Atoi(m[3])
+			if !strings.HasPrefix(v.Expression, fmt.Sprintf("variables.wide || variables.served.size() <= %d ||", i)) {
+				t.Errorf("a check of place %d runs where the list is shorter: %q", i, v.Expression)
+			}
+			if (m[2] == "clusterroles") != (m[4] != "") {
+				t.Errorf("place %d: only the bind check names the reader role: %q", i, v.Expression)
+			}
+			asked[i] = append(asked[i], m[1]+"/"+m[2]+"/"+m[5])
+		}
+	}
+	if !guarded {
+		t.Errorf("the policy does not refuse a list past %d", capped)
+	}
+	for i := range capped {
+		slices.Sort(asked[i])
+		if !slices.Equal(asked[i], want) {
+			t.Errorf("place %d asks %v, want %v", i, asked[i], want)
+		}
+	}
+	if len(asked) != capped {
+		t.Errorf("the policy asks in %d places, the CRD allows %d", len(asked), capped)
+	}
+	if listed*check > perPolicy || selected*check > perPolicy {
+		t.Errorf("%d checks for a list, %d for a selector: over the budget of %d", listed, selected, perPolicy/check)
+	}
+}
+
+var _ = Describe("Door policy, namespaces listed", Ordered, func() {
+	const home = "door-list-home"
+	served := []string{"door-list-a", "door-list-b", "door-list-c", "door-list-d", "door-list-e", "door-list-f"}
+	var lister client.Client
+
+	door := func(name string, namespaces ...string) *vdiv1alpha1.VdiDoor {
+		return &vdiv1alpha1.VdiDoor{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec:       vdiv1alpha1.VdiDoorSpec{Namespace: home, Namespaces: namespaces},
+		}
+	}
+	dry := func(d *vdiv1alpha1.VdiDoor) error { return lister.Create(ctx, d, client.DryRunAll) }
+	grant := func(ns string, rules ...rbacv1.PolicyRule) {
+		GinkgoHelper()
+		name := "door-lister-" + strconv.Itoa(len(rules))
+		Expect(k8sClient.Create(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Rules: rules})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "door-lister"}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name},
+		})).To(Succeed())
+	}
+	bindings := rbacv1.PolicyRule{APIGroups: []string{rbacv1.GroupName}, Resources: []string{"rolebindings"}, Verbs: []string{"create"}}
+	bindReader := rbacv1.PolicyRule{
+		APIGroups: []string{rbacv1.GroupName}, Resources: []string{"clusterroles"},
+		ResourceNames: []string{DefaultDoorReaderRole}, Verbs: []string{"bind"},
+	}
+	policies := rbacv1.PolicyRule{APIGroups: []string{"networking.k8s.io"}, Resources: []string{"networkpolicies"}, Verbs: []string{"create"}}
+
+	BeforeAll(func() {
+		for _, ns := range append([]string{home}, served...) {
+			Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		}
+		installPolicy(doorPolicyFile, doorPolicyBindingFile, home)
+		editor := &rbacv1.ClusterRole{}
+		Expect(readManifest(filepath.Join("..", "..", "config", "rbac", "vdidoor_editor_role.yaml"), editor)).To(Succeed())
+		editor.Name = "door-lister-editor"
+		Expect(k8sClient.Create(ctx, editor)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, editor)
+		binding := &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: editor.Name},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "door-lister"}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: editor.Name},
+		}
+		Expect(k8sClient.Create(ctx, binding)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, binding)
+		lister = userClient("door-lister")
+		// What running a door in home takes, as for every door.
+		grant(home, rbacv1.PolicyRule{
+			APIGroups: []string{"apps"}, Resources: []string{"deployments"}, Verbs: []string{"create"},
+		}, rbacv1.PolicyRule{
+			APIGroups: []string{""}, Resources: []string{"serviceaccounts", "services", "secrets"}, Verbs: []string{"create"},
+		}, rbacv1.PolicyRule{
+			APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"client"}, Verbs: []string{"get"},
+		}, rbacv1.PolicyRule{
+			APIGroups: []string{""}, Resources: []string{"configmaps"}, ResourceNames: []string{"ca"}, Verbs: []string{"get"},
+		})
+		grant(served[0], bindings, bindReader, policies)
+		grant(served[1], bindings, bindReader)
+		grant(served[2], bindings)
+		for _, ns := range served[3:] {
+			grant(ns, bindings, bindReader, policies)
+		}
+		// The policy takes effect a moment after it is made.
+		Eventually(func() error { return dry(door("probe", served[2])) }, "10s").
+			Should(MatchError(ContainSubstring("ValidatingAdmissionPolicy")))
+	})
+
+	It("asks in each namespace listed, nothing cluster wide", func() {
+		Eventually(func() error { return dry(door("one", served[0])) }, "10s").Should(Succeed())
+		Expect(dry(door("two", served[0], served[1]))).To(MatchError(ContainSubstring(
+			"only who may create NetworkPolicies in " + served[1] + " may have a door serve it")))
+		Expect(dry(door("three", served[0], served[2]))).To(MatchError(ContainSubstring(
+			"only who may create RoleBindings in " + served[2] + " and bind " + DefaultDoorReaderRole + " there")))
+		grant(served[1], policies)
+		Eventually(func() error { return dry(door("two", served[0], served[1])) }, "10s").Should(Succeed())
+
+		// A selector asks cluster wide, a list beside it included.
+		selected := door("selected", served[0])
+		selected.Spec.NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"desks": "on"}}
+		Expect(dry(selected)).To(MatchError(ContainSubstring("only who may create RoleBindings in every namespace")))
+	})
+
+	It("fits CEL's cost budget with six namespaces and every name the spec may give", func() {
+		grant(served[2], bindReader, policies)
+		signIn := vdiv1alpha1.DoorClient{
+			ClientID:     "door",
+			ClientSecret: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "client"}, Key: "secret"},
+			CA:           &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "ca"}, Key: "ca.crt"},
+		}
+		full := door("full", served...)
+		full.Spec.PublicURL = "https://desks.example.org"
+		full.Spec.OAuth = &vdiv1alpha1.DoorOAuth{DoorClient: signIn}
+		full.Spec.OIDC = &vdiv1alpha1.DoorOIDC{DoorClient: signIn, Issuer: "https://id.example.org"}
+		Eventually(func() error { return dry(full) }, "10s").Should(Succeed())
+	})
+
+	It("lists six namespaces at most", func() {
+		err := k8sClient.Create(ctx, door("seven", "n1", "n2", "n3", "n4", "n5", "n6", "n7"), client.DryRunAll)
+		Expect(apierrors.IsInvalid(err)).To(BeTrue(), "%v", err)
+		Expect(err).To(MatchError(ContainSubstring("must have at most 6 items")))
 	})
 })
