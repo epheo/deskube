@@ -1397,7 +1397,7 @@ no Event as the person.
   says `Referrer-Policy: no-referrer` and, for a door at
   `https://desks.example.org`:
 
-      Content-Security-Policy: sandbox allow-scripts;
+      Content-Security-Policy: sandbox allow-scripts allow-pointer-lock;
         default-src https://desks.example.org;
         connect-src https://desks.example.org wss://desks.example.org;
         script-src https://desks.example.org 'wasm-unsafe-eval';
@@ -1409,6 +1409,12 @@ no Event as the person.
   host by fetch, socket, image or font. Its origin is named, not
   'self', whose meaning in an opaque origin differs between browsers.
   `--public-url` gives it; without one, the request's host.
+- The frame's own `sandbox` says the same, `allow-scripts
+  allow-pointer-lock`: both must allow what the page does.
+- Pointer lock lets the page hide the cursor and take its motion,
+  for games that capture the mouse. Nothing more comes with it: no
+  navigation, pop-up, storage or origin. The page asks for it only on
+  a click in it, the browser says so on screen, and Esc ends it.
 - A link holds 3 minutes, `--play-ttl`, renewed while the player page
   is open; never past 12 hours, `--play-max`, nor past its session.
 - While it holds, the door relays HTTP and WebSocket to that desktop's
@@ -1455,6 +1461,12 @@ The player's page:
   desktop, Super, Alt+Tab and Ctrl+W among them, and Esc is held to
   leave: the hint says so. Firefox and Safari go full screen without
   it, and the hint says Ctrl+W stays the browser's.
+- Lock Mouse, in the stream's own side panel at its left edge,
+  captures the mouse for games: the bridge's client sends its motion
+  as relative moves, raw where the browser allows, and the cursor
+  hides. Esc gives it back, held under Keyboard Lock, and leaving full
+  screen with it; the hint says so. The desktop's cursor then follows
+  the pointer again.
 - Own window opens the desktop in its pop-up window, as a new link,
   and this page lets its own go.
 - The link drops when the door's own calls for it get no answer from

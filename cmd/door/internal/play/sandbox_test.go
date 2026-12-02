@@ -149,15 +149,15 @@ func TestPreflightAnsweredByTheDoor(t *testing.T) {
 // a CSP source cannot name confines the page to nothing.
 func TestPolicyNamesTheDoor(t *testing.T) {
 	for origin, want := range map[string]string{
-		"https://desks.example.org": "sandbox allow-scripts; default-src https://desks.example.org; " +
+		"https://desks.example.org": "sandbox allow-scripts allow-pointer-lock; default-src https://desks.example.org; " +
 			"connect-src https://desks.example.org wss://desks.example.org; " +
 			"script-src https://desks.example.org 'wasm-unsafe-eval'; style-src https://desks.example.org 'unsafe-inline'; frame-ancestors 'self'",
-		"http://localhost:18080": "sandbox allow-scripts; default-src http://localhost:18080; " +
+		"http://localhost:18080": "sandbox allow-scripts allow-pointer-lock; default-src http://localhost:18080; " +
 			"connect-src http://localhost:18080 ws://localhost:18080; " +
 			"script-src http://localhost:18080 'wasm-unsafe-eval'; style-src http://localhost:18080 'unsafe-inline'; frame-ancestors 'self'",
-		"http://[::1]:8080": "sandbox allow-scripts; default-src 'none'; connect-src 'none'; " +
+		"http://[::1]:8080": "sandbox allow-scripts allow-pointer-lock; default-src 'none'; connect-src 'none'; " +
 			"script-src 'none' 'wasm-unsafe-eval'; style-src 'none' 'unsafe-inline'; frame-ancestors 'self'",
-		"https://a.example; script-src *": "sandbox allow-scripts; default-src 'none'; connect-src 'none'; " +
+		"https://a.example; script-src *": "sandbox allow-scripts allow-pointer-lock; default-src 'none'; connect-src 'none'; " +
 			"script-src 'none' 'wasm-unsafe-eval'; style-src 'none' 'unsafe-inline'; frame-ancestors 'self'",
 	} {
 		if got := csp(origin); got != want {

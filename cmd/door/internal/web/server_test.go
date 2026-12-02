@@ -414,7 +414,7 @@ func TestOpenShowsThePlayer(t *testing.T) {
 		t.Fatalf("open answered %s to %s", res.Status, player)
 	}
 	res, body := r.do(t, http.MethodGet, player, "", nil, c)
-	if res.StatusCode != http.StatusOK || !strings.Contains(body, `sandbox="allow-scripts"`) {
+	if res.StatusCode != http.StatusOK || !strings.Contains(body, `sandbox="allow-scripts allow-pointer-lock"`) {
 		t.Fatalf("player %s %s", res.Status, body)
 	}
 	if strings.Contains(body, "/play/") {
