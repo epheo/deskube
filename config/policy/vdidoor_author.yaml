@@ -6,12 +6,17 @@
 # any namespace, kube-system included, and to post a Secret of that
 # namespace to an issuer of one's own: the manager as a confused deputy.
 # Whoever sets or changes a door's spec is asked what doing it by hand
-# would take.
-# The served namespaces are asked cluster wide, not one by one: CEL
-# allows two authorizer checks per expression, about thirty a policy.
-# A namespaceSelector is asked the same. A namespace labeled later is
-# never asked here: the label is the authorization, and only who may
-# update a Namespace sets one.
+# would take. Pod annotations among it: annotating a pod in
+# spec.namespace takes creating it there.
+# A door with a namespaceSelector is asked cluster wide. A namespace
+# labeled later is never asked here: the label is the authorization,
+# and only who may update a Namespace sets one.
+# A door with a list alone is asked in each namespace listed, so the
+# account that writes it needs nothing cluster wide. An authorizer check
+# costs 350000, an expression may spend 1000000 and a policy 10000000:
+# two checks per expression, about twenty-eight per policy, so no
+# all() over the list. The six namespaces the CRD allows are each
+# written out, three checks each, beside the home's eight at most.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -32,6 +37,14 @@ spec:
   variables:
   - name: home
     expression: object.spec.namespace
+  - name: wide
+    expression: object.spec.?namespaceSelector.hasValue()
+  - name: served
+    expression: object.spec.?namespaces.orValue([])
+  # config/default's name for config/rbac/door_reader_role.yaml, which
+  # the manager binds as DefaultDoorReaderRole.
+  - name: readerRole
+    expression: "'deskube-door-reader-role'"
   - name: oauthSecret
     expression: object.spec.?oauth.?clientSecret.?name.orValue('')
   - name: oauthCA
@@ -84,8 +97,9 @@ spec:
   # One check per rule of config/rbac/door_reader_role.yaml.
   # internal/controller/door_policy_test.go fails when the two differ.
   - expression: >-
+      !variables.wide ||
       authorizer.group('rbac.authorization.k8s.io').resource('rolebindings').check('create').allowed()
-    message: only who may create RoleBindings in every namespace may name the namespaces a door serves
+    message: only who may create RoleBindings in every namespace may select the namespaces a door serves
     reason: Forbidden
   # Every pod of spec.namespace labeled with the door's name reaches the
   # bridge and the clipboard agent of every desktop served, past each
@@ -93,28 +107,148 @@ spec:
   # names, the agent asks nobody. By hand, letting pods in takes writing
   # those policies.
   - expression: >-
+      !variables.wide ||
       authorizer.group('networking.k8s.io').resource('networkpolicies').check('create').allowed()
     message: >-
       a door's pods reach every bridge it serves: only who may create NetworkPolicies in every namespace may
-      name its namespaces
+      select its namespaces
     reason: Forbidden
   - expression: >-
+      !variables.wide ||
       authorizer.group('vdi.desku.be').resource('vdipools').check('list').allowed() &&
       authorizer.group('vdi.desku.be').resource('vdipools').check('watch').allowed()
     message: a door reads every pool it serves, only who may list and watch them in every namespace may run one
     reason: Forbidden
   - expression: >-
+      !variables.wide ||
       authorizer.group('vdi.desku.be').resource('vdiclaims').check('list').allowed() &&
       authorizer.group('vdi.desku.be').resource('vdiclaims').check('watch').allowed()
     message: a door reads every claim it serves, only who may list and watch them in every namespace may run one
     reason: Forbidden
   - expression: >-
+      !variables.wide ||
       authorizer.group('vdi.desku.be').resource('vdiinstances').check('list').allowed() &&
       authorizer.group('vdi.desku.be').resource('vdiinstances').check('watch').allowed()
     message: a door reads every desktop it serves, only who may list and watch them in every namespace may run one
     reason: Forbidden
   - expression: >-
+      !variables.wide ||
       authorizer.group('discovery.k8s.io').resource('endpointslices').check('list').allowed() &&
       authorizer.group('discovery.k8s.io').resource('endpointslices').check('watch').allowed()
     message: a door reads the endpoints of what it serves, only who may list and watch them in every namespace may run one
+    reason: Forbidden
+  # A list alone: what binding the reader role and letting the door's
+  # pods in takes, in each namespace listed. bind on the role is RBAC's
+  # own test for making that binding without holding its rules.
+  # A door listed past the CRD's cap before it existed is refused here.
+  - expression: variables.wide || variables.served.size() <= 6
+    message: a door lists six namespaces at most, or selects them
+    reason: Forbidden
+  - expression: >-
+      variables.wide || variables.served.size() <= 0 ||
+      (authorizer.group('rbac.authorization.k8s.io').resource('rolebindings').namespace(variables.served[0])
+      .check('create').allowed() &&
+      authorizer.group('rbac.authorization.k8s.io').resource('clusterroles').namespace(variables.served[0])
+      .name(variables.readerRole).check('bind').allowed())
+    messageExpression: >-
+      'only who may create RoleBindings in ' + variables.served[0] + ' and bind ' + variables.readerRole +
+      ' there may have a door serve it'
+    reason: Forbidden
+  - expression: >-
+      variables.wide || variables.served.size() <= 0 ||
+      authorizer.group('networking.k8s.io').resource('networkpolicies').namespace(variables.served[0])
+      .check('create').allowed()
+    messageExpression: >-
+      "a door's pods reach every bridge it serves: only who may create NetworkPolicies in " +
+      variables.served[0] + ' may have a door serve it'
+    reason: Forbidden
+  - expression: >-
+      variables.wide || variables.served.size() <= 1 ||
+      (authorizer.group('rbac.authorization.k8s.io').resource('rolebindings').namespace(variables.served[1])
+      .check('create').allowed() &&
+      authorizer.group('rbac.authorization.k8s.io').resource('clusterroles').namespace(variables.served[1])
+      .name(variables.readerRole).check('bind').allowed())
+    messageExpression: >-
+      'only who may create RoleBindings in ' + variables.served[1] + ' and bind ' + variables.readerRole +
+      ' there may have a door serve it'
+    reason: Forbidden
+  - expression: >-
+      variables.wide || variables.served.size() <= 1 ||
+      authorizer.group('networking.k8s.io').resource('networkpolicies').namespace(variables.served[1])
+      .check('create').allowed()
+    messageExpression: >-
+      "a door's pods reach every bridge it serves: only who may create NetworkPolicies in " +
+      variables.served[1] + ' may have a door serve it'
+    reason: Forbidden
+  - expression: >-
+      variables.wide || variables.served.size() <= 2 ||
+      (authorizer.group('rbac.authorization.k8s.io').resource('rolebindings').namespace(variables.served[2])
+      .check('create').allowed() &&
+      authorizer.group('rbac.authorization.k8s.io').resource('clusterroles').namespace(variables.served[2])
+      .name(variables.readerRole).check('bind').allowed())
+    messageExpression: >-
+      'only who may create RoleBindings in ' + variables.served[2] + ' and bind ' + variables.readerRole +
+      ' there may have a door serve it'
+    reason: Forbidden
+  - expression: >-
+      variables.wide || variables.served.size() <= 2 ||
+      authorizer.group('networking.k8s.io').resource('networkpolicies').namespace(variables.served[2])
+      .check('create').allowed()
+    messageExpression: >-
+      "a door's pods reach every bridge it serves: only who may create NetworkPolicies in " +
+      variables.served[2] + ' may have a door serve it'
+    reason: Forbidden
+  - expression: >-
+      variables.wide || variables.served.size() <= 3 ||
+      (authorizer.group('rbac.authorization.k8s.io').resource('rolebindings').namespace(variables.served[3])
+      .check('create').allowed() &&
+      authorizer.group('rbac.authorization.k8s.io').resource('clusterroles').namespace(variables.served[3])
+      .name(variables.readerRole).check('bind').allowed())
+    messageExpression: >-
+      'only who may create RoleBindings in ' + variables.served[3] + ' and bind ' + variables.readerRole +
+      ' there may have a door serve it'
+    reason: Forbidden
+  - expression: >-
+      variables.wide || variables.served.size() <= 3 ||
+      authorizer.group('networking.k8s.io').resource('networkpolicies').namespace(variables.served[3])
+      .check('create').allowed()
+    messageExpression: >-
+      "a door's pods reach every bridge it serves: only who may create NetworkPolicies in " +
+      variables.served[3] + ' may have a door serve it'
+    reason: Forbidden
+  - expression: >-
+      variables.wide || variables.served.size() <= 4 ||
+      (authorizer.group('rbac.authorization.k8s.io').resource('rolebindings').namespace(variables.served[4])
+      .check('create').allowed() &&
+      authorizer.group('rbac.authorization.k8s.io').resource('clusterroles').namespace(variables.served[4])
+      .name(variables.readerRole).check('bind').allowed())
+    messageExpression: >-
+      'only who may create RoleBindings in ' + variables.served[4] + ' and bind ' + variables.readerRole +
+      ' there may have a door serve it'
+    reason: Forbidden
+  - expression: >-
+      variables.wide || variables.served.size() <= 4 ||
+      authorizer.group('networking.k8s.io').resource('networkpolicies').namespace(variables.served[4])
+      .check('create').allowed()
+    messageExpression: >-
+      "a door's pods reach every bridge it serves: only who may create NetworkPolicies in " +
+      variables.served[4] + ' may have a door serve it'
+    reason: Forbidden
+  - expression: >-
+      variables.wide || variables.served.size() <= 5 ||
+      (authorizer.group('rbac.authorization.k8s.io').resource('rolebindings').namespace(variables.served[5])
+      .check('create').allowed() &&
+      authorizer.group('rbac.authorization.k8s.io').resource('clusterroles').namespace(variables.served[5])
+      .name(variables.readerRole).check('bind').allowed())
+    messageExpression: >-
+      'only who may create RoleBindings in ' + variables.served[5] + ' and bind ' + variables.readerRole +
+      ' there may have a door serve it'
+    reason: Forbidden
+  - expression: >-
+      variables.wide || variables.served.size() <= 5 ||
+      authorizer.group('networking.k8s.io').resource('networkpolicies').namespace(variables.served[5])
+      .check('create').allowed()
+    messageExpression: >-
+      "a door's pods reach every bridge it serves: only who may create NetworkPolicies in " +
+      variables.served[5] + ' may have a door serve it'
     reason: Forbidden

@@ -708,6 +708,37 @@ func doorVolumes(door *vdiv1alpha1.VdiDoor) ([]corev1.Volume, []corev1.VolumeMou
 	return vols, mounts
 }
 
+// annotationDoorPodKeys records on a door's Deployment the pod
+// annotations its spec put there. One dropped from the spec leaves the
+// pods; another's, as kubectl rollout restart's, stays and restarts
+// nothing again.
+const annotationDoorPodKeys = "vdi.desku.be/pod-annotations"
+
+func annotateDoorPods(d *appsv1.Deployment, want map[string]string) {
+	pod := d.Spec.Template.Annotations
+	for _, k := range strings.Split(d.Annotations[annotationDoorPodKeys], ",") {
+		if _, kept := want[k]; !kept {
+			delete(pod, k)
+		}
+	}
+	if len(want) > 0 && pod == nil {
+		pod = map[string]string{}
+	}
+	maps.Copy(pod, want)
+	if len(pod) == 0 {
+		pod = nil
+	}
+	d.Spec.Template.Annotations = pod
+	if len(want) == 0 {
+		delete(d.Annotations, annotationDoorPodKeys)
+		return
+	}
+	if d.Annotations == nil {
+		d.Annotations = map[string]string{}
+	}
+	d.Annotations[annotationDoorPodKeys] = strings.Join(slices.Sorted(maps.Keys(want)), ",")
+}
+
 // fillDoorDeployment fills the door's Deployment in place.
 // One replica, Recreate: sessions and links live in a door's memory,
 // and two pods would each hold half.
@@ -719,6 +750,7 @@ func fillDoorDeployment(d *appsv1.Deployment, door *vdiv1alpha1.VdiDoor, image s
 		d.Spec.Selector = &metav1.LabelSelector{MatchLabels: map[string]string{vdiv1alpha1.DoorLabel: door.Name}}
 	}
 	d.Spec.Template.Labels = pod
+	annotateDoorPods(d, door.Spec.PodAnnotations)
 	vols, mounts := doorVolumes(door)
 	spec := &d.Spec.Template.Spec
 	spec.ServiceAccountName = door.Name

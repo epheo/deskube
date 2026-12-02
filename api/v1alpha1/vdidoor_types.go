@@ -64,7 +64,11 @@ type VdiDoorSpec struct {
 	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	Namespace string `json:"namespace"`
 	// Namespaces are those whose desktops the door serves, by name.
+	// Six at most: without a namespaceSelector, config/policy asks its
+	// writer three authorizer checks in each, and CEL's cost budget
+	// holds about twenty-eight a policy. Select more instead.
 	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=6
 	// +kubebuilder:validation:items:MaxLength=63
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	// +listType=set
@@ -100,6 +104,12 @@ type VdiDoorSpec struct {
 	// tests. When unset, on only while neither oauth nor oidc is set.
 	// +optional
 	PasteToken *bool `json:"pasteToken,omitempty"`
+	// PodAnnotations go on the door's pods: k8s.v1.cni.cncf.io/networks,
+	// say, attaches them to a network. Writing them asks what annotating
+	// a pod there by hand takes, create on Deployments in spec.namespace.
+	// A change rolls the door out, signing everyone out.
+	// +optional
+	PodAnnotations map[string]string `json:"podAnnotations,omitempty"`
 }
 
 // DoorClient is the client a door is registered as at a sign-in
