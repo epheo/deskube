@@ -449,12 +449,12 @@ var _ = Describe("Browser play", Ordered, func() {
 	It("admits a door's pods to the bridge and clipboard ports alone, and no other door's", func() {
 		Expect(doorRules("b-on")).To(ConsistOf(admits(bridgeAndClipboard...)))
 		// The rest of the policy is as without doors.
-		with := desktopPolicy("b-on", loadBalancerBasePort, false, managerNS, nil, true)
+		with := desktopPolicy("b-on", ownAddressBasePort, false, managerNS, nil, true)
 		with.Ingress = append(with.Ingress, admits(bridgeAndClipboard...))
 		Expect(samePolicy("b-on", with)).To(BeTrue())
 		// No bridge, no door.
 		Expect(doorRules("b-off")).To(BeEmpty())
-		Expect(samePolicy("b-off", desktopPolicy("b-off", loadBalancerBasePort, false, managerNS, nil, false))).To(BeTrue())
+		Expect(samePolicy("b-off", desktopPolicy("b-off", ownAddressBasePort, false, managerNS, nil, false))).To(BeTrue())
 	})
 
 	It("carries the clipboard on the bridge's Service and slice, and starts its agent", func() {
@@ -542,7 +542,7 @@ var _ = Describe("Browser play", Ordered, func() {
 		vdi.Status.ClientsOf = clientsBeforeOwner
 		Expect(k8sClient.Status().Update(ctx, vdi)).To(Succeed())
 		pass("b-unpair")
-		Expect(samePolicy("b-unpair", closedPolicy("b-unpair", loadBalancerBasePort, false, managerNS))).To(BeTrue())
+		Expect(samePolicy("b-unpair", closedPolicy("b-unpair", ownAddressBasePort, false, managerNS))).To(BeTrue())
 		Expect(doorRules("b-unpair")).To(BeEmpty())
 
 		// A home a former desktop left for another: refused, closed.

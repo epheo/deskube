@@ -51,8 +51,27 @@ func TestQuotaRefusalIn(t *testing.T) {
 	}{
 		"a GPU": {
 			`pods "design-ann-7d9f-x2" is forbidden: exceeded quota: tenant-gpu, requested: requests.nvidia.com/gpu.shared=1, ` +
-				`used: requests.nvidia.com/gpu.shared=0, limited: requests.nvidia.com/gpu.shared=0`,
+				`used: requests.nvidia.com/gpu.shared=1, limited: requests.nvidia.com/gpu.shared=1`,
 			reasonQuotaExceeded, []string{"GPU"},
+		},
+		"a GPU quota of none": {
+			`pods "design-ann-7d9f-x2" is forbidden: exceeded quota: tenant-gpu, requested: requests.nvidia.com/gpu.shared=1, ` +
+				`used: requests.nvidia.com/gpu.shared=0, limited: requests.nvidia.com/gpu.shared=0`,
+			reasonQuotaUnmet, []string{"GPU"},
+		},
+		"node ports a tenant has none of": {
+			`services "quiet" is forbidden: exceeded quota: tenant, requested: services.nodeports=7, ` +
+				`used: services.nodeports=0, limited: services.nodeports=0`,
+			reasonQuotaUnmet, []string{"node ports"},
+		},
+		"fewer node ports than a window, load balancers full": {
+			`services "quiet" is forbidden: exceeded quota: tenant, requested: services.loadbalancers=1,services.nodeports=7, ` +
+				`used: services.loadbalancers=2,services.nodeports=0, limited: services.loadbalancers=2,services.nodeports=6`,
+			reasonQuotaUnmet, []string{"node ports"},
+		},
+		"services full": {
+			`services "quiet-bridge" is forbidden: exceeded quota: tenant, requested: services=1, used: services=10, limited: services=10`,
+			reasonQuotaExceeded, []string{"services"},
 		},
 		"CPU and memory, requests and limits alike": {
 			`pods "a" is forbidden: exceeded quota: compute, requested: limits.memory=8Gi,requests.cpu=2,requests.memory=4Gi, ` +
@@ -90,6 +109,25 @@ func TestQuotaRefusalIn(t *testing.T) {
 		for _, said := range []string{q.desktopMessage("design"), q.claimMessage("design")} {
 			expectNoQuotaDetail(t, said)
 		}
+	}
+}
+
+// A limit below what one desktop asks never frees: an admin acts.
+func TestQuotaTooSmallSaysWhoActs(t *testing.T) {
+	ports := quotaRefusalIn(`services "a" is forbidden: exceeded quota: t, requested: services.nodeports=7, ` +
+		`used: services.nodeports=0, limited: services.nodeports=0`)
+	if got, want := ports.desktopMessage("design"),
+		"The quota of namespace design is too small for this desktop's node ports: an admin changes its class or the quota."; got != want {
+		t.Errorf("desktop: %q, want %q", got, want)
+	}
+	if got, want := ports.claimMessage("design"),
+		"The quota of namespace design is too small for a desktop's node ports: an admin changes the pool's class or the quota."; got != want {
+		t.Errorf("claim: %q, want %q", got, want)
+	}
+	seats := quotaRefusalIn(`vdiinstances.vdi.desku.be "design-" is forbidden: exceeded quota: seats, ` +
+		`requested: count/vdiinstances.vdi.desku.be=1, used: count/vdiinstances.vdi.desku.be=0, limited: count/vdiinstances.vdi.desku.be=0`)
+	if got, want := seats.claimMessage("design"), "The quota of namespace design allows no desktop: an admin raises it."; got != want {
+		t.Errorf("seats: %q, want %q", got, want)
 	}
 }
 
@@ -139,9 +177,9 @@ var _ = Describe("Quota refusals", Ordered, func() {
 		GinkgoHelper()
 		Expect(k8sClient.Get(ctx, key(name), obj)).To(Succeed())
 	}
-	// quota sets hard as both spec and status: envtest runs no quota
-	// controller, and admission reads the status.
-	quota := func(name string, hard corev1.ResourceList) {
+	// quota sets hard as both spec and status, and used, none when nil:
+	// envtest runs no quota controller, and admission reads the status.
+	quota := func(name string, hard, used corev1.ResourceList) {
 		GinkgoHelper()
 		q := &corev1.ResourceQuota{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}}
 		err := k8sClient.Get(ctx, key(name), q)
@@ -154,7 +192,7 @@ var _ = Describe("Quota refusals", Ordered, func() {
 		}
 		q.Status.Hard, q.Status.Used = hard, corev1.ResourceList{}
 		for res := range hard {
-			q.Status.Used[res] = resource.MustParse("0")
+			q.Status.Used[res] = used[res]
 		}
 		Expect(k8sClient.Status().Update(ctx, q)).To(Succeed())
 	}
@@ -187,7 +225,9 @@ var _ = Describe("Quota refusals", Ordered, func() {
 	})
 
 	It("says plainly that the home has no room, and clears once there is", func() {
-		quota("tight", corev1.ResourceList{corev1.ResourceRequestsStorage: resource.MustParse("1Gi")})
+		// The home asks 20Gi: it fits the quota, not what is left of it.
+		quota("tight", corev1.ResourceList{corev1.ResourceRequestsStorage: resource.MustParse("20Gi")},
+			corev1.ResourceList{corev1.ResourceRequestsStorage: resource.MustParse("1Gi")})
 		vdi := &vdiv1alpha1.VdiInstance{
 			ObjectMeta: metav1.ObjectMeta{Name: "homeless", Namespace: ns},
 			Spec:       vdiv1alpha1.VdiInstanceSpec{ClassName: class, Owner: "ann"},
@@ -209,7 +249,7 @@ var _ = Describe("Quota refusals", Ordered, func() {
 		Expect(vdi.Status.Phase).To(Equal(vdiv1alpha1.PhaseProvisioning))
 		Expect(meta.FindStatusCondition(vdi.Status.Conditions, ConditionReady).Reason).To(Equal(reasonQuotaExceeded))
 
-		quota("tight", corev1.ResourceList{corev1.ResourceRequestsStorage: resource.MustParse("100Gi")})
+		quota("tight", corev1.ResourceList{corev1.ResourceRequestsStorage: resource.MustParse("100Gi")}, nil)
 		Eventually(func() string {
 			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("homeless")})
 			Expect(err).NotTo(HaveOccurred())
@@ -219,8 +259,10 @@ var _ = Describe("Quota refusals", Ordered, func() {
 	})
 
 	It("forgets a desktop deleted while it waited", func() {
-		quota("tight", corev1.ResourceList{corev1.ResourceRequestsStorage: resource.MustParse("1Gi")})
-		DeferCleanup(quota, "tight", corev1.ResourceList{corev1.ResourceRequestsStorage: resource.MustParse("100Gi")})
+		quota("tight", corev1.ResourceList{corev1.ResourceRequestsStorage: resource.MustParse("20Gi")},
+			corev1.ResourceList{corev1.ResourceRequestsStorage: resource.MustParse("1Gi")})
+		DeferCleanup(quota, "tight", corev1.ResourceList{corev1.ResourceRequestsStorage: resource.MustParse("100Gi")},
+			corev1.ResourceList(nil))
 		vdi := &vdiv1alpha1.VdiInstance{
 			ObjectMeta: metav1.ObjectMeta{Name: "brief", Namespace: ns},
 			Spec:       vdiv1alpha1.VdiInstanceSpec{ClassName: class, Owner: "cy"},
@@ -252,7 +294,7 @@ var _ = Describe("Quota refusals", Ordered, func() {
 		dep.Status.Conditions = []appsv1.DeploymentCondition{{
 			Type: appsv1.DeploymentReplicaFailure, Status: corev1.ConditionTrue, Reason: "FailedCreate",
 			Message: `pods "homeless-7d9f-x2" is forbidden: exceeded quota: tenant-gpu, requested: requests.nvidia.com/gpu.shared=1, ` +
-				`used: requests.nvidia.com/gpu.shared=0, limited: requests.nvidia.com/gpu.shared=0`,
+				`used: requests.nvidia.com/gpu.shared=1, limited: requests.nvidia.com/gpu.shared=1`,
 		}}
 		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
 		_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key("homeless")})
@@ -271,8 +313,9 @@ var _ = Describe("Quota refusals", Ordered, func() {
 	})
 
 	It("tells a claim no desktop could be made for, and binds it once there is room", func() {
-		// Admission counts from the quota's status, which envtest's has at zero.
-		quota("seats", corev1.ResourceList{"count/vdiinstances.vdi.desku.be": resource.MustParse("0")})
+		// Admission counts from the quota's status: one seat, taken.
+		quota("seats", corev1.ResourceList{"count/vdiinstances.vdi.desku.be": resource.MustParse("1")},
+			corev1.ResourceList{"count/vdiinstances.vdi.desku.be": resource.MustParse("1")})
 		pool := &vdiv1alpha1.VdiPool{
 			ObjectMeta: metav1.ObjectMeta{Name: "design", Namespace: ns},
 			Spec:       vdiv1alpha1.VdiPoolSpec{ClassName: class, Seats: 3},
@@ -295,7 +338,7 @@ var _ = Describe("Quota refusals", Ordered, func() {
 			"You get one once there is: when another is given back, or an admin raises the quota."))
 		expectNoQuotaDetail(GinkgoT(), claim.Status.Message)
 
-		quota("seats", corev1.ResourceList{"count/vdiinstances.vdi.desku.be": resource.MustParse("5")})
+		quota("seats", corev1.ResourceList{"count/vdiinstances.vdi.desku.be": resource.MustParse("5")}, nil)
 		Eventually(func() vdiv1alpha1.VdiClaimPhase {
 			_, err := r.reconcilePool(ctx, reconcile.Request{NamespacedName: key("design")})
 			Expect(err).NotTo(HaveOccurred())

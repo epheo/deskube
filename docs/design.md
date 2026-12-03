@@ -1323,6 +1323,7 @@ NodePort exposure needs one window of 27 ports per desktop:
 base-5, base, base+1, base+9, base+10, base+11, base+21.
 Bases start at 30016 and step by 32, so 86 desktops fit one cluster.
 LoadBalancer exposure uses base 47989 and one IP per desktop.
+None uses base 47989 too, on the pod IP, and holds no window.
 Its Service sets `allocateLoadBalancerNodePorts: false`. By default
 each of its ports takes a random node port, and those split the
 windows. Load balancers that forward to node ports, some cloud ones,
@@ -1350,6 +1351,29 @@ does not exist yet drops its window: an unpinned one takes the next
 free window, a pinned one reports PortConflict.
 A Service that exists keeps its window even then: a stale cache makes
 the manager create it again, and its own ports read as taken.
+
+A desktop that changes to NodePort with a base outside the node port
+range, 47989 from LoadBalancer or None, drops it and takes a window.
+Kept, its Service was refused on every pass.
+
+### No address
+
+Expose type None makes no Service for the stream. Nothing but a native
+client read it:
+
+- The manager reads Sunshine on the pod IP: serverinfo, the admin API,
+  pairing.
+- The bridge reaches Sunshine on 127.0.0.1, in the pod.
+- Doors dial the bridge's own Service, which stays.
+
+A ClusterIP Service would only have named the stream ports to every
+pod in the cluster, other tenants' included. Its stream ports take no
+source instead, see Network.
+It is for namespaces whose quota allows no node port or load balancer,
+as a public cloud's tenant projects. Changing to None deletes the
+Service, its node ports with it.
+A manager outside the cluster, --probe-external, cannot read it: it
+reads through the client address, which None has not.
 
 ## The web UI
 
@@ -1817,6 +1841,8 @@ Each desktop has a NetworkPolicy on its pod, ingress only:
 
 - The six Moonlight ports from any source. NodePort and load balancer
   traffic arrives SNATed from node addresses; no ipBlock names clients.
+  Under None from no source: no client may reach them. The manager
+  takes base and base+1, as in the closed policy.
 - The readiness probe is HTTP on base, one of the six. Kubernetes
   admits the pod's own node regardless.
 - The web port from pods labeled `control-plane: controller-manager`

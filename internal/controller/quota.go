@@ -29,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -43,24 +44,31 @@ import (
 const (
 	// The quota has no room: it starts by itself once there is.
 	reasonQuotaExceeded = "QuotaExceeded"
-	// The quota asks the pod for limits or requests it leaves unset: an
-	// admin changes the class or the quota.
+	// The quota asks the pod for limits or requests it leaves unset, or
+	// allows less than it asks with nothing else used: an admin changes
+	// the class or the quota.
 	reasonQuotaUnmet = "QuotaUnmet"
 )
 
 var (
 	// apiserver/pkg/admission/plugin/resourcequota: the exceeded resources alone.
-	quotaRoom = regexp.MustCompile(`exceeded quota: [^,]+, requested: (\S+), used: `)
+	quotaRoom = regexp.MustCompile(`exceeded quota: [^,]+, requested: (\S+), used: \S+, limited: (\S+)`)
 	// "failed quota: <name>: must specify limits.cpu for: bridge", say.
 	quotaUnset    = regexp.MustCompile(`failed quota: [^:]+: must specify (.*)`)
 	quotaResource = regexp.MustCompile(`(?:requests|limits)\.[A-Za-z0-9./-]+|\b(?:cpu|memory)\b`)
 )
+
+// quotaDesktops is the word for a pool's count of desktops.
+const quotaDesktops = "desktops"
 
 // quotaRefusal is a quota's refusal of what the manager made, told in
 // words its person may read.
 type quotaRefusal struct {
 	reason string
 	kinds  []string
+	// tooSmall: the quota allows less than asked even with nothing else
+	// used, as a limit of 0 node ports does.
+	tooSmall bool
 	// The apiserver's message, for the manager's log alone.
 	detail string
 }
@@ -78,23 +86,32 @@ func asQuotaRefusal(err error) *quotaRefusal {
 // quotaRefusalIn reads a quota's refusal from a message, as a ReplicaSet
 // condition carries one, nil when it is none.
 func quotaRefusalIn(message string) *quotaRefusal {
+	q := &quotaRefusal{reason: reasonQuotaExceeded, detail: message}
 	var names []string
-	reason := reasonQuotaExceeded
 	if m := quotaRoom.FindStringSubmatch(message); m != nil {
-		for _, pair := range strings.Split(m[1], ",") {
-			name, _, _ := strings.Cut(pair, "=")
-			names = append(names, name)
+		limited := map[string]*resource.Quantity{}
+		for _, a := range quotaAmounts(m[2]) {
+			limited[a.name] = a.amount
+		}
+		var short []string
+		for _, a := range quotaAmounts(m[1]) {
+			names = append(names, a.name)
+			if limit := limited[a.name]; a.amount != nil && limit != nil && a.amount.Cmp(*limit) > 0 {
+				short = append(short, a.name)
+			}
+		}
+		if len(short) > 0 {
+			q.reason, q.tooSmall, names = reasonQuotaUnmet, true, short
 		}
 	} else if m := quotaUnset.FindStringSubmatch(message); m != nil {
-		reason, names = reasonQuotaUnmet, quotaResource.FindAllString(m[1], -1)
+		q.reason, names = reasonQuotaUnmet, quotaResource.FindAllString(m[1], -1)
 	}
 	if len(names) == 0 {
 		return nil
 	}
-	q := &quotaRefusal{reason: reason, detail: message}
 	for _, name := range names {
 		// What the pod must set is named as the pod spells it.
-		if reason == reasonQuotaExceeded {
+		if q.reason == reasonQuotaExceeded || q.tooSmall {
 			name = quotaWord(name)
 		}
 		if !slices.Contains(q.kinds, name) {
@@ -104,10 +121,31 @@ func quotaRefusalIn(message string) *quotaRefusal {
 	return q
 }
 
+// quotaAmount is nil where the message's amount does not parse: never
+// read as too small then.
+type quotaAmount struct {
+	name   string
+	amount *resource.Quantity
+}
+
+// quotaAmounts reads "name=amount,...", in its order.
+func quotaAmounts(list string) []quotaAmount {
+	var out []quotaAmount
+	for pair := range strings.SplitSeq(list, ",") {
+		name, amount, _ := strings.Cut(pair, "=")
+		a := quotaAmount{name: name}
+		if parsed, err := resource.ParseQuantity(amount); err == nil {
+			a.amount = &parsed
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
 // quotaWord is a quota's resource name in a word a person reads. A
 // storage class's name stays out: it is the cluster's, not theirs.
-func quotaWord(resource string) string {
-	name := strings.TrimPrefix(strings.TrimPrefix(resource, "requests."), "limits.")
+func quotaWord(res string) string {
+	name := strings.TrimPrefix(strings.TrimPrefix(res, "requests."), "limits.")
 	switch {
 	case strings.Contains(name, "gpu"):
 		return "GPU"
@@ -117,20 +155,30 @@ func quotaWord(resource string) string {
 		return "memory"
 	case name == "ephemeral-storage":
 		return "local storage"
-	case name == "storage", strings.Contains(resource, "persistentvolumeclaims"),
-		strings.Contains(resource, ".storageclass.storage.k8s.io/"):
+	case name == "storage", strings.Contains(res, "persistentvolumeclaims"),
+		strings.Contains(res, ".storageclass.storage.k8s.io/"):
 		return "storage"
-	case resource == "count/vdiinstances.vdi.desku.be":
-		return "desktops"
-	case resource == "pods", resource == "count/pods":
+	case res == "count/vdiinstances.vdi.desku.be":
+		return quotaDesktops
+	case res == "pods", res == "count/pods":
 		return "pods"
+	case res == "services.nodeports":
+		return "node ports"
+	case res == "services.loadbalancers":
+		return "load balancers"
+	case res == "services", res == "count/services":
+		return "services"
 	}
-	return resource
+	return res
 }
 
 // desktopMessage says what a quota's refusal of a desktop's pod or home
 // means, and what happens next.
 func (q *quotaRefusal) desktopMessage(namespace string) string {
+	if q.tooSmall {
+		return "The quota of namespace " + namespace + " is too small for this desktop's " + words(q.kinds) +
+			": an admin changes its class or the quota."
+	}
 	if q.reason == reasonQuotaUnmet {
 		return "The quota of namespace " + namespace + " asks each pod to set " + words(q.kinds) +
 			", which this desktop's pod leaves unset: an admin changes its class or the quota."
@@ -141,7 +189,14 @@ func (q *quotaRefusal) desktopMessage(namespace string) string {
 
 // claimMessage says the same to a claim no desktop could be made for.
 func (q *quotaRefusal) claimMessage(namespace string) string {
-	if slices.Equal(q.kinds, []string{"desktops"}) {
+	switch {
+	case q.tooSmall && slices.Equal(q.kinds, []string{quotaDesktops}):
+		return "The quota of namespace " + namespace + " allows no desktop: an admin raises it."
+	case q.tooSmall:
+		return "The quota of namespace " + namespace + " is too small for a desktop's " + words(q.kinds) +
+			": an admin changes the pool's class or the quota."
+	}
+	if slices.Equal(q.kinds, []string{quotaDesktops}) {
 		return "The quota of namespace " + namespace + " has no room for another desktop. " +
 			"You get one once there is: when another is given back, or an admin raises the quota."
 	}

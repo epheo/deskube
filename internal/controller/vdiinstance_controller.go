@@ -221,6 +221,7 @@ func (r *VdiInstanceReconciler) reconcile(
 		return ctrl.Result{}, err
 	}
 
+	dropOffWindowBase(vdi, &settings)
 	if vdi.Status.BasePort == 0 {
 		base, err := r.chooseBasePort(ctx, vdi, &settings)
 		if err != nil {
@@ -337,15 +338,23 @@ func (r *VdiInstanceReconciler) endPass(
 	return r.reconcilePairing(ctx, vdi, served, result, mark)
 }
 
+// dropOffWindowBase drops a base its own address took, 47989 say, from a
+// desktop that now needs node ports: its Service would be refused.
+func dropOffWindowBase(vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec) {
+	if nodeWindow(settings.Expose.Type) && vdi.Status.BasePort != 0 && !nodePortBaseValid(vdi.Status.BasePort) {
+		vdi.Status.BasePort = 0
+	}
+}
+
 // chooseBasePort honours a pinned port, else takes the lowest free window.
 func (r *VdiInstanceReconciler) chooseBasePort(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
 ) (int32, error) {
-	if settings.Expose.Type == vdiv1alpha1.ExposeLoadBalancer {
+	if !nodeWindow(settings.Expose.Type) {
 		if vdi.Spec.Expose.BasePort != 0 {
 			return vdi.Spec.Expose.BasePort, nil
 		}
-		return loadBalancerBasePort, nil
+		return ownAddressBasePort, nil
 	}
 	pinned := vdi.Spec.Expose.BasePort
 	if pinned != 0 && !nodePortBaseValid(pinned) {
@@ -391,8 +400,7 @@ func (r *VdiInstanceReconciler) heldNodePorts(
 	}
 	for i := range desktops.Items {
 		other := &desktops.Items[i]
-		if other.UID == vdi.UID ||
-			resolve(other, classByName[other.Spec.ClassName]).Expose.Type == vdiv1alpha1.ExposeLoadBalancer {
+		if other.UID == vdi.UID || !nodeWindow(resolve(other, classByName[other.Spec.ClassName]).Expose.Type) {
 			continue
 		}
 		holder := "VdiInstance " + other.Namespace + "/" + other.Name
@@ -872,10 +880,21 @@ func podContainer(pod *corev1.PodSpec, name string) corev1.Container {
 	return corev1.Container{Name: name}
 }
 
+// ensureService makes none for type None: the manager reads Sunshine on
+// the pod IP, the bridge on 127.0.0.1, doors dial the bridge's Service.
+// One would only name the stream ports to every pod in the cluster.
 func (r *VdiInstanceReconciler) ensureService(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
 ) (*corev1.Service, error) {
 	svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: vdi.Name, Namespace: vdi.Namespace}}
+	if settings.Expose.Type == vdiv1alpha1.ExposeNone {
+		err := r.deleteOwned(ctx, vdi, svc)
+		// A former desktop's, which another type would take over, holds node ports.
+		if err == nil && formerService(svc, vdi) {
+			err = client.IgnoreNotFound(r.Delete(ctx, svc, client.Preconditions{UID: ptr.To(svc.UID)}))
+		}
+		return svc, err
+	}
 	_, err := r.createOrUpdate(ctx, svc, func() error {
 		labelManaged(svc, vdi.Name)
 		// The manager writes its endpoints: see ensureEndpoints.
@@ -1101,20 +1120,11 @@ func (r *VdiInstanceReconciler) updateStatus(
 	reason, message = refused.over(vdi.Namespace, reason, message)
 	setCondition(vdi, ConditionPodReady, podReady, reason, message)
 
-	host, err := r.clientHost(ctx, vdi, svc, pod)
-	if host != "" {
-		vdi.Status.Address = net.JoinHostPort(host, strconv.Itoa(int(vdi.Status.BasePort)))
-		vdi.Status.WebUI = "https://" + net.JoinHostPort(host, strconv.Itoa(int(vdi.Status.BasePort+sunshine.OffsetWeb)))
-	}
-	// Not webOpen: --probe-external opens the port to the manager, not to users.
-	if !ptr.Deref(settings.Expose.WebUI, false) {
-		vdi.Status.WebUI = ""
-	}
-	setCondition(vdi, ConditionNetworkReady, err == nil && host != "", "Address", errString(err))
+	reached, wayIn := r.reportNetwork(ctx, vdi, settings, svc, pod)
 
 	streaming := false
 	vdi.Status.SessionState = ""
-	if podReady && host != "" {
+	if podReady && reached {
 		if live == nil {
 			live = r.readSession(ctx, vdi, pod)
 		}
@@ -1129,7 +1139,7 @@ func (r *VdiInstanceReconciler) updateStatus(
 		r.readStream(ctx, vdi)
 	}
 
-	ready := podReady && streaming && host != ""
+	ready := podReady && streaming && wayIn
 	reason, _ = refused.over(vdi.Namespace, "Aggregate", "")
 	switch {
 	case ready && (serving == nil || pod == nil || serving.UID != pod.UID):
@@ -1384,6 +1394,42 @@ func phase(running, ready bool, pod *corev1.Pod, unmetNeeds bool) vdiv1alpha1.Vd
 }
 
 // clientHost is the address a Moonlight client dials.
+// NetworkReady's reasons under expose type None.
+const (
+	reasonDoorOnly = "DoorOnly"
+	reasonNoWayIn  = "NoWayIn"
+)
+
+// reportNetwork sets the client address and NetworkReady. reached: the
+// manager may read Sunshine. wayIn: a client has a way to the desktop.
+func (r *VdiInstanceReconciler) reportNetwork(
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
+	svc *corev1.Service, pod *corev1.Pod,
+) (reached, wayIn bool) {
+	if settings.Expose.Type == vdiv1alpha1.ExposeNone {
+		vdi.Status.Address, vdi.Status.WebUI = "", ""
+		if !browserPlay(settings) {
+			setCondition(vdi, ConditionNetworkReady, false, reasonNoWayIn,
+				"the desktop has no way in: expose type None publishes no address, and its browser is off: "+
+					"an admin turns the browser on, or sets another type, on "+adminSetsOn(pooledBy(vdi) != ""))
+			return true, false
+		}
+		setCondition(vdi, ConditionNetworkReady, true, reasonDoorOnly, "")
+		return true, true
+	}
+	host, err := r.clientHost(ctx, vdi, svc, pod)
+	if host != "" {
+		vdi.Status.Address = net.JoinHostPort(host, strconv.Itoa(int(vdi.Status.BasePort)))
+		vdi.Status.WebUI = "https://" + net.JoinHostPort(host, strconv.Itoa(int(vdi.Status.BasePort+sunshine.OffsetWeb)))
+	}
+	// Not webOpen: --probe-external opens the port to the manager, not to users.
+	if !ptr.Deref(settings.Expose.WebUI, false) {
+		vdi.Status.WebUI = ""
+	}
+	setCondition(vdi, ConditionNetworkReady, err == nil && host != "", "Address", errString(err))
+	return host != "", host != ""
+}
+
 func (r *VdiInstanceReconciler) clientHost(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, svc *corev1.Service, pod *corev1.Pod,
 ) (string, error) {

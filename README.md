@@ -13,7 +13,7 @@ behalf.
 
     VdiInstance --> Deployment (one desktop pod, or none when stopped)
                 --> PersistentVolumeClaim (the home)
-                --> Service (6 ports, 7 with the web UI; NodePort or LoadBalancer)
+                --> Service (6 ports, 7 with the web UI; NodePort or LoadBalancer; none under None)
                 --> Service <name>-bridge (the web bridge and the clipboard; ClusterIP)
                 --> EndpointSlices (the desktop's own pod, for both Services)
                 --> NetworkPolicy (the pod takes nothing else)
@@ -102,6 +102,7 @@ From a release, install it as above and start at step 3.
    address instead of the pod IP, and every desktop publishes its web
    UI port to any source. For development only.
    `status.webUI` still names only the web UIs `expose.webUI` publishes.
+   It cannot read a desktop of expose type `None`, which has no client address.
    In the cluster the manager reads its namespace from `POD_NAMESPACE`,
    set by `config/manager`; without it or `--probe-external` it exits.
 
@@ -1642,7 +1643,8 @@ door serves.
 ### When a quota refuses a desktop
 
 A namespace's ResourceQuota may have no room for a desktop's home, its
-pod, or, on a pool, the desktop itself.
+pod, its Service, or, on a pool, the desktop itself.
+A refused Service says so on NetworkReady, the rest on PodReady.
 The desktop and its claim say so, in words its person may read:
 
 - The desktop: PodReady and Ready False, reason `QuotaExceeded`, phase
@@ -1661,9 +1663,19 @@ unset: reason `QuotaUnmet`, phase Failed. An admin changes the class,
 or the quota. The bridge sets both its own; a quota on `limits.cpu`
 needs `resources.limits.cpu` on the desktop's class too.
 
+A quota below what one desktop asks, with nothing else in use, never
+makes room: reason `QuotaUnmet`, phase Failed.
+"The quota of namespace design is too small for this desktop's node
+ports: an admin changes its class or the quota."
+A claim reads "...is too small for a desktop's node ports: an admin
+changes the pool's class or the quota.", or, for desktops, "...allows
+no desktop: an admin raises it."
+A quota of no node ports is one: its desktops take expose type `None`,
+see Exposure.
+
 The person may get their desktop and claim, not list quotas. Status
 names the kinds of resource alone: CPU, memory, GPU, storage,
-desktops, pods. The quota's name, its limits, the namespace's usage
+desktops, pods, node ports, load balancers, services. The quota's name, its limits, the namespace's usage
 and a storage class's name stay in the manager's log, as the
 apiserver wrote them. A project admin reads their quota itself.
 
@@ -2044,6 +2056,17 @@ The queries are not run here: no Prometheus took part in the check.
   NodePort desktops need. Cost: a load balancer that forwards to node
   ports, as some cloud ones do, has nowhere to send traffic. MetalLB
   does not need them.
+- `None`: no Service for the stream, no node port, no address. A door's
+  browser is the one way in, through the bridge's own Service. For a
+  namespace whose quota allows no node port or load balancer.
+  - Moonlight cannot reach it: `status.address` stays empty, and its
+    stream ports take no source.
+  - Port 47989, or the pinned one: each pod has its own IP.
+  - `webUI` and `host` have no effect.
+  - NetworkReady is True, reason `DoorOnly`. With `browser: false` it
+    has no way in: False, reason `NoWayIn`, and the desktop is not Ready.
+  - Changing to another type makes the Service again; a base outside
+    30000-32767 gets a window first.
 
 The operator skips any window where another desktop or any Service in
 the cluster holds one of the seven ports.
@@ -2057,6 +2080,8 @@ Each desktop has a NetworkPolicy:
 - Moonlight's six ports take any source: NodePort and load balancer
   traffic arrives SNATed from node addresses. The kubelet's readiness
   probe is on one of them, base.
+  Under `None` they take none: the manager alone reaches base and
+  base+1, as in the closed policy.
 - The web UI port, base+1, takes only the manager's pods, by namespace
   and pod label, unless the web UI is published.
 - The web bridge's port, 8090, takes only the pods of the doors that

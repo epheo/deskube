@@ -100,14 +100,19 @@ spec:
                       restarts the desktop.
                     type: boolean
                   host:
-                    description: Host overrides the address reported to clients, for
-                      example a DNS name.
+                    description: |-
+                      Host overrides the address reported to clients, for example a DNS
+                      name. Type None reports none.
                     type: string
                   type:
-                    description: Type is NodePort when empty.
+                    description: |-
+                      Type is NodePort when empty. None makes no Service for the stream
+                      and takes no node port: only a door's browser reaches the desktop,
+                      and Moonlight cannot.
                     enum:
                     - NodePort
                     - LoadBalancer
+                    - None
                     type: string
                   webUI:
                     description: |-
@@ -115,6 +120,7 @@ spec:
                       answer any address instead of private ones only. Changing it
                       restarts the desktop. Behind a LoadBalancer the web UI also needs
                       host: it refuses changes from an address it was not started with.
+                      None publishes nothing: there it stays off.
                     type: boolean
                 type: object
               home:
@@ -1260,7 +1266,9 @@ spec:
             description: VdiInstanceStatus reports what a client needs to connect.
             properties:
               address:
-                description: Address is what to type in Moonlight, host:port.
+                description: |-
+                  Address is what to type in Moonlight, host:port; none under
+                  expose type None.
                 type: string
               adminSecret:
                 description: AdminSecret holds the Sunshine web UI credentials.

@@ -235,7 +235,7 @@ var _ = Describe("Desktop classes", Ordered, func() {
 			g.Expect(svc.Spec.AllocateLoadBalancerNodePorts).To(HaveValue(BeFalse()))
 			vdi := &vdiv1alpha1.VdiInstance{}
 			g.Expect(k8sClient.Get(ctx, key("remote-a"), vdi)).To(Succeed())
-			g.Expect(vdi.Status.BasePort).To(Equal(int32(loadBalancerBasePort)))
+			g.Expect(vdi.Status.BasePort).To(Equal(int32(ownAddressBasePort)))
 		}, "10s", "100ms").Should(Succeed())
 	})
 

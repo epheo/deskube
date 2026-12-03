@@ -151,11 +151,11 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 	}
 	closed := func(name string) bool {
 		GinkgoHelper()
-		return equality.Semantic.DeepEqual(policy(name), closedPolicy(name, loadBalancerBasePort, false, managerNS))
+		return equality.Semantic.DeepEqual(policy(name), closedPolicy(name, ownAddressBasePort, false, managerNS))
 	}
 	opened := func(name string) bool {
 		GinkgoHelper()
-		return equality.Semantic.DeepEqual(policy(name), desktopPolicy(name, loadBalancerBasePort, false, managerNS, nil, true))
+		return equality.Semantic.DeepEqual(policy(name), desktopPolicy(name, ownAddressBasePort, false, managerNS, nil, true))
 	}
 	unpairCondition := func(name string) *metav1.Condition {
 		GinkgoHelper()
@@ -364,7 +364,7 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		// Each step sees whether the desktop is closed to clients then.
 		fake.onCall = func(step string) string {
 			if p := (&networkingv1.NetworkPolicy{}); k8sClient.Get(ctx, key(watched), p) == nil &&
-				equality.Semantic.DeepEqual(p.Spec, closedPolicy(watched, loadBalancerBasePort, false, managerNS)) {
+				equality.Semantic.DeepEqual(p.Spec, closedPolicy(watched, ownAddressBasePort, false, managerNS)) {
 				return step + ":closed"
 			}
 			return step + ":open"
