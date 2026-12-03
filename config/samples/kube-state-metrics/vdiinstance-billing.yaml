@@ -18,13 +18,14 @@ spec:
       name: [metadata, name]
     metrics:
     - name: info
-      help: A desktop's class and pool; an empty class is a desktop made from an image alone.
+      help: A desktop's class, pool and isolation, VM or Container; an empty class is a desktop made from an image alone.
       each:
         type: Info
         info:
           labelsFromPath:
             class: [spec, className]
             pool: [metadata, labels, vdi.desku.be/pool]
+            isolation: [status, isolation]
     - name: phase
       help: The desktop's phase, 1 for the one it is in.
       each:

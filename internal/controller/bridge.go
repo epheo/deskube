@@ -107,7 +107,7 @@ func agentStarts(template *corev1.PodTemplateSpec) bool {
 
 // fillBridge fills the bridge's container in place, as fillPodSpec
 // does the desktop's.
-func fillBridge(c *corev1.Container, image string) {
+func fillBridge(c *corev1.Container, image string, vm bool) {
 	c.Image = image
 	// Pinned by digest: a restart must not wait on the registry.
 	c.ImagePullPolicy = corev1.PullIfNotPresent
@@ -133,6 +133,11 @@ func fillBridge(c *corev1.Container, image string) {
 		Limits: corev1.ResourceList{
 			corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("128Mi"),
 		},
+	}
+	if vm {
+		// It sits in the VM, whose memory once touched stays held: the
+		// pod's memory request is its limit, as the desktop's must be.
+		c.Resources.Requests[corev1.ResourceMemory] = c.Resources.Limits[corev1.ResourceMemory]
 	}
 	c.VolumeMounts = []corev1.VolumeMount{{Name: bridgeName, MountPath: bridgeStatePath}}
 	c.SecurityContext = &corev1.SecurityContext{

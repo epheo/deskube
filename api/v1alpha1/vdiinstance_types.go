@@ -112,10 +112,22 @@ type Placement struct {
 	// +optional
 	PriorityClassName string `json:"priorityClassName,omitempty"`
 	// RuntimeClassName picks the container runtime, a GPU one for example.
+	// One labeled IsolationLabel: VM makes a VM desktop, see
+	// status.isolation. While it does not exist the desktop waits.
 	// +kubebuilder:validation:MinLength=1
 	// +optional
 	RuntimeClassName *string `json:"runtimeClassName,omitempty"`
 }
+
+// IsolationLabel, set to IsolationVM on a RuntimeClass, says it starts
+// a VM for each pod. Staff set it on the RuntimeClass, not on each
+// class: every desktop on that runtime gets the VM tier, whoever wrote
+// its class.
+const (
+	IsolationLabel     = "vdi.desku.be/isolation"
+	IsolationVM        = "VM"
+	IsolationContainer = "Container"
+)
 
 // VdiInstanceSpec defines one desktop for one owner. A field it sets
 // wins over its class's; expose, stream, home and placement merge field
@@ -288,6 +300,15 @@ type VdiInstanceStatus struct {
 	// else its limit. Absent when it requests none.
 	// +optional
 	GPU corev1.ResourceList `json:"gpu,omitempty"`
+	// Isolation is VM when the desktop's RuntimeClass is labeled
+	// vdi.desku.be/isolation: VM, Container otherwise. A VM desktop holds
+	// its whole memory limit while it runs. It needs CPU and memory
+	// limits, its memory request at its limit, no nestedSandboxes and no
+	// GPU. While its RuntimeClass does not exist it keeps the tier last
+	// read, the one a pod still running has.
+	// +kubebuilder:validation:Enum=Container;VM
+	// +optional
+	Isolation string `json:"isolation,omitempty"`
 	// RunningSince is when the desktop's current pod was scheduled to a
 	// node, its requests held there from then: what billing counts as
 	// running. Absent while no pod of it is scheduled. A new pod, after a
@@ -386,6 +407,7 @@ type VdiInstanceStatus struct {
 // +kubebuilder:printcolumn:name="Session",type=string,JSONPath=`.status.sessionState`
 // +kubebuilder:printcolumn:name="Owner",type=string,JSONPath=`.spec.owner`
 // +kubebuilder:printcolumn:name="Class",type=string,JSONPath=`.spec.className`,priority=1
+// +kubebuilder:printcolumn:name="Isolation",type=string,JSONPath=`.status.isolation`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // VdiInstance is a streamed virtual desktop.

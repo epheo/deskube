@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/json"
@@ -52,6 +53,7 @@ const (
 	seccompNode           = "NodeProfile"
 	seccompPending        = "ProfilePending"
 	seccompNone           = "Unconfined"
+	seccompVMBoundary     = "VMBoundary"
 )
 
 // The Security Profiles Operator's resource. It is read and written as
@@ -101,6 +103,18 @@ func (r *VdiInstanceReconciler) chooseSeccomp(
 		return seccompChoice{Reason: seccompPending, Message: "waiting for the seccomp profile to reach the nodes"}, nil
 	}
 	return localhost(path, seccompManaged), nil
+}
+
+// reportSeccomp sets SeccompFiltered. A VM desktop's pod keeps its
+// filter all the same, for Pod Security admission.
+func reportSeccomp(vdi *vdiv1alpha1.VdiInstance, seccomp seccompChoice) {
+	if vdi.Status.Isolation == vdiv1alpha1.IsolationVM {
+		setConditionStatus(vdi, ConditionSeccompFiltered, metav1.ConditionUnknown, seccompVMBoundary,
+			"the VM is the boundary: whether the pod's seccomp filter applies inside it is the runtime's setting")
+		return
+	}
+	setCondition(vdi, ConditionSeccompFiltered,
+		seccomp.Reason != seccompNone && seccomp.Reason != seccompPending, seccomp.Reason, seccomp.Message)
 }
 
 func localhost(path, reason string) seccompChoice {

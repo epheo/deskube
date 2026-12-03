@@ -26,6 +26,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	nodev1 "k8s.io/api/node/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -144,6 +145,10 @@ var _ = Describe("Desktop classes", Ordered, func() {
 			<-stopped
 		})
 
+		// gpuNodes names it: a desktop waits for a RuntimeClass that does not exist.
+		gpu := &nodev1.RuntimeClass{ObjectMeta: metav1.ObjectMeta{Name: "gpu"}, Handler: "nvidia"}
+		Expect(k8sClient.Create(ctx, gpu)).To(Succeed())
+		DeferCleanup(func() { Expect(client.IgnoreNotFound(k8sClient.Delete(ctx, gpu))).To(Succeed()) })
 		class("office", vdiv1alpha1.VdiClassSpec{
 			Image: "registry.example/office:1",
 			Resources: corev1.ResourceRequirements{

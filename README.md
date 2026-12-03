@@ -297,7 +297,9 @@ Owners need none: `className` and `placement` are admin fields.
 `nodeSelector`, `tolerations`, `affinity`, `priorityClassName`,
 `runtimeClassName`.
 
-- `runtimeClassName` picks a runtime: the way to a GPU runtime.
+- `runtimeClassName` picks a runtime: the way to a GPU runtime, or to
+  a VM, see VM desktops. While that RuntimeClass does not exist, the
+  desktop waits.
 - Each field comes whole from one side: nodeSelector keys and
   tolerations are not merged.
 - Unset, the pod has none of them: desktops without placement keep
@@ -1337,7 +1339,8 @@ Every call made for the person presents it.
 - Each desktop, claim and offer is a tile: two letters of its name,
   its state, what happens next and when, one Open, and a menu.
 - States are DeskuBe's phases. "Not read yet" before any, "Class
-  missing" when the class does not exist, "restart requested" beside
+  missing" when the class does not exist, "Runtime missing" when its
+  RuntimeClass does not exist, "restart requested" beside
   the phase until it rolls out. "Nth in line" for a claim that waits
   for a seat, "Cannot start" for a Failed desktop or a refused claim.
 - Times on a tile, each from the object the tile shows, which they may
@@ -1745,6 +1748,88 @@ The manager binds that role with `--sandbox-scc-role=<ClusterRole>`.
 - Renamed, each desktop's binding moves to the new role on its next
   pass.
 
+## VM desktops
+
+A desktop may run in a VM of its own, with Kata Containers for one:
+the VM, not the node's kernel, is then its boundary.
+Staff mark each RuntimeClass that starts a VM per pod:
+
+    apiVersion: node.k8s.io/v1
+    kind: RuntimeClass
+    metadata:
+      name: kata
+      labels:
+        vdi.desku.be/isolation: VM
+    handler: kata
+    overhead:
+      podFixed: {cpu: 250m, memory: 320Mi}
+
+A class names it:
+
+    apiVersion: vdi.desku.be/v1alpha1
+    kind: VdiClass
+    metadata:
+      name: desktop-vm
+    spec:
+      image: ghcr.io/epheo/deskube-desktop:main
+      resources:
+        requests: {cpu: "2", memory: 8Gi}
+        limits: {cpu: "4", memory: 8Gi}
+      placement:
+        runtimeClassName: kata
+
+- The label is the RuntimeClass's, not the class's: every desktop on
+  that runtime is a VM desktop, whoever wrote its class.
+- Without it, Kata or not, the runtime is a container one to DeskuBe.
+- `status.isolation` is `VM` or `Container`.
+- Setting or removing the label moves the desktops on it to the other
+  tier, its price included, each checked again.
+- Their pod changes, the bridge's memory request: each running desktop
+  on it restarts once, when its session ends.
+- Tested with Kata Containers 4.4, runtime-rs: about 50 fps at 1080p
+  on 2.1 CPUs of a 4 CPU limit, software encoded; a 12 s warm start;
+  the home volume works.
+
+A VM desktop needs, and is refused without:
+
+- CPU and memory limits: Kata sizes the VM from the pod's limits, the
+  bridge's 500m and 128Mi included.
+- Its memory request at its limit, or unset: memory the guest touched
+  stays held on the node until the VM ends. The manager raises the
+  bridge's request to its limit, so the pod's request is its limit.
+- No `nestedSandboxes`: the VM gives its desktop sandboxes. The pod
+  takes no user namespace, no unmasked `/proc`, no sandbox account:
+  deskube-desktop runs at restricted-v2 in it.
+- No GPU: none reaches a VM yet.
+
+Refused: PodReady False, reason `VMSettingsRefused`, phase Failed, its
+message saying what an admin changes.
+The manager makes and changes nothing then: a running pod keeps its
+session, and `running: false` still stops it.
+
+What it costs:
+
+- A VM desktop holds its whole memory limit for its life: count it so
+  in quotas and in its price.
+- Kubernetes adds the RuntimeClass's `overhead` to the pod: quotas
+  count it too.
+
+`SeccompFiltered` is Unknown, reason `VMBoundary`.
+The pod keeps the runtime's default filter, for Pod Security
+admission. Whether the runtime applies it inside the guest is its own
+setting, which DeskuBe cannot see.
+
+A RuntimeClass that does not exist, VM or not: PodReady and Ready
+False, reason `RuntimeClassNotFound`, phase Provisioning.
+Nothing is made or changed; a running pod stays.
+The status does not name it: it may be the class's, which the owner
+does not read. The manager's log does.
+The RuntimeClass watch wakes the desktop once it exists.
+
+`runtimeClassName` is placement: set on a desktop, it asks create on
+VdiClasses, see Who may name a class. A VM class is a tier: grant
+`use` on it as on any class.
+
 ## What an image needs
 
 An image names the spec fields it needs true, comma separated, in its
@@ -1809,6 +1894,12 @@ replicas alone changed.
 PodReady is False, reason `ImageNeedsUnmet`, while the image needs a
 field true that the desktop lacks, see What an image needs.
 `status.unmetNeeds` lists those fields.
+PodReady is False, reason `RuntimeClassNotFound`, while the desktop's
+RuntimeClass does not exist, and reason `VMSettingsRefused` while a VM
+desktop's settings cannot make a pod: see VM desktops.
+`status.isolation` is `VM` or `Container`: see VM desktops.
+SeccompFiltered says which seccomp filter the desktop runs under,
+Unknown on a VM desktop.
 Ready is False, reason `EndpointsPending`, until the Services'
 endpoints name the desktop's pod.
 BridgeClient is False while the web bridge's new client is not
@@ -1896,6 +1987,8 @@ read by whoever reads the desktop:
   of it is. A new pod, after a restart or a stop and start, sets it
   anew: count the time it is present, not the time since.
 - `status.gpu`: the GPUs or shares of one its pod requests.
+- `status.isolation`: `VM` or `Container`. A VM desktop holds its
+  whole memory limit while it runs, see VM desktops.
 - `status.homeSize`: the home's size as bound, else as asked. Billed
   while the desktop exists, running or not.
 - `spec.className` and the `vdi.desku.be/pool` label: what to price
@@ -1909,7 +2002,7 @@ series, each by namespace and name:
 
 | Series | From |
 |---|---|
-| `deskube_vdiinstance_info{class,pool}` | spec.className, the pool label |
+| `deskube_vdiinstance_info{class,pool,isolation}` | spec.className, the pool label, status.isolation |
 | `deskube_vdiinstance_phase{phase}` | status.phase, 1 for the one it is in |
 | `deskube_vdiinstance_running_since_seconds` | status.runningSince, Unix seconds |
 | `deskube_vdiinstance_gpu_requests{resource}` | status.gpu, one per resource |
@@ -1921,7 +2014,8 @@ series, each by namespace and name:
   which. A person's name stays out of staff metrics.
 - Whoever may scrape that kube-state-metrics reads every desktop's
   status: keep it to staff.
-- Checked with kube-state-metrics v2.19.1, every series as above.
+- Checked with kube-state-metrics v2.19.1, every series as above,
+  before the info series gained `isolation`.
 
 An hour's counts, with a 1 minute resolution, to start from:
 
@@ -2206,6 +2300,18 @@ metadata.
 - A namespace whose quota counts `requests.cpu` takes 25m more per
   such desktop.
 
+## Upgrading to VM desktops
+
+- The manager gets, lists and watches RuntimeClasses: their metadata
+  alone, cluster scoped, few.
+- A desktop naming a RuntimeClass that does not exist now waits,
+  reason `RuntimeClassNotFound`, where its pod stayed Pending.
+- No desktop changes until staff label a RuntimeClass. Then each
+  running desktop on it restarts once, when its session ends, and bills
+  as VM: see VM desktops.
+- The door says "Runtime missing" for a desktop whose RuntimeClass does
+  not exist.
+
 ## Upgrading to doors asked per namespace
 
 - A door that lists its namespaces, with no selector, now asks its
@@ -2222,6 +2328,7 @@ metadata.
     make test                  # envtest
     make lint
     hack/e2e-operator.sh       # a desktop, pairing, a stream, a claim's stop and start, on a cluster
+                               # CLASS=desktop-vm ISOLATION=VM: the same, on a VM desktop
     make build-installer IMG=<image>@sha256:<digest> DOOR_IMG=<image>@sha256:<digest>
                                # dist/install.yaml, as a release renders it
 
@@ -2261,6 +2368,8 @@ cluster: the deskube-images README.
   `nvidia.com/gpu.shared: 1`. An NVIDIA node needs the changes in
   `docs/gpu-nvidia.md` first.
 - The gaming images also need a GPU, see the GPU gap.
+- VM desktops ran on one cluster, MicroShift with Kata 4.4, by hand:
+  the manager's VM mode has no cluster run yet. They take no GPU.
 - A home on storage that ignores `fsGroup`, such as NFS, hostPath, or
   a CSI driver whose `fsGroupPolicy` is `None`, is writable only if
   the storage makes it so for the desktop's user.

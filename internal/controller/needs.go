@@ -89,12 +89,9 @@ func reportNeeds(vdi *vdiv1alpha1.VdiInstance, pod *corev1.Pod, podReady bool) (
 // the owner fields policy refuses them, and the pool fields policy
 // refuses them on a pool's desktop, which takes them from its class.
 func unmetNeedsMessage(needs []string, pooled bool) string {
-	what, where := "it", "the desktop or its class"
+	what := "it"
 	if len(needs) > 1 {
 		what = "each"
 	}
-	if pooled {
-		where = "its class"
-	}
-	return "the image needs " + strings.Join(needs, ", ") + ": an admin sets " + what + " true on " + where
+	return "the image needs " + strings.Join(needs, ", ") + ": an admin sets " + what + " true on " + adminSetsOn(pooled)
 }
