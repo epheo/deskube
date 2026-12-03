@@ -300,6 +300,23 @@ func (b *Browser) eval(t testing.TB, script string, await bool) string {
 // as a person does: the page gets a click it may act on as theirs.
 func (b *Browser) Click(t testing.TB, selector string) {
 	t.Helper()
+	x, y := b.center(t, selector)
+	for _, kind := range []string{"mousePressed", "mouseReleased"} {
+		b.Call(t, "Input.dispatchMouseEvent", map[string]any{
+			"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1,
+		}, nil)
+	}
+}
+
+// Hover moves the mouse onto the element selector names.
+func (b *Browser) Hover(t testing.TB, selector string) {
+	t.Helper()
+	x, y := b.center(t, selector)
+	b.Call(t, "Input.dispatchMouseEvent", map[string]any{"type": "mouseMoved", "x": x, "y": y}, nil)
+}
+
+func (b *Browser) center(t testing.TB, selector string) (x, y float64) {
+	t.Helper()
 	var box struct {
 		Result struct {
 			Value []float64 `json:"value"`
@@ -312,13 +329,9 @@ func (b *Browser) Click(t testing.TB, selector string) {
 		"returnByValue": true,
 	}, &box)
 	if len(box.Result.Value) != 2 {
-		t.Fatalf("no %s to click", selector)
+		t.Fatalf("no %s to point at", selector)
 	}
-	for _, kind := range []string{"mousePressed", "mouseReleased"} {
-		b.Call(t, "Input.dispatchMouseEvent", map[string]any{
-			"type": kind, "x": box.Result.Value[0], "y": box.Result.Value[1], "button": "left", "clickCount": 1,
-		}, nil)
-	}
+	return box.Result.Value[0], box.Result.Value[1]
 }
 
 func quote(s string) string {

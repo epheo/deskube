@@ -38,6 +38,8 @@ func TestBrowserPlayerFrameLocksThePointer(t *testing.T) {
 const say = (what) => fetch("heard", { method: "POST", body: what });
 document.addEventListener("pointerlockchange", () => say(document.pointerLockElement === input ? "locked" : "released"));
 document.addEventListener("pointerlockerror", () => say("refused"));
+let over = false;
+input.addEventListener("mousemove", () => { if (!over) { over = true; say("over"); } });
 // As the client: raw motion first, the plain lock where it is not supported.
 input.addEventListener("mousedown", async () => {
   try { await input.requestPointerLock({ unadjustedMovement: true }); }
@@ -67,6 +69,16 @@ say("ready");`,
 		if time.Now().After(deadline) {
 			t.Fatal("the frame's page never loaded")
 		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	// The frame is another site's, so another process's: Chromium sends it
+	// input only once its hit-test data reached the browser, a while
+	// after its page ran. A press before went to the player's page.
+	for deadline = time.Now().Add(5 * time.Second); !heard("over"); {
+		if time.Now().After(deadline) {
+			t.Fatal("the frame never got the pointer")
+		}
+		c.Hover(t, "#screen")
 		time.Sleep(100 * time.Millisecond)
 	}
 	c.Click(t, "#screen")
