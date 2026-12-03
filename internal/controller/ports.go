@@ -23,6 +23,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
+	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 	"github.com/epheo/deskube/internal/sunshine"
 )
 
@@ -34,8 +35,14 @@ const (
 	// The lowest base whose HTTPS port still sits inside the NodePort range.
 	firstNodePortBase = nodePortMin + 16
 	// Moonlight's default, used when every desktop gets its own IP.
-	loadBalancerBasePort = 47989
+	ownAddressBasePort = 47989
 )
+
+// nodeWindow says whether desktops of the type hold a window of node
+// ports. LoadBalancer and None ones are reached on their own address.
+func nodeWindow(t vdiv1alpha1.ExposeType) bool {
+	return t == vdiv1alpha1.ExposeNodePort
+}
 
 // heldPorts maps a node port to what holds it, as "Kind namespace/name".
 type heldPorts map[int32]string

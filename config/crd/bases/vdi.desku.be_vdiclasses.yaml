@@ -70,10 +70,14 @@ spec:
                       restarts the desktop.
                     type: boolean
                   type:
-                    description: Type is NodePort when empty.
+                    description: |-
+                      Type is NodePort when empty. None makes no Service for the stream
+                      and takes no node port: only a door's browser reaches the desktop,
+                      and Moonlight cannot.
                     enum:
                     - NodePort
                     - LoadBalancer
+                    - None
                     type: string
                   webUI:
                     description: |-
@@ -81,6 +85,7 @@ spec:
                       answer any address instead of private ones only. Changing it
                       restarts the desktop. Behind a LoadBalancer the web UI also needs
                       host: it refuses changes from an address it was not started with.
+                      None publishes nothing: there it stays off.
                     type: boolean
                 type: object
               home:

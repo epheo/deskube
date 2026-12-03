@@ -57,6 +57,12 @@ func (r *VdiInstanceReconciler) ensureNetworkPolicy(
 			return err
 		}
 	}
+	// No Moonlight client may reach it: its stream ports take no source.
+	if settings.Expose.Type == vdiv1alpha1.ExposeNone {
+		spec := closedPolicy(vdi.Name, base, r.ProbeExternal, r.ManagerNamespace)
+		spec.Ingress = append(spec.Ingress, doorRules(doors, clipboardOn(settings))...)
+		return r.writeNetworkPolicy(ctx, vdi, spec)
+	}
 	return r.writeNetworkPolicy(ctx, vdi,
 		desktopPolicy(vdi.Name, base, r.webOpen(settings), r.ManagerNamespace, doors, clipboardOn(settings)))
 }
@@ -142,17 +148,23 @@ func desktopPolicy(
 		spec.Ingress = append(spec.Ingress,
 			networkingv1.NetworkPolicyIngressRule{Ports: web, From: managerPeers(managerNamespace)})
 	}
-	// No peer is not no From: that would admit every source.
-	if len(doors) > 0 {
-		ports := []networkingv1.NetworkPolicyPort{
-			{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(vdiv1alpha1.BridgePort))},
-		}
-		if clipboard {
-			ports = append(ports, networkingv1.NetworkPolicyPort{
-				Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(vdiv1alpha1.ClipboardPort)),
-			})
-		}
-		spec.Ingress = append(spec.Ingress, networkingv1.NetworkPolicyIngressRule{Ports: ports, From: doors})
-	}
+	spec.Ingress = append(spec.Ingress, doorRules(doors, clipboard)...)
 	return spec
+}
+
+// doorRules admit the doors to the bridge port, and the clipboard's while on.
+func doorRules(doors []networkingv1.NetworkPolicyPeer, clipboard bool) []networkingv1.NetworkPolicyIngressRule {
+	// No peer is not no From: that would admit every source.
+	if len(doors) == 0 {
+		return nil
+	}
+	ports := []networkingv1.NetworkPolicyPort{
+		{Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(vdiv1alpha1.BridgePort))},
+	}
+	if clipboard {
+		ports = append(ports, networkingv1.NetworkPolicyPort{
+			Protocol: ptr.To(corev1.ProtocolTCP), Port: ptr.To(intstr.FromInt32(vdiv1alpha1.ClipboardPort)),
+		})
+	}
+	return []networkingv1.NetworkPolicyIngressRule{{Ports: ports, From: doors}}
 }

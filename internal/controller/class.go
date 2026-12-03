@@ -77,6 +77,10 @@ func resolve(vdi *vdiv1alpha1.VdiInstance, class *vdiv1alpha1.VdiClass) vdiv1alp
 	out.IdleTimeout = cmp.Or(own.IdleTimeout, out.IdleTimeout)
 	out.Expose.Type = cmp.Or(own.Expose.Type, out.Expose.Type, vdiv1alpha1.ExposeNodePort)
 	out.Expose.WebUI = cmp.Or(own.Expose.WebUI, out.Expose.WebUI)
+	// Unreachable, it would only widen the policy and the owner's reads.
+	if out.Expose.Type == vdiv1alpha1.ExposeNone {
+		out.Expose.WebUI = nil
+	}
 	// A class's false is a ceiling: a platform admin's, no desktop's to lift.
 	if ptr.Deref(out.Expose.Browser, true) {
 		out.Expose.Browser = cmp.Or(own.Expose.Browser, out.Expose.Browser)

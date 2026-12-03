@@ -35,24 +35,29 @@ type HomeSpec struct {
 }
 
 // ExposeType selects how the stream reaches the client.
-// +kubebuilder:validation:Enum=NodePort;LoadBalancer
+// +kubebuilder:validation:Enum=NodePort;LoadBalancer;None
 type ExposeType string
 
 // Exposure types.
 const (
 	ExposeNodePort     ExposeType = "NodePort"
 	ExposeLoadBalancer ExposeType = "LoadBalancer"
+	// ExposeNone publishes no address: a door's browser is the one way in.
+	ExposeNone ExposeType = "None"
 )
 
 // ClassExposeSpec is the part of ExposeSpec a class may set too.
 type ClassExposeSpec struct {
-	// Type is NodePort when empty.
+	// Type is NodePort when empty. None makes no Service for the stream
+	// and takes no node port: only a door's browser reaches the desktop,
+	// and Moonlight cannot.
 	// +optional
 	Type ExposeType `json:"type,omitempty"`
 	// WebUI publishes Sunshine's admin web UI, on base+1, and lets it
 	// answer any address instead of private ones only. Changing it
 	// restarts the desktop. Behind a LoadBalancer the web UI also needs
 	// host: it refuses changes from an address it was not started with.
+	// None publishes nothing: there it stays off.
 	// +optional
 	WebUI *bool `json:"webUI,omitempty"`
 	// Browser runs the web bridge beside the desktop, for a VdiDoor to
@@ -78,7 +83,8 @@ type ExposeSpec struct {
 	// +kubebuilder:validation:Maximum=65514
 	// +optional
 	BasePort int32 `json:"basePort,omitempty"`
-	// Host overrides the address reported to clients, for example a DNS name.
+	// Host overrides the address reported to clients, for example a DNS
+	// name. Type None reports none.
 	// +optional
 	Host string `json:"host,omitempty"`
 }
@@ -271,7 +277,8 @@ type StreamStatus struct {
 type VdiInstanceStatus struct {
 	// +optional
 	Phase VdiInstancePhase `json:"phase,omitempty"`
-	// Address is what to type in Moonlight, host:port.
+	// Address is what to type in Moonlight, host:port; none under
+	// expose type None.
 	// +optional
 	Address string `json:"address,omitempty"`
 	// +optional
