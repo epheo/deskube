@@ -667,8 +667,8 @@ Sunshine keeps the clients it paired in the home. Unremoved, they
 stream and control the owner's sessions.
 
 A first owner, on a desktop no owner had, a warm one say, may find
-clients an admin paired by hand, through the web UI. Sunshine's client
-list comes first:
+clients an admin paired, with `spec.admin` or through the web UI.
+Sunshine's client list comes first:
 
 - None: `status.clientsOf` takes the owner's mark at once, and the desktop
   never closes. A warm desktop's bind stays instant.
@@ -786,8 +786,8 @@ admin who declares desktops with owners needs, in the namespace:
 - get on Secrets, as the stock `edit` and `admin` roles grant;
 - create on rolebindings;
 - create on vdipairings, as `deskube-vdipairing-editor-role` grants.
-  With it the account can make a request in its own name only, for a
-  desktop it does not own: each fails;
+  With it the account can make a request in its own name only: on a
+  desktop with an owner, each fails;
 - the claim user role, `deskube-vdiclaim-user-role`, or its verbs.
 
 The manager names the owner of every pool's desktop. It holds bind on
@@ -859,8 +859,9 @@ approves the waiting client through Sunshine's admin API.
   carries its PIN.
 - Create takes no name in RBAC: any owner of the namespace may name
   any desktop. The operator serves a request only when its
-  `spec.user` is the desktop's `spec.owner`. Any other is Failed and
-  deleted, and Sunshine is not asked.
+  `spec.user` is the desktop's `spec.owner`, or an admin's on a
+  desktop with no owner, see below. Any other is Failed and deleted,
+  and Sunshine is not asked.
 - `oc create -f`, never `oc apply`: apply reads the request first.
   `generateName` gives each request a name of its own.
 - One request per desktop at a time: a newer one supersedes an older
@@ -894,6 +895,36 @@ approves the waiting client through Sunshine's admin API.
 - `config/rbac` has viewer and editor roles for admins, aggregated
   nowhere. Whoever holds them reads every pending PIN of the
   namespace.
+
+### A desktop with no owner
+
+A staff test or a bench desktop has no owner. An admin pairs it with
+`spec.admin`, in their own name:
+
+    apiVersion: vdi.desku.be/v1alpha1
+    kind: VdiPairing
+    metadata:
+      generateName: bench-
+    spec:
+      desktopName: bench
+      user: root             # your own username
+      admin: true
+      pin: "4693"
+
+- The policy asks of the requester, or their groups, create on
+  VdiInstances in the namespace and update on that desktop.
+- Update on it alone is no admin's: a desktop deleted with orphans
+  leaves its owner Role, which matches one made again under its name
+  until the operator's first pass revokes it.
+- On a desktop with an owner it is Failed and deleted, Sunshine not
+  asked, as another person's: a client paired there takes the desktop
+  over.
+- Without `spec.admin`, a request for a desktop with no owner is
+  Failed.
+- The clients it pairs are no one's. The desktop's first owner finds
+  them unpaired, see An owner gets no clients they did not pair.
+- A desktop a person will use names that person as owner, from the
+  start, even one an admin makes for them.
 
 ## Browser play
 

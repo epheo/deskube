@@ -238,6 +238,21 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 	pairedByHand := func() {
 		fake.paired = []sunshine.PairedClient{{Name: "admin-tablet", UUID: "t1"}}
 	}
+	// adminPaired plays an admin who pairs a tablet with a desktop that
+	// has no owner, through a VdiPairing.
+	adminPaired := func(name string) {
+		GinkgoHelper()
+		waiting := fake.pending
+		fake.pending = []sunshine.PendingPairing{{ID: "t1", Name: "admin-tablet", Address: "100.64.0.8"}}
+		Expect(k8sClient.Create(ctx, adminRequest(name+"-tablet", ns, name, "ua-root", "4693"))).To(Succeed())
+		pass(name)
+		fake.pending = waiting
+		Expect(desktop(name).Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPaired))
+		Expect(fake.paired).To(ConsistOf(HaveField("UUID", "uuid-t1")))
+		// Stored before the approval: a first owner's pass lists the clients.
+		Expect(unpairCondition(name).Reason).To(Equal("NoFormerClients"))
+		Expect(desktop(name).Status.ClientsOf).To(BeEmpty())
+	}
 	adminSecret := func(name string) *corev1.Secret {
 		GinkgoHelper()
 		secret := &corev1.Secret{}
@@ -533,6 +548,74 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		finish("parked")
 		Expect(opened("parked")).To(BeTrue())
 		Expect(holds("parked", "ua-gus")).To(BeTrue())
+	})
+
+	It("unpairs, for a first owner, the clients an admin paired on a desktop with no owner", func() {
+		watched = "bench"
+		ready("bench", "")
+		old := string(adminSecret("bench").Data[adminPasswordKey])
+		fake.password = old
+		adminPaired("bench")
+		// An admin's request still waiting when the owner comes.
+		waiting := fake.pending
+		fake.pending = nil
+		Expect(k8sClient.Create(ctx, adminRequest("bench-late", ns, "bench", "ua-root", "4693"))).To(Succeed())
+		pass("bench")
+		Expect(desktop("bench").Status.Pairing.Request).To(Equal("bench-late"))
+		fake.pending = waiting
+
+		set("bench", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-ola" })
+		Expect(k8sClient.Create(ctx, pairingRequest("ola-laptop", ns, "bench", "ua-ola", "4693"))).To(Succeed())
+		fake.calls, fake.approved = nil, nil
+		pass("bench")
+		Expect(fake.calls).To(Equal([]string{"list:open", "close:closed", "unpair:closed", "list:closed", "password:closed"}))
+		Expect(fake.paired).To(BeEmpty())
+		refused(old)
+		Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key("bench-late"), &vdiv1alpha1.VdiPairing{}))).To(BeTrue())
+		d := desktop("bench")
+		Expect(d.Status.Pairing.Request).To(Equal("ola-laptop"))
+		Expect(d.Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPending))
+		Expect(fake.approved).To(BeEmpty())
+		Expect(closed("bench")).To(BeTrue())
+
+		finish("bench")
+		Expect(opened("bench")).To(BeTrue())
+		Expect(holds("bench", "ua-ola")).To(BeTrue())
+		pass("bench")
+		Expect(fake.approved).To(ConsistOf("abc:moonlight"))
+		Expect(desktop("bench").Status.Pairing.Phase).To(Equal(vdiv1alpha1.PairingPaired))
+	})
+
+	It("keeps a stopped desktop an admin paired closed, from its first owner on, until it runs and is unpaired", func() {
+		watched = "bench-parked"
+		ready("bench-parked", "")
+		adminPaired("bench-parked")
+		set("bench-parked", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Running = ptr.To(false) })
+		pass("bench-parked")
+		stopPod("bench-parked")
+		pass("bench-parked")
+		Expect(desktop("bench-parked").Status.Phase).To(Equal(vdiv1alpha1.PhaseStopped))
+
+		set("bench-parked", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Owner = "ua-pia" })
+		fake.calls = nil
+		for range 2 {
+			pass("bench-parked")
+			Expect(closed("bench-parked")).To(BeTrue())
+			Expect(unpairCondition("bench-parked").Status).To(Equal(metav1.ConditionTrue))
+			Expect(desktop("bench-parked").Status.ClientsOf).To(BeEmpty())
+		}
+		Expect(fake.calls).To(BeEmpty())
+
+		set("bench-parked", func(d *vdiv1alpha1.VdiInstance) { d.Spec.Running = ptr.To(true) })
+		pass("bench-parked")
+		Expect(closed("bench-parked")).To(BeTrue())
+		startPod("bench-parked")
+		pass("bench-parked")
+		Expect(fake.calls).To(Equal([]string{"list:closed", "close:closed", "unpair:closed", "list:closed", "password:closed"}))
+		Expect(fake.paired).To(BeEmpty())
+		finish("bench-parked")
+		Expect(opened("bench-parked")).To(BeTrue())
+		Expect(holds("bench-parked", "ua-pia")).To(BeTrue())
 	})
 
 	It("reuses a pending password Sunshine never got, after a crash", func() {

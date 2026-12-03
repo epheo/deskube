@@ -4,7 +4,14 @@
 # another person's desktop takes it over, and help desk access takes
 # that person's consent.
 # A policy cannot read the desktop: the manager fails a request whose
-# user is not the desktop's owner.
+# user is not the desktop's owner, and an admin request on a desktop
+# with an owner.
+# An admin request asks update on the desktop by name and create on
+# desktops. Update by name alone is no admin's: a desktop deleted with
+# orphans leaves its owner Role, which a desktop made again under its
+# name, with no owner, matches until its first pass revokes it. No
+# owner Role grants create, and the owner fields policy takes it as an
+# admin's mark too.
 # The spec is immutable, so CREATE is all there is to check.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -18,7 +25,18 @@ spec:
       apiVersions: ["*"]
       operations: ["CREATE"]
       resources: ["vdipairings"]
+  variables:
+  - name: desktops
+    expression: authorizer.group('vdi.desku.be').resource('vdiinstances').namespace(request.namespace)
   validations:
   - expression: object.spec.user == request.userInfo.username
     message: spec.user must be your own username
+    reason: Forbidden
+  - expression: >-
+      !object.spec.?admin.orValue(false) ||
+      (variables.desktops.check('create').allowed() &&
+      variables.desktops.name(object.spec.desktopName).check('update').allowed())
+    messageExpression: >-
+      'spec.admin needs create on vdiinstances in the namespace, and update on VdiInstance ' +
+      object.spec.desktopName
     reason: Forbidden

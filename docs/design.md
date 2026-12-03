@@ -222,6 +222,7 @@ The report comes after a first start, not before.
     VdiPairing spec, immutable:
       desktopName: alice-desk                 a VdiInstance in the namespace
       user:        alice                      the requester, the desktop's owner
+      admin:       false                      true: an admin's, on a desktop with no owner
       pin:         "4693"                     the PIN Moonlight shows
       clientName:  laptop                     moonlight when empty
 
@@ -247,6 +248,25 @@ Who may create one:
 - A policy cannot read the desktop. A pass serves a request only when
   its `spec.user` is the desktop's `spec.owner`. Another fails and is
   deleted; Sunshine is not asked, and its message names nobody.
+- A desktop with no owner, a staff test or a bench, is paired by an
+  admin, with `spec.admin`. The policy asks of its requester, of the
+  authorizer, with their groups: create on desktops in the namespace,
+  and update on this one, by name. A SubjectAccessReview from the
+  manager would know `spec.user` alone.
+- Update by name alone is not an admin's: a desktop deleted with
+  orphans leaves its owner Role, and one made again under its name,
+  with no owner, matches it until its first pass revokes it. No owner
+  Role grants create, and the owner fields policy takes it for an
+  admin's mark too.
+- A pass serves an admin request on a desktop with no owner alone. On
+  one with an owner, the admin's own included, it fails as another
+  person's: a client paired there takes it over. A plain request fails
+  on a desktop with no owner.
+- Clients paired so are no one's: a first owner's pass lists and
+  unpairs them, see An owner is set once. A pool's warm desktop an
+  admin paired restarts for its first holder.
+- A desktop a person will use names that person as owner, an admin's
+  made for them included: `spec.admin` is for desktops nobody owns.
 - The first VdiPairing, before 2026-11-08, had neither check: any
   owner paired with any desktop of a shared namespace.
 
@@ -265,11 +285,13 @@ A request event wakes its desktop's pass, through a cached index on
 and the status is the manager's.
 Before anything else, as a pass may end early, at a missing class say:
 
-- the owner's newest open request is the one served. creationTimestamp
+- the newest open request it may serve is the one served: the owner's,
+  or an admin's on a desktop with no owner. creationTimestamp
   counts in seconds; of two made in one second, the one no pass served
   yet came later;
-- the others fail and go: another person's, or an older one of the
-  owner's, superseded;
+- the others fail and go: another person's, an admin's on a desktop
+  with an owner, a plain one on a desktop with none, or an older one,
+  superseded;
 - the served one fails and goes too ten minutes after it was made;
 - the pass asks to come back by then, whatever ends it: the class
   watch alone would not.
@@ -1051,9 +1073,9 @@ smart quote.
 
 A home a desktop deleted with orphans left goes to its own owner
 alone, below. So one case is left of clients the owner did not pair:
-a first owner, on a desktop where an admin paired clients by hand. A
-mark that changed with the admin Secret's key is another, below:
-whose clients they are is then unknown.
+a first owner, on a desktop where an admin paired clients, by hand or
+with an admin request. A mark that changed with the admin Secret's
+key is another, below: whose clients they are is then unknown.
 
 `status.clientsOf` is whose clients Sunshine holds, as a mark: the
 first 128 bits of an HMAC-SHA256 of the owner's name, keyed by
@@ -1185,19 +1207,21 @@ it over.
 
 clientsOf moves from empty, or at the unpair's end.
 Empty, with an owner, it is a first owner, and an admin may have
-paired clients by hand. Sunshine's list comes first: none, clientsOf
-takes the owner at once, the desktop never closed, so a warm
-desktop's bind stays instant; any, clientsOf takes `before-owner` and
-the desktop closes, stored in one write before any stream ends, and
-the unpair path runs to its end. Left empty, a retry that listed none,
-the clients gone, opened the desktop with no new password and no
-restart. While Sunshine does not answer, the first step closes it, a
-pass a missing class ends included, until it runs and is listed. The
-UnpairPending condition, True, keeps it closed across passes.
+paired clients, by hand or with an admin request. Sunshine's list
+comes first: none, clientsOf takes the owner at once, the desktop
+never closed, so a warm desktop's bind stays instant; any, clientsOf
+takes `before-owner` and the desktop closes, stored in one write
+before any stream ends, and the unpair path runs to its end. Left
+empty, a retry that listed none, the clients gone, opened the desktop
+with no new password and no restart. While Sunshine does not answer,
+the first step closes it, a pass a missing class ends included, until
+it runs and is listed. The UnpairPending condition, True, keeps it
+closed across passes.
 A desktop no pass of this operator wrote UnpairPending on takes its
 owner as is, stored at once: a new one, whose Sunshine never ran, one
 on its owner's own home, and one from before clientsOf, whose clients
-are taken for its owner's. A pool never
+are taken for its owner's. An admin request leaves no such desktop:
+its pass stores the condition before Sunshine is asked. A pool never
 gives a held desktop to another person: release deletes it, home
 included.
 

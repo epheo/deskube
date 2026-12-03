@@ -98,9 +98,9 @@ func desktopOfPairing(_ context.Context, obj client.Object) []reconcile.Request 
 // settlePairings runs before anything else in a pass, which may end
 // early, at a missing class say: kept, a request holds its PIN for
 // admins and wildcard accounts to read. It fails and deletes every
-// request but the owner's newest, and that one too once older than
-// Moonlight's own wait. It returns the one left to serve, and how long
-// it may still wait.
+// request but the newest servable one, and that one too once older
+// than Moonlight's own wait. It returns the one left to serve, and how
+// long it may still wait.
 func (r *VdiInstanceReconciler) settlePairings(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance,
 ) (*vdiv1alpha1.VdiPairing, time.Duration, error) {
@@ -137,7 +137,10 @@ func (r *VdiInstanceReconciler) settlePairings(
 			message = pairingExpired
 		case pairingFinal(p.Status.Phase):
 			// endPairing keeps the phase it has.
-		case !ownersRequest(vdi, p):
+		case vdi.Spec.Owner == "" && !p.Spec.Admin:
+			// Only admins read a request.
+			message = "VdiInstance " + vdi.Name + " has no owner: an admin pairs it, with spec.admin"
+		case !servable(vdi, p):
 			// Names no person: an admin may pass it on to the requester,
 			// who learns nothing of the owner.
 			message = "only the owner of VdiInstance " + vdi.Name + " may pair it"
@@ -191,23 +194,31 @@ func (r *VdiInstanceReconciler) reconcilePairing(
 	return result, nil
 }
 
-// ownersRequest is a request the desktop's owner made: the requester
-// policy holds spec.user to whoever created it. Create takes no name in
-// RBAC, so any owner of the namespace may name any desktop.
-func ownersRequest(vdi *vdiv1alpha1.VdiInstance, p *vdiv1alpha1.VdiPairing) bool {
-	return vdi.Spec.Owner != "" && p.Spec.User == vdi.Spec.Owner
+// servable is a request the desktop's owner made, or an admin's on a
+// desktop with no owner: the requester policy holds spec.user to
+// whoever created it, and spec.admin to who may create and update
+// desktops. Create takes no name in RBAC, so any owner of the namespace
+// may name any desktop. An admin's on a desktop with an owner would
+// take it over. Clients it paired are no one's: a first owner's unpair
+// lists them.
+func servable(vdi *vdiv1alpha1.VdiInstance, p *vdiv1alpha1.VdiPairing) bool {
+	if vdi.Spec.Owner == "" {
+		return p.Spec.Admin
+	}
+	return !p.Spec.Admin && p.Spec.User == vdi.Spec.Owner
 }
 
 func pairingFinal(phase vdiv1alpha1.PairingPhase) bool {
 	return phase == vdiv1alpha1.PairingPaired || phase == vdiv1alpha1.PairingFailed
 }
 
-// servedPairing is the owner's newest request still open, nil when there
-// is none. Another owner's never competes: it would withdraw the owner's.
+// servedPairing is the newest servable request still open, nil when
+// there is none. Another owner's never competes: it would withdraw the
+// owner's.
 func servedPairing(vdi *vdiv1alpha1.VdiInstance, requests []*vdiv1alpha1.VdiPairing) *vdiv1alpha1.VdiPairing {
 	var served *vdiv1alpha1.VdiPairing
 	for _, p := range requests {
-		if !ownersRequest(vdi, p) || pairingFinal(p.Status.Phase) {
+		if !servable(vdi, p) || pairingFinal(p.Status.Phase) {
 			continue
 		}
 		if served == nil || newerPairing(vdi.Status.Pairing, p, served) {
