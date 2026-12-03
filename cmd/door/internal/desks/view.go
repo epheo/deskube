@@ -42,6 +42,8 @@ const (
 const (
 	NotReadYet   = "Not read yet"
 	ClassMissing = "Class missing"
+	// Its RuntimeClass does not exist; the status does not name it.
+	RuntimeMissing = "Runtime missing"
 	// The namespace's quota has no room: it starts once there is.
 	WaitingForRoom = "Waiting for room"
 	NotReady       = "Not ready"
@@ -159,8 +161,9 @@ type View struct {
 	Offers []Offer
 }
 
-// DesktopState is the desktop's phase, verbatim, unless its class is
-// missing. A restart asked for is said beside it, never in its place.
+// DesktopState is the desktop's phase, verbatim, unless its class or
+// its runtime is missing. A restart asked for is said beside it, never
+// in its place.
 func DesktopState(v *vdiv1alpha1.VdiInstance) State {
 	s := State{}
 	if a := v.Annotations[annotationRestart]; a != "" && a != v.Status.Restart {
@@ -170,6 +173,11 @@ func DesktopState(v *vdiv1alpha1.VdiInstance) State {
 	if ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason == "ClassNotFound" {
 		s.Label, s.Tone = ClassMissing, ToneDanger
 		s.Message = "Its class does not exist: an admin makes it."
+		return s
+	}
+	if ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason == "RuntimeClassNotFound" {
+		s.Label, s.Tone = RuntimeMissing, ToneDanger
+		s.Message = "Its runtime does not exist: it starts once an admin makes it."
 		return s
 	}
 	if c := meta.FindStatusCondition(v.Status.Conditions, "PodReady"); c != nil && c.Status == metav1.ConditionFalse &&
@@ -200,11 +208,14 @@ func DesktopState(v *vdiv1alpha1.VdiInstance) State {
 }
 
 // RestartHeld is why a desktop is not restarted now, empty when it may
-// be: a missing class rolls out no restart, and a restart never starts
-// a stopped desktop.
+// be: a missing class or runtime rolls out no restart, and a restart
+// never starts a stopped desktop.
 func RestartHeld(v *vdiv1alpha1.VdiInstance) string {
-	if DesktopState(v).Label == ClassMissing {
+	switch DesktopState(v).Label {
+	case ClassMissing:
 		return "Its class does not exist: no restart goes in until it does."
+	case RuntimeMissing:
+		return "Its runtime does not exist: no restart goes in until it does."
 	}
 	if v.Status.Phase == vdiv1alpha1.PhaseReady || v.Status.Phase == vdiv1alpha1.PhaseStarting {
 		return ""

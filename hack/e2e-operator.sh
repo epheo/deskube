@@ -6,10 +6,18 @@
 # OWNER becomes its first owner, finds that client unpaired, and pairs.
 # Needs the manager running (make run or a deployment). ML=moonlight-cli
 # takes the client built locally from github.com/epheo/deskube-images.
+# CLASS names a VdiClass, which then gives the image and resources: a VM
+# run names one on a RuntimeClass labeled vdi.desku.be/isolation: VM,
+# with ISOLATION=VM to check status.isolation.
+# Without CLASS, IMAGE and CPU, the request, apply; 2 CPUs may not fit a
+# busy node. deskube-desktop needs nestedSandboxes on runc: NESTED=
+# turns it off for an image that does not.
+# APP is the Moonlight app the image offers.
 set -euo pipefail
 NS=${NS:-deskube-dev}
 NAME=${NAME:-desk-op${ADMIN:+-admin}}
 IMAGE=${IMAGE:-ghcr.io/epheo/deskube-desktop:main}
+APP=${APP:-Desktop}
 OWNER=${OWNER:-$(oc whoami)}
 SPEC_OWNER=$OWNER
 [ -z "${ADMIN:-}" ] || SPEC_OWNER=""
@@ -92,7 +100,7 @@ EOF
 stream() {
   echo "== stream (25s)"
   timeout 25 podman run --rm --network host -v "$CACHE:/root/.cache/moonlight:Z" -i --entrypoint stdbuf "$ML" \
-    -oL -eL moonlight stream -port "$PORT" -platform fake -viewonly -app Desktop \
+    -oL -eL moonlight stream -port "$PORT" -platform fake -viewonly -app "$APP" \
     -width 1920 -height 1080 -fps 60 -bitrate 10000 -verbose "$HOST" > "$1" 2>&1 || true
   timeout 20 podman run --rm --network host -v "$CACHE:/root/.cache/moonlight:Z" -i "$ML" quit -port "$PORT" "$HOST" > /dev/null 2>&1 || true
   grep -E "first audio packet|Video frames" "$1"
@@ -112,18 +120,27 @@ oc -n "$NS" delete vdiclaim "$NAME" --ignore-not-found
 [ -z "${ADMIN:-}" ] || oc -n "$NS" delete vdiinstance "$NAME" --ignore-not-found --wait
 
 echo "== instance"
+if [ -n "${CLASS:-}" ]; then
+  SPEC="  className: $CLASS"
+  NESTED=${NESTED:-}
+else
+  SPEC="  image: $IMAGE
+  imagePullPolicy: ${PULL:-Always}
+  resources:
+    requests: {cpu: \"${CPU:-2}\", memory: 4Gi}
+    limits: {memory: 4Gi$GPU_LIMIT}"
+  NESTED=${NESTED-1}
+fi
+[ -z "$NESTED" ] || SPEC="$SPEC
+  nestedSandboxes: true"
 oc -n "$NS" apply -f - <<EOF
 apiVersion: vdi.desku.be/v1alpha1
 kind: VdiInstance
 metadata:
   name: $NAME
 spec:
-  image: $IMAGE
-  imagePullPolicy: ${PULL:-Always}
   owner: "$SPEC_OWNER"
-  resources:
-    requests: {cpu: "${CPU:-2}", memory: 4Gi}
-    limits: {memory: 4Gi$GPU_LIMIT}
+$SPEC
 EOF
 for _ in $(seq 1 60); do
   phase=$(oc -n "$NS" get vdiinstance "$NAME" -o jsonpath='{.status.phase}' 2>/dev/null || true)
@@ -134,6 +151,9 @@ for _ in $(seq 1 60); do
 done
 [ "$phase" = Ready ] || { oc -n "$NS" get vdiinstance "$NAME" -o yaml | sed -n '/^status:/,$p'; exit 1; }
 HOST=${addr%:*}; PORT=${addr##*:}
+isolation=$(oc -n "$NS" get vdiinstance "$NAME" -o jsonpath='{.status.isolation}')
+echo "  isolation=$isolation"
+[ -z "${ISOLATION:-}" ] || [ "$isolation" = "$ISOLATION" ] || { echo "RESULT: FAIL, isolation $isolation, want $ISOLATION"; exit 1; }
 
 if [ -n "${ADMIN:-}" ]; then
   echo "== pair as an admin, on a desktop with no owner"

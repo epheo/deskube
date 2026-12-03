@@ -29,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	nodev1 "k8s.io/api/node/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -216,6 +217,9 @@ func (r *VdiInstanceReconciler) reconcile(
 	}
 	settings := resolve(vdi, class)
 	vdi.Status.GPU = extendedResources(settings.Resources)
+	if held, err := r.isolate(ctx, vdi, &settings, running); held {
+		return ctrl.Result{}, err
+	}
 
 	if vdi.Status.BasePort == 0 {
 		base, err := r.chooseBasePort(ctx, vdi, &settings)
@@ -261,8 +265,7 @@ func (r *VdiInstanceReconciler) reconcile(
 	if err != nil {
 		return r.fail(ctx, vdi, ConditionPodReady, "SeccompProfile", err)
 	}
-	setCondition(vdi, ConditionSeccompFiltered,
-		seccomp.Reason != seccompNone && seccomp.Reason != seccompPending, seccomp.Reason, seccomp.Message)
+	reportSeccomp(vdi, seccomp)
 	if seccomp.Profile == nil {
 		// Starting unfiltered now and filtered later would restart the
 		// desktop under its user; a few seconds of waiting does not.
@@ -790,7 +793,7 @@ func fillPodSpec(
 	desktop, bridge := podContainer(pod, containerName), podContainer(pod, bridgeName)
 	pod.Containers = []corev1.Container{desktop}
 	if browserPlay(settings) {
-		fillBridge(&bridge, bridgeImage)
+		fillBridge(&bridge, bridgeImage, vdi.Status.Isolation == vdiv1alpha1.IsolationVM)
 		pod.Containers = append(pod.Containers, bridge)
 		pod.Volumes = append(pod.Volumes, bridgeVolume())
 	}
@@ -1487,6 +1490,12 @@ func setCondition(vdi *vdiv1alpha1.VdiInstance, conditionType string, ok bool, r
 	if ok {
 		status = metav1.ConditionTrue
 	}
+	setConditionStatus(vdi, conditionType, status, reason, message)
+}
+
+func setConditionStatus(
+	vdi *vdiv1alpha1.VdiInstance, conditionType string, status metav1.ConditionStatus, reason, message string,
+) {
 	if reason == "" {
 		reason = "Unknown"
 	}
@@ -1610,6 +1619,9 @@ func (r *VdiInstanceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Metadata alone: the groups are all of a namespace a desktop takes.
 		Watches(&corev1.Namespace{}, handler.EnqueueRequestsFromMapFunc(r.desktopsOfNamespace),
 			builder.OnlyMetadata, builder.WithPredicates(groupsMoved)).
+		// Its label alone sets a desktop's tier.
+		Watches(&nodev1.RuntimeClass{}, handler.EnqueueRequestsFromMapFunc(r.desktopsOfRuntimeClass),
+			builder.OnlyMetadata, builder.WithPredicates(predicate.LabelChangedPredicate{})).
 		Named("vdiinstance").
 		Complete(r)
 }

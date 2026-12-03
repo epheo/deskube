@@ -1069,8 +1069,10 @@ spec:
                       a lower priority.
                     type: string
                   runtimeClassName:
-                    description: RuntimeClassName picks the container runtime, a GPU
-                      one for example.
+                    description: |-
+                      RuntimeClassName picks the container runtime, a GPU one for example.
+                      One labeled IsolationLabel: VM makes a VM desktop, see
+                      status.isolation. While it does not exist the desktop waits.
                     minLength: 1
                     type: string
                   tolerations:

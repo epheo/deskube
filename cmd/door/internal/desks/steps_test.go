@@ -128,6 +128,58 @@ func TestProblemIsTheDesktopsOwnWords(t *testing.T) {
 	}
 }
 
+// A missing RuntimeClass is said as a missing class is: the manager's
+// message, which an admin acts on, goes in the problem alone.
+func TestRuntimeMissing(t *testing.T) {
+	said := "the desktop's RuntimeClass does not exist: an admin creates it, or names another on the desktop or its class"
+	v := &vdiv1alpha1.VdiInstance{}
+	v.Namespace, v.Name = "lab", "alex-vm"
+	v.Status.Phase = vdiv1alpha1.PhaseProvisioning
+	v.Status.Conditions = []metav1.Condition{
+		{Type: "PodReady", Status: metav1.ConditionFalse, Reason: "RuntimeClassNotFound", Message: said},
+		{Type: "Ready", Status: metav1.ConditionFalse, Reason: "RuntimeClassNotFound"},
+	}
+	s := DesktopState(v)
+	if s.Label != RuntimeMissing || s.Tone != ToneDanger ||
+		s.Message != "Its runtime does not exist: it starts once an admin makes it." {
+		t.Errorf("desktop: %+v", s)
+	}
+	if got, want := problemOf(v), "Desktop lab/alex-vm, RuntimeClassNotFound: "+said; got != want {
+		t.Errorf("problemOf = %q; want %q", got, want)
+	}
+	if got := RestartHeld(v); got != "Its runtime does not exist: no restart goes in until it does." {
+		t.Errorf("RestartHeld = %q", got)
+	}
+	if steps := stepsOf(v, nil, false, true); steps[0].State != StepFailed || steps[0].Note != RuntimeMissing {
+		t.Errorf("its start: %+v", steps)
+	}
+}
+
+// A VM desktop's refused settings fail it, in the manager's words,
+// whatever conditions come before PodReady.
+func TestVMSettingsRefused(t *testing.T) {
+	said := "a VM is sized from the desktop's limits: an admin sets resources.limits cpu and memory on its class"
+	v := &vdiv1alpha1.VdiInstance{}
+	v.Namespace, v.Name = "lab", "alex-vm"
+	v.Status.Phase = vdiv1alpha1.PhaseFailed
+	v.Status.Conditions = []metav1.Condition{
+		{Type: "UnpairPending", Status: metav1.ConditionFalse, Reason: "NoFormerClients"},
+		{Type: "SeccompFiltered", Status: metav1.ConditionUnknown, Reason: "VMBoundary", Message: "the VM is the boundary"},
+		{Type: "PodReady", Status: metav1.ConditionFalse, Reason: "VMSettingsRefused", Message: said},
+		{Type: "Ready", Status: metav1.ConditionFalse, Reason: "VMSettingsRefused"},
+	}
+	s := DesktopState(v)
+	if s.Label != string(vdiv1alpha1.PhaseFailed) || s.Tone != ToneDanger || s.Message != said {
+		t.Errorf("desktop: %+v", s)
+	}
+	if got, want := problemOf(v), "Desktop lab/alex-vm, VMSettingsRefused: "+said; got != want {
+		t.Errorf("problemOf = %q; want %q", got, want)
+	}
+	if steps := stepsOf(v, nil, false, true); steps[0].State != StepFailed {
+		t.Errorf("its start: %+v", steps)
+	}
+}
+
 // A quota with no room is said as it is, in the manager's words, which
 // name the kind of resource alone: no problem to send an admin, and the
 // desktop and its claim say what happens next.

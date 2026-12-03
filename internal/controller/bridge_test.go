@@ -60,7 +60,7 @@ func TestTemplateChangesNameTheBridge(t *testing.T) {
 	running := &corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{desktop}}}
 	wanted := running.DeepCopy()
 	bridge := corev1.Container{Name: bridgeName}
-	fillBridge(&bridge, DefaultBridgeImage)
+	fillBridge(&bridge, DefaultBridgeImage, false)
 	wanted.Spec.Containers = append(wanted.Spec.Containers, bridge)
 	wanted.Spec.Volumes = []corev1.Volume{bridgeVolume()}
 	if got := templateChanges(running, wanted); !slices.Equal(got, []string{bridgeName, "volumes"}) {

@@ -421,7 +421,8 @@ update is not granted.
 
 Placement goes to the pod as is. Unset is nil, as before placement
 existed, so a desktop without one keeps its pod.
-runtimeClassName is how a GPU runtime gets picked.
+runtimeClassName is how a GPU runtime gets picked, or a VM one: see
+VM isolation.
 
 Cost: the manager gets, lists and watches every VdiClass. A class holds
 no secret, only the names of pull secrets.
@@ -437,6 +438,61 @@ Aggregated into
 `admin`, the editor roles would let every namespace admin name any
 class, and have the manager bind a desktop to the nested-container
 SCC. `TestOnlyReadIsAggregated` holds that.
+
+### VM isolation
+
+A RuntimeClass labeled `vdi.desku.be/isolation: VM` starts a VM per
+pod; its desktops report `status.isolation: VM`, every other
+`Container`.
+
+Why a label on the RuntimeClass, not a field on the class:
+
+- Whether a runtime starts a VM is a fact of the runtime, not of each
+  class naming it.
+- With a class field, a class naming kata without it would run in a
+  VM while status said Container: no limits asked, sandboxes applied,
+  the wrong price.
+- With the label, every desktop on that runtime gets the tier, whoever
+  wrote its class. Runtime neutral: any VM runtime takes it.
+
+How the pass reads it:
+
+- After `resolve`, before the base port: the RuntimeClass's metadata,
+  from the cache.
+- Missing: the pass holds, phase Provisioning, reason
+  RuntimeClassNotFound. The tier stays the one last read, the one a
+  pod still running has.
+- VM, with settings a VM cannot honour: the pass holds, phase Failed,
+  reason VMSettingsRefused.
+- Holding makes and changes nothing; a desktop not meant to run is
+  scaled to zero, as for a missing class.
+- The message never names the RuntimeClass: it may be the class's,
+  which an owner does not read. The log names it.
+
+A VM desktop is refused:
+
+- `nestedSandboxes`: the VM gives sandboxes; the user namespace,
+  unmasked `/proc` and the SCC binding all follow that field, so all
+  go with it.
+- Without CPU and memory limits: Kata sizes the guest from the pod's
+  limits.
+- With a memory request below its limit: touched guest memory stays
+  held on the node, so the scheduler must count it all. The bridge's
+  memory request is raised to its limit in VM mode for the same reason.
+- With an extended resource: no GPU reaches a VM yet.
+
+SeccompFiltered is Unknown, reason VMBoundary: the pod keeps
+RuntimeDefault for Pod Security admission, and whether the guest
+applies it is the runtime's setting, which the manager cannot see.
+
+Waking:
+
+- A field index on `spec.placement.runtimeClassName`, on desktops and
+  on classes.
+- A RuntimeClass event wakes the desktops naming it, and those whose
+  class does: its creation, its deletion, a label change.
+- The watch is metadata only: the label and the name are all it reads.
+- Cost: get, list and watch on runtimeclasses, cluster scoped, few.
 
 ### VdiPool and VdiClaim
 

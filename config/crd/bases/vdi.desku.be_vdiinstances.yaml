@@ -31,6 +31,10 @@ spec:
       name: Class
       priority: 1
       type: string
+    - jsonPath: .status.isolation
+      name: Isolation
+      priority: 1
+      type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
       type: date
@@ -1112,8 +1116,10 @@ spec:
                       a lower priority.
                     type: string
                   runtimeClassName:
-                    description: RuntimeClassName picks the container runtime, a GPU
-                      one for example.
+                    description: |-
+                      RuntimeClassName picks the container runtime, a GPU one for example.
+                      One labeled IsolationLabel: VM makes a VM desktop, see
+                      status.isolation. While it does not exist the desktop waits.
                     minLength: 1
                     type: string
                   tolerations:
@@ -1384,6 +1390,18 @@ spec:
                   stopped. It stays off until a claim with running true holds it, or
                   a pass sees spec.running false. No other change to the spec ends it.
                 format: date-time
+                type: string
+              isolation:
+                description: |-
+                  Isolation is VM when the desktop's RuntimeClass is labeled
+                  vdi.desku.be/isolation: VM, Container otherwise. A VM desktop holds
+                  its whole memory limit while it runs. It needs CPU and memory
+                  limits, its memory request at its limit, no nestedSandboxes and no
+                  GPU. While its RuntimeClass does not exist it keeps the tier last
+                  read, the one a pod still running has.
+                enum:
+                - Container
+                - VM
                 type: string
               lastActive:
                 description: LastActive is when a session was last seen, or when the

@@ -46,6 +46,11 @@ func indexFields(ctx context.Context, indexer client.FieldIndexer) error {
 	if err := indexer.IndexField(ctx, &vdiv1alpha1.VdiInstance{}, classNameField, indexClassName); err != nil {
 		return err
 	}
+	for _, obj := range []client.Object{&vdiv1alpha1.VdiInstance{}, &vdiv1alpha1.VdiClass{}} {
+		if err := indexer.IndexField(ctx, obj, runtimeClassField, indexRuntimeClass); err != nil {
+			return err
+		}
+	}
 	if err := indexer.IndexField(ctx, &vdiv1alpha1.VdiPairing{}, desktopNameField, indexPairingDesktop); err != nil {
 		return err
 	}
