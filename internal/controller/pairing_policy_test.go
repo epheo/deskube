@@ -47,6 +47,12 @@ func pairingRequest(name, namespace, desktop, user, pin string) *vdiv1alpha1.Vdi
 	}
 }
 
+func adminRequest(name, namespace, desktop, user, pin string) *vdiv1alpha1.VdiPairing {
+	p := pairingRequest(name, namespace, desktop, user, pin)
+	p.Spec.Admin = true
+	return p
+}
+
 var _ = Describe("Pairing requester policy", Ordered, func() {
 	const ns = "vdi-pairing-policy"
 	var bob, dana client.Client
@@ -99,6 +105,56 @@ var _ = Describe("Pairing requester policy", Ordered, func() {
 		Expect(dana.Create(ctx, request("help-desk", "pp-alice"))).To(byPolicy)
 		Expect(k8sClient.Create(ctx, request("cluster-admin", "pp-alice"))).To(byPolicy)
 		Expect(bob.Create(ctx, request("own", "pp-bob"))).To(Succeed())
+	})
+
+	It("asks an admin request for create on desktops and update on this one, of the requester or their groups", func() {
+		desktops := func(verbs []string, names ...string) rbacv1.PolicyRule {
+			return rbacv1.PolicyRule{
+				APIGroups: []string{vdiv1alpha1.GroupVersion.Group}, Resources: []string{"vdiinstances"},
+				Verbs: verbs, ResourceNames: names,
+			}
+		}
+		grant := func(name string, subject rbacv1.Subject, rules ...rbacv1.PolicyRule) {
+			GinkgoHelper()
+			rules = append(rules, rbacv1.PolicyRule{
+				APIGroups: []string{vdiv1alpha1.GroupVersion.Group}, Resources: []string{"vdipairings"}, Verbs: []string{"create"},
+			})
+			Expect(k8sClient.Create(ctx, &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns}, Rules: rules})).
+				To(Succeed())
+			subject.APIGroup = rbacv1.GroupName
+			Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: ns},
+				Subjects:   []rbacv1.Subject{subject},
+				RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name},
+			})).To(Succeed())
+		}
+		// What a desktop deleted with orphans leaves its former owner, until
+		// the first pass of one made again under its name revokes it.
+		grant("pp-fay", rbacv1.Subject{Kind: rbacv1.UserKind, Name: "pp-fay"},
+			desktops([]string{"get", "update", "patch"}, "pp-desk"))
+		grant("pp-gil", rbacv1.Subject{Kind: rbacv1.UserKind, Name: "pp-gil"},
+			desktops([]string{"create"}), desktops([]string{"update"}, "other-desk"))
+		grant("pp-admins", rbacv1.Subject{Kind: rbacv1.GroupKind, Name: "pp-admins"},
+			desktops([]string{"create", "update"}))
+		fay, gil, hal := userClient("pp-fay"), userClient("pp-gil"), userClient("pp-hal", "pp-admins")
+		admin := func(name, user string) *vdiv1alpha1.VdiPairing {
+			return adminRequest(name, ns, "pp-desk", user, "4693")
+		}
+		Eventually(func() error {
+			return hal.Create(ctx, admin("probe", "pp-hal"), client.DryRunAll)
+		}, "20s", "200ms").Should(Succeed())
+
+		notAdmin := SatisfyAll(
+			WithTransform(apierrors.IsForbidden, BeTrue()),
+			MatchError(ContainSubstring("vdipairing-requester")),
+			MatchError(ContainSubstring("spec.admin needs create on vdiinstances in the namespace, and update on VdiInstance pp-desk")),
+		)
+		Expect(bob.Create(ctx, admin("owner-only", "pp-bob"))).To(notAdmin)
+		Expect(fay.Create(ctx, admin("former-owner", "pp-fay"))).To(notAdmin)
+		Expect(gil.Create(ctx, admin("another-desk", "pp-gil"))).To(notAdmin)
+		Expect(hal.Create(ctx, admin("for-alice", "pp-alice"))).To(byPolicy)
+		Expect(hal.Create(ctx, admin("admin", "pp-hal"))).To(Succeed())
+		Expect(fay.Create(ctx, request("plain", "pp-fay"))).To(Succeed())
 	})
 
 	It("keeps a request as it was made", func() {

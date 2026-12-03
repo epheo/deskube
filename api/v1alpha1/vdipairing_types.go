@@ -28,9 +28,14 @@ type VdiPairingSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	DesktopName string `json:"desktopName"`
 	// User is the requester's own username, and must be the desktop's
-	// spec.owner.
+	// spec.owner, unless Admin.
 	// +kubebuilder:validation:MinLength=1
 	User string `json:"user"`
+	// Admin pairs a desktop with no owner: its requester needs create on
+	// VdiInstances in the namespace and update on this one. A desktop
+	// with an owner refuses it: a client paired there takes it over.
+	// +optional
+	Admin bool `json:"admin,omitempty"`
 	// +kubebuilder:validation:Pattern=`^[0-9]{4}$`
 	PIN string `json:"pin"`
 	// ClientName labels the paired client in Sunshine.
@@ -53,13 +58,15 @@ type VdiPairingStatus struct {
 // +kubebuilder:selectablefield:JSONPath=".spec.desktopName"
 // +kubebuilder:printcolumn:name="Desktop",type=string,JSONPath=`.spec.desktopName`
 // +kubebuilder:printcolumn:name="User",type=string,JSONPath=`.spec.user`
+// +kubebuilder:printcolumn:name="Admin",type=boolean,JSONPath=`.spec.admin`,priority=1
 // +kubebuilder:printcolumn:name="Phase",type=string,JSONPath=`.status.phase`
 // +kubebuilder:printcolumn:name="Message",type=string,JSONPath=`.status.message`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 
 // VdiPairing is a desktop owner's request to pair the Moonlight client
-// waiting for its PIN. Only its requester creates it, and only admins
-// read it: whoever reads a pending PIN may pair a client of their own.
+// waiting for its PIN, or an admin's on a desktop with no owner. Only
+// its requester creates it, and only admins read it: whoever reads a
+// pending PIN may pair a client of their own.
 // The operator deletes it once Paired or Failed.
 type VdiPairing struct {
 	metav1.TypeMeta   `json:",inline"`

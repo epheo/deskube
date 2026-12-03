@@ -32,6 +32,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -216,6 +217,28 @@ func (f *fakeSunshine) ApprovePairing(_ context.Context, id, pin, name string) (
 	return true, nil
 }
 
+// An admin's request serves a desktop with no owner alone: on one with
+// an owner, the owner's own included, it would take it over.
+func TestServable(t *testing.T) {
+	for _, c := range []struct {
+		owner, user string
+		admin, want bool
+	}{
+		{"alice", "alice", false, true},
+		{"alice", "bob", false, false},
+		{"alice", "alice", true, false},
+		{"alice", "root", true, false},
+		{"", "root", true, true},
+		{"", "root", false, false},
+	} {
+		vdi := &vdiv1alpha1.VdiInstance{Spec: vdiv1alpha1.VdiInstanceSpec{Owner: c.owner}}
+		p := &vdiv1alpha1.VdiPairing{Spec: vdiv1alpha1.VdiPairingSpec{User: c.user, Admin: c.admin}}
+		if got := servable(vdi, p); got != c.want {
+			t.Errorf("owner %q, user %q, admin %v: servable %v, want %v", c.owner, c.user, c.admin, got, c.want)
+		}
+	}
+}
+
 // Argo CD shows a desktop's live spec and status to whoever may view
 // its Application, and whoever reads a pending PIN pairs first.
 func TestDesktopCarriesNoPIN(t *testing.T) {
@@ -264,7 +287,9 @@ var _ = Describe("Pairing", Ordered, func() {
 		fake       *fakeSunshine
 		key        = types.NamespacedName{Name: "desk", Namespace: ns}
 		alice, bob client.Client
-		mu         sync.Mutex
+		// An admin: create and update on desktops.
+		root client.Client
+		mu   sync.Mutex
 		// The last state of each deleted request, as a watch delivers it.
 		ended = map[string]vdiv1alpha1.VdiPairingStatus{}
 	)
@@ -410,6 +435,23 @@ var _ = Describe("Pairing", Ordered, func() {
 		Eventually(func() error {
 			return bob.Create(ctx, pairingRequest("probe", ns, key.Name, owner, "0000"), client.DryRunAll)
 		}, "20s", "200ms").Should(MatchError(ContainSubstring("spec.user must be your own username")))
+
+		Expect(k8sClient.Create(ctx, &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: "pr-root", Namespace: ns},
+			Rules: []rbacv1.PolicyRule{
+				{APIGroups: []string{vdiv1alpha1.GroupVersion.Group}, Resources: []string{"vdiinstances"}, Verbs: []string{"create", "update"}},
+				{APIGroups: []string{vdiv1alpha1.GroupVersion.Group}, Resources: []string{"vdipairings"}, Verbs: []string{"create"}},
+			},
+		})).To(Succeed())
+		Expect(k8sClient.Create(ctx, &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "pr-root", Namespace: ns},
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "pr-root"}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: "pr-root"},
+		})).To(Succeed())
+		root = userClient("pr-root")
+		Eventually(func() error {
+			return root.Create(ctx, adminRequest("probe", ns, key.Name, "pr-root", "0000"), client.DryRunAll)
+		}, "20s", "200ms").Should(Succeed())
 	})
 
 	It("waits while the desktop is not ready", func() {
@@ -628,5 +670,65 @@ var _ = Describe("Pairing", Ordered, func() {
 		st := endedAs("early-b")
 		Expect(st.Phase).To(Equal(vdiv1alpha1.PairingFailed))
 		Expect(st.Message).To(Equal(pairingExpired))
+	})
+
+	It("fails an admin request on a desktop with an owner, and sends Sunshine nothing", func() {
+		fake.pending = []sunshine.PendingPairing{{ID: "ghi", Name: "root-tablet", Address: "100.64.0.3"}}
+		fake.approved, fake.pins = nil, nil
+		Expect(root.Create(ctx, adminRequest("root-try", ns, key.Name, "pr-root", "4693"))).To(Succeed())
+		_, vdi := reconcile()
+		st := endedAs("root-try")
+		Expect(st.Phase).To(Equal(vdiv1alpha1.PairingFailed))
+		// As another person's: an admin learns nothing of the owner.
+		Expect(st.Message).To(Equal("only the owner of VdiInstance desk may pair it"))
+		Expect(fake.approved).To(BeEmpty())
+		Expect(fake.pins).To(BeEmpty())
+		Expect(vdi.Status.Pairing.Request).NotTo(Equal("root-try"))
+	})
+
+	It("serves an admin request on a desktop with no owner, and fails a plain one there", func() {
+		staff := types.NamespacedName{Name: "staff", Namespace: ns}
+		pass := func() *vdiv1alpha1.VdiInstance {
+			GinkgoHelper()
+			_, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: staff})
+			Expect(err).NotTo(HaveOccurred())
+			vdi := &vdiv1alpha1.VdiInstance{}
+			Expect(k8sClient.Get(ctx, staff, vdi)).To(Succeed())
+			return vdi
+		}
+		Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{
+			ObjectMeta: metav1.ObjectMeta{Name: staff.Name, Namespace: ns},
+			Spec: vdiv1alpha1.VdiInstanceSpec{
+				Image: testImage,
+				// No node port window: other specs count on the first ones.
+				Expose: vdiv1alpha1.ExposeSpec{
+					ClassExposeSpec: vdiv1alpha1.ClassExposeSpec{Type: vdiv1alpha1.ExposeLoadBalancer},
+					Host:            "staff.example.org",
+				},
+			},
+		})).To(Succeed())
+		pass()
+		desktopPod(ns, staff.Name, "staff-0", "10.128.4.8", true, func(p *corev1.Pod) { p.Spec.NodeName = "node-p" })
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, staff, dep)).To(Succeed())
+		dep.Status.Replicas, dep.Status.ReadyReplicas = 1, 1
+		Expect(k8sClient.Status().Update(ctx, dep)).To(Succeed())
+		Expect(pass().Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
+
+		fake.pending = []sunshine.PendingPairing{{ID: "ghi", Name: "root-tablet", Address: "100.64.0.3"}}
+		fake.approved = nil
+		Expect(root.Create(ctx, pairingRequest("root-plain", ns, staff.Name, "pr-root", "4693"))).To(Succeed())
+		bench := adminRequest("root-admin", ns, staff.Name, "pr-root", "4693")
+		bench.Spec.ClientName = "bench"
+		Expect(root.Create(ctx, bench)).To(Succeed())
+		vdi := pass()
+		st := endedAs("root-plain")
+		Expect(st.Phase).To(Equal(vdiv1alpha1.PairingFailed))
+		Expect(st.Message).To(Equal("VdiInstance staff has no owner: an admin pairs it, with spec.admin"))
+		Expect(endedAs("root-admin").Phase).To(Equal(vdiv1alpha1.PairingPaired))
+		Expect(fake.approved).To(ConsistOf("ghi:bench"))
+		Expect(vdi.Status.Pairing.Request).To(Equal("root-admin"))
+		Expect(vdi.Status.Pairing.Message).To(Equal("paired as bench"))
+		Expect(vdi.Status.ClientsOf).To(BeEmpty())
 	})
 })
