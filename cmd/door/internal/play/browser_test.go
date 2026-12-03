@@ -131,12 +131,13 @@ func jsonString(s string) string {
 }
 
 // lock asks for the pointer on a click, as the client's "Lock Mouse"
-// does, and says what the browser answered.
+// does, and says what the browser answered. No pointerlockerror: the
+// raw request Chromium does not support fires it too, before the plain
+// one locks. Each request's promise says how it ended.
 const lock = `const input = document.getElementById("input");
 document.addEventListener("pointerlockchange", () => {
   document.body.dataset.said = document.pointerLockElement === input ? "locked" : "released";
 });
-document.addEventListener("pointerlockerror", () => { document.body.dataset.said = "refused"; });
 input.addEventListener("mousedown", async () => {
   try { await input.requestPointerLock({ unadjustedMovement: true }); }
   catch (e) {
