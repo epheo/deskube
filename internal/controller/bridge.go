@@ -142,7 +142,7 @@ func fillBridge(c *corev1.Container, image string, vm bool) {
 	c.VolumeMounts = []corev1.VolumeMount{{Name: bridgeName, MountPath: bridgeStatePath}}
 	c.SecurityContext = &corev1.SecurityContext{
 		AllowPrivilegeEscalation: ptr.To(false),
-		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{dropAll}},
 		ReadOnlyRootFilesystem:   ptr.To(true),
 		// Not the pod's: a sandbox desktop's lets nested namespaces in.
 		SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
@@ -158,9 +158,11 @@ func bridgeVolume() corev1.Volume {
 }
 
 // ensureBridgeService gives doors a name for the bridge, in the cluster
-// alone. Not a port of the desktop's Service: its ports reach it from
-// outside the cluster, a NodePort one would take a node port out of the
-// windows, and the bridge believes its user header from any caller.
+// alone. Doors dial the address of its slice, never its ClusterIP: on a
+// namespace's own network no slice OVN-Kubernetes reads backs it. Not a
+// port of the desktop's Service: its ports reach it from outside the
+// cluster, a NodePort one would take a node port out of the windows,
+// and the bridge believes its user header from any caller.
 func (r *VdiInstanceReconciler) ensureBridgeService(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
 ) error {

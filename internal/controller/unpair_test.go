@@ -151,11 +151,11 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 	}
 	closed := func(name string) bool {
 		GinkgoHelper()
-		return equality.Semantic.DeepEqual(policy(name), closedPolicy(name, ownAddressBasePort, false, managerNS))
+		return equality.Semantic.DeepEqual(policy(name), closedPolicy(name, ownAddressBasePort, nil))
 	}
 	opened := func(name string) bool {
 		GinkgoHelper()
-		return equality.Semantic.DeepEqual(policy(name), desktopPolicy(name, ownAddressBasePort, false, managerNS, nil, true))
+		return equality.Semantic.DeepEqual(policy(name), desktopPolicy(name, ownAddressBasePort, false, nil, nil, true))
 	}
 	unpairCondition := func(name string) *metav1.Condition {
 		GinkgoHelper()
@@ -350,13 +350,13 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
 		r = &VdiInstanceReconciler{
 			Client: k8sClient, Scheme: scheme.Scheme, ManagerNamespace: managerNS,
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				if busy {
 					return &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_BUSY"}, nil
 				}
 				return &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}, nil
 			},
-			AdminClient: func(_ string, _ int32, _, password string) PairingClient { return fake.as(password) },
+			AdminClient: func(_ sunshine.Dialer, _, password string) PairingClient { return fake.as(password) },
 		}
 	})
 	BeforeEach(func() {
@@ -364,7 +364,7 @@ var _ = Describe("Unpairing clients its owner did not pair", Ordered, func() {
 		// Each step sees whether the desktop is closed to clients then.
 		fake.onCall = func(step string) string {
 			if p := (&networkingv1.NetworkPolicy{}); k8sClient.Get(ctx, key(watched), p) == nil &&
-				equality.Semantic.DeepEqual(p.Spec, closedPolicy(watched, ownAddressBasePort, false, managerNS)) {
+				equality.Semantic.DeepEqual(p.Spec, closedPolicy(watched, ownAddressBasePort, nil)) {
 				return step + ":closed"
 			}
 			return step + ":open"

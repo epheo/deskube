@@ -218,7 +218,7 @@ var _ = Describe("Quota refusals", Ordered, func() {
 		DeferCleanup(k8sClient.Delete, ctx, c)
 		r = &VdiInstanceReconciler{
 			Client: k8sClient, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system", quota: &quotaRetry{},
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				return nil, errors.New("connection refused")
 			},
 		}

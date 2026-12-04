@@ -116,13 +116,13 @@ var _ = Describe("Watching desktops", Ordered, func() {
 		fake = &fakeSunshine{log: sessionLog}
 		r = &VdiInstanceReconciler{
 			Client: k8sClient, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				if probe == nil {
 					return nil, errors.New("connection refused")
 				}
 				return probe, nil
 			},
-			AdminClient: func(string, int32, string, string) PairingClient { return fake },
+			AdminClient: func(sunshine.Dialer, string, string) PairingClient { return fake },
 		}
 	})
 

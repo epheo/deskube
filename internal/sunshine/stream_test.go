@@ -74,7 +74,7 @@ func TestLastStream(t *testing.T) {
 	}))
 	defer srv.Close()
 	host, webPort := splitHostPort(t, srv.URL)
-	got, err := NewClient(host, webPort-OffsetWeb, "admin", "secret").LastStream(context.Background())
+	got, err := NewClient(Host{host, webPort - OffsetWeb}, "admin", "secret").LastStream(context.Background())
 	if err != nil || got == nil || *got != (Stream{}) {
 		t.Fatalf("%+v %v", got, err)
 	}

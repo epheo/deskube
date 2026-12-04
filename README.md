@@ -28,7 +28,8 @@ behalf.
     VdiDoor            --> the door: Deployment, Service, ServiceAccount, session Secret, bindings
                        --> its pods let into the web bridge of the desktops it serves
 
-The PIN in a VdiPairing goes to Sunshine's admin API on the pod IP.
+The PIN in a VdiPairing goes to Sunshine's admin API, through the pod's relay: see
+The relay.
 
 Sunshine runs in the pod on a base port the operator allocates.
 Every other port is derived from it, and RTSP tells Moonlight the UDP
@@ -97,14 +98,10 @@ From a release, install it as above and start at step 3.
    `make deploy` takes the `sha-` image of the checked out commit.
    For a commit CI did not build, pass `IMG`.
 
-   `make run`, or `go run ./cmd/main.go --probe-external`, runs it
-   outside the cluster; it then probes desktops through the client
-   address instead of the pod IP, and every desktop publishes its web
-   UI port to any source. For development only.
-   `status.webUI` still names only the web UIs `expose.webUI` publishes.
-   It cannot read a desktop of expose type `None`, which has no client address.
-   In the cluster the manager reads its namespace from `POD_NAMESPACE`,
-   set by `config/manager`; without it or `--probe-external` it exits.
+   `make run` runs it outside the cluster, for development. It reaches
+   every desktop as in the cluster, through the API server, as the
+   kubeconfig's user: `relay-exec` names only the manager's account,
+   and leaves that user's exec to RBAC.
 
 3. Create a class, and a desktop of it:
 
@@ -689,7 +686,8 @@ namespace and Argo CD viewers read it. No condition or message names
 anyone. While it marks another than `spec.owner`:
 
 - from the pass that sees it, even one a missing class ends, the
-  NetworkPolicy admits the manager alone: no client reaches Sunshine;
+  NetworkPolicy admits no one: no client reaches Sunshine, and the
+  manager goes through the relay;
 - once Sunshine answers, the operator closes the app, which ends every
   stream, unpairs every client, and lists them to check none is left;
 - still closed, it changes Sunshine's admin password, which whoever
@@ -2080,10 +2078,9 @@ Each desktop has a NetworkPolicy:
 - Moonlight's six ports take any source: NodePort and load balancer
   traffic arrives SNATed from node addresses. The kubelet's readiness
   probe is on one of them, base.
-  Under `None` they take none: the manager alone reaches base and
-  base+1, as in the closed policy.
-- The web UI port, base+1, takes only the manager's pods, by namespace
-  and pod label, unless the web UI is published.
+  Under `None` they take none.
+- The web UI port, base+1, takes no source unless the web UI is
+  published.
 - The web bridge's port, 8090, takes only the pods of the doors that
   serve the namespace, see Doors. So does the clipboard's, 8091, while
   on; the closed policy admits neither.
@@ -2091,7 +2088,7 @@ Each desktop has a NetworkPolicy:
   the internet.
 
 Sunshine's admin web UI, on base+1, stays off the Service by default.
-The operator reaches Sunshine on the pod IP and needs no port for it.
+The operator reaches Sunshine through the relay and needs no port for it.
 `spec.expose.webUI: true` publishes the web UI and lets it answer any
 address; without it, private addresses only.
 `status.webUI` then holds its URL, `https://<address host>:<base+1>`.
@@ -2100,6 +2097,24 @@ Behind a LoadBalancer the web UI also needs `spec.expose.host`, set to
 the address browsers use: Sunshine refuses changes from an origin it
 was not started with, and the operator never restarts a desktop for an
 address that arrives later.
+
+### The relay
+
+Every desktop pod runs `deskube-relay`, from the door's image. The
+manager reaches Sunshine through it, never on the pod's address: on a
+namespace's own network it routes to none, and a Kata pod takes no
+port-forward.
+
+- For each request to Sunshine the manager execs `/relay http` or
+  `/relay web` in it: one connection to 127.0.0.1 at base or base+1,
+  over the exec's stdin and stdout.
+- The manager holds create and get on `pods/exec`. The policy
+  `relay-exec`, from `config/policy`, refuses its account any other
+  container, command, or a terminal. Others' exec stays with RBAC.
+- Restricted Pod Security. 5m CPU and 16Mi requested, 100m CPU and
+  32Mi at most.
+- `--relay-image` names its image, pinned by digest: by default the
+  door's, which a release's `install.yaml` pins to the door of its tag.
 
 ### Endpoints
 
@@ -2114,6 +2129,16 @@ in the desktop's namespace.
 
 - A restart moves the endpoint to the new pod once it is Ready: the
   manager follows the desktop's pods.
+- In a namespace on its own primary network, an OVN-Kubernetes
+  user-defined network, labeled `k8s.ovn.org/primary-user-defined-network`,
+  the slice holds the pod's address there, from its
+  `k8s.ovn.org/pod-networks`. Doors dial that address, never the
+  Service's ClusterIP, which nothing backs on such a network.
+- There, whoever may patch the pod may write that annotation, and doors
+  would carry sessions to the address written. Keep it to
+  OVN-Kubernetes with the cluster's admission: DeskuBe ships no policy
+  for it yet. Elsewhere the slice takes the pod's status, which no
+  tenant writes.
 - Until the slices name the pod, the desktop is not Ready.
 - The manager talks to Sunshine on that pod alone too: it hands it the
   admin password.
@@ -2347,6 +2372,19 @@ metadata.
 - A door listing more than six namespaces keeps running. Its next spec
   write is refused until it lists six or selects them.
 - Doors that exist are not asked again until their spec is written.
+
+## Upgrading to the relay
+
+- Every desktop's pod gains a container, `deskube-relay`: each
+  restarts once, when its session ends.
+- Until then the manager reaches a pod made before on its address, and
+  its NetworkPolicy still admits the manager there. On a namespace's
+  own network that pod never answers: annotate the desktop
+  `vdi.desku.be/restart` to replace it.
+- Deploy `config/rbac` and `config/policy` with the manager: it gains
+  create and get on `pods/exec`, and `relay-exec` limits them to the
+  relay. Without the policy the manager may exec anything anywhere.
+- `--probe-external` is gone.
 
 ## Development
 

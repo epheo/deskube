@@ -104,7 +104,11 @@ func (r *VdiInstanceReconciler) closeToFormerClients(
 	if !meta.IsStatusConditionTrue(st.Conditions, ConditionUnpairPending) {
 		setCondition(vdi, ConditionUnpairPending, true, "ClientsUnknown", closedToClients)
 	}
-	return r.writeNetworkPolicy(ctx, vdi, closedPolicy(vdi.Name, st.BasePort, r.ProbeExternal, r.ManagerNamespace))
+	managers, err := r.legacyManagers(ctx, vdi)
+	if err != nil {
+		return err
+	}
+	return r.writeNetworkPolicy(ctx, vdi, closedPolicy(vdi.Name, st.BasePort, managers))
 }
 
 const (
@@ -509,7 +513,8 @@ func (r *VdiInstanceReconciler) refuseHome(ctx context.Context, vdi *vdiv1alpha1
 		vdi.Name + " if it still mounts it, for a fresh home, or make the desktop again for its owner"
 	// A former pod may still run on the home: the policy selects it too.
 	// Failing that, it stops: removing the policy would open it to all.
-	closed := closedPolicy(vdi.Name, vdi.Status.BasePort, r.ProbeExternal, r.ManagerNamespace)
+	// Nobody, the manager included: it talks to no refused desktop.
+	closed := closedPolicy(vdi.Name, vdi.Status.BasePort, nil)
 	closeErr := r.writeNetworkPolicy(ctx, vdi, closed)
 	var stopErr error
 	if closeErr != nil {

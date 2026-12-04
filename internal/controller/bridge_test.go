@@ -50,6 +50,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
+	"github.com/epheo/deskube/internal/relay"
 	"github.com/epheo/deskube/internal/sunshine"
 )
 
@@ -262,10 +263,10 @@ var _ = Describe("Browser play", Ordered, func() {
 		fake = &fakeSunshine{goodPIN: "4693"}
 		r = &VdiInstanceReconciler{
 			Client: k8sClient, Scheme: scheme.Scheme, ManagerNamespace: managerNS,
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				return &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}, nil
 			},
-			AdminClient: func(string, int32, string, string) PairingClient { return fake },
+			AdminClient: func(sunshine.Dialer, string, string) PairingClient { return fake },
 		}
 		class := &vdiv1alpha1.VdiClass{
 			ObjectMeta: metav1.ObjectMeta{Name: "no-browser"},
@@ -417,7 +418,8 @@ var _ = Describe("Browser play", Ordered, func() {
 		newDesktop("b-off", func(v *vdiv1alpha1.VdiInstance) {
 			v.Spec.Image, v.Spec.ClassName, v.Spec.Expose = "", "no-browser", vdiv1alpha1.ExposeSpec{Host: "desk.example.org"}
 		})
-		Expect(pod("b-off").Containers).To(HaveLen(1))
+		Expect(pod("b-off").Containers).To(HaveExactElements(
+			HaveField("Name", containerName), HaveField("Name", relay.Container)))
 		Expect(pod("b-off").Volumes).NotTo(ContainElement(HaveField("Name", bridgeName)))
 		Expect(bridgeService("b-off")).To(BeNil())
 		Expect(desktop("b-off").Status.Bridge).To(BeEmpty())
@@ -449,12 +451,12 @@ var _ = Describe("Browser play", Ordered, func() {
 	It("admits a door's pods to the bridge and clipboard ports alone, and no other door's", func() {
 		Expect(doorRules("b-on")).To(ConsistOf(admits(bridgeAndClipboard...)))
 		// The rest of the policy is as without doors.
-		with := desktopPolicy("b-on", ownAddressBasePort, false, managerNS, nil, true)
+		with := desktopPolicy("b-on", ownAddressBasePort, false, nil, nil, true)
 		with.Ingress = append(with.Ingress, admits(bridgeAndClipboard...))
 		Expect(samePolicy("b-on", with)).To(BeTrue())
 		// No bridge, no door.
 		Expect(doorRules("b-off")).To(BeEmpty())
-		Expect(samePolicy("b-off", desktopPolicy("b-off", ownAddressBasePort, false, managerNS, nil, false))).To(BeTrue())
+		Expect(samePolicy("b-off", desktopPolicy("b-off", ownAddressBasePort, false, nil, nil, false))).To(BeTrue())
 	})
 
 	It("carries the clipboard on the bridge's Service and slice, and starts its agent", func() {
@@ -511,7 +513,7 @@ var _ = Describe("Browser play", Ordered, func() {
 		desktopPod(ns, "b-held", "b-held-0", "10.128.6.20", true)
 		probe := r.Probe
 		DeferCleanup(func() { r.Probe = probe })
-		r.Probe = func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+		r.Probe = func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 			return &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_BUSY"}, nil
 		}
 		pass("b-held")
@@ -542,7 +544,7 @@ var _ = Describe("Browser play", Ordered, func() {
 		vdi.Status.ClientsOf = clientsBeforeOwner
 		Expect(k8sClient.Status().Update(ctx, vdi)).To(Succeed())
 		pass("b-unpair")
-		Expect(samePolicy("b-unpair", closedPolicy("b-unpair", ownAddressBasePort, false, managerNS))).To(BeTrue())
+		Expect(samePolicy("b-unpair", closedPolicy("b-unpair", ownAddressBasePort, nil))).To(BeTrue())
 		Expect(doorRules("b-unpair")).To(BeEmpty())
 
 		// A home a former desktop left for another: refused, closed.
@@ -722,7 +724,7 @@ var _ = Describe("The desktop's watches", Ordered, func() {
 		r := &VdiInstanceReconciler{
 			Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(),
 			ManagerNamespace: "deskube-system",
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				return nil, errors.New("connection refused")
 			},
 		}
