@@ -303,7 +303,7 @@ A desktop being deleted, or gone, fails all its requests.
 The rest waits for a full pass, after the desktop's status is written:
 
 - while the desktop is Ready, lists pending requests with
-  `GET /api/pin` on the pod IP and submits the PIN to each with
+  `GET /api/pin` through the relay and submits the PIN to each with
   `POST /api/pin`. The first one Sunshine accepts is paired;
 - ten minutes after `status.pairing.requestedAt`, fails the request,
   as Moonlight's own does;
@@ -1144,10 +1144,10 @@ first owner's list found. While clientsOf is set and differs from
 `spec.owner`'s mark:
 
 - before any step that may end the pass, right after the revoke of
-  a former owner's bindings, a NetworkPolicy admits the manager alone,
-  on the HTTP port for serverinfo and the web port for the admin API.
-  A manager run with --probe-external comes from node addresses: for
-  it those two stay open to any source, in development only;
+  a former owner's bindings, a NetworkPolicy admits no one: the
+  manager reads serverinfo and calls the admin API through the relay,
+  see The relay. A pod made before the relay admits the manager on
+  those two ports until it is replaced;
 - once StreamingReady, the operator calls `POST /api/apps/close`,
   which ends every stream, `POST /api/clients/unpair-all`, then
   `GET /api/clients/list`, and goes on only on an empty list. The
@@ -1361,8 +1361,8 @@ Kept, its Service was refused on every pass.
 Expose type None makes no Service for the stream. Nothing but a native
 client read it:
 
-- The manager reads Sunshine on the pod IP: serverinfo, the admin API,
-  pairing.
+- The manager reads Sunshine through the relay: serverinfo, the admin
+  API, pairing.
 - The bridge reaches Sunshine on 127.0.0.1, in the pod.
 - Doors dial the bridge's own Service, which stays.
 
@@ -1372,27 +1372,23 @@ source instead, see Network.
 It is for namespaces whose quota allows no node port or load balancer,
 as a public cloud's tenant projects. Changing to None deletes the
 Service, its node ports with it.
-A manager outside the cluster, --probe-external, cannot read it: it
-reads through the client address, which None has not.
 
 ## The web UI
 
 Sunshine's admin web UI can change anything in the desktop, so it is
 not published by default.
-The manager reaches /serverinfo and the admin API on the pod IP, and
-needs no port on the Service for them.
+The manager reaches /serverinfo and the admin API through the relay,
+and needs no port on the Service for them.
 `expose.webUI` publishes the web port and passes
 DESKUBE_WEB_UI_ALLOWED=wan; otherwise the value is lan.
 desk-session writes it to Sunshine's origin_web_ui_allowed. Pod IPs
-count as lan for Sunshine, so the manager gets in either way.
+count as lan for Sunshine, and the relay dials 127.0.0.1: the manager
+gets in either way.
 The window keeps the web port while it is unpublished, so turning
 webUI on never collides.
-A manager run with --probe-external cannot route to pods. It uses the
-client address, and every Service keeps the web port. Dev only.
 
 status.webUI is the URL a browser opens: the address's host, base+1.
-It follows expose.webUI as resolved, not the open port: a port open
-only for a --probe-external manager is not one to send users to.
+It follows expose.webUI as resolved.
 A client offers the web UI from status.webUI alone: owners cannot
 read classes, so they could not resolve webUI themselves.
 
@@ -1705,7 +1701,23 @@ Each slice:
 - carries the desktop's labels, for the cache;
 - takes the Service's first IP family, immutable, and its ports by
   name, as kube-proxy matches them;
-- names the pod in targetRef, by uid, and its node.
+- names the pod in targetRef, by uid, and its node;
+- holds the pod's address on its primary network: see below.
+
+On a namespace's own primary network status.podIP is the default
+network's address, which only the kubelet reaches. The slice takes the
+address of the network whose role is primary in the pod's
+`k8s.ovn.org/pod-networks`, exactly one such, else status.podIPs. It
+is read from the pod the chain above found, never from network-status,
+which another pod's annotations or a NetworkAttachmentDefinition could
+shape. The slice carries no OVN-Kubernetes label: on such a network no
+ClusterIP route backs it, and doors dial the slice's address, never the
+ClusterIP.
+
+What it leaves: whoever may patch the pod may write that annotation,
+and a door would carry sessions to the address written. OVN-Kubernetes
+or the cluster's admission must keep it to OVN-Kubernetes; DeskuBe
+ships no such policy yet.
 
 The endpointslice controller copies a Service's labels to the slices
 it writes, so those it kept for the selector an older manager set are
@@ -1788,6 +1800,11 @@ What it leaves:
 
 ## Load
 
+The relay costs one exec a request to Sunshine: serverinfo each pass
+of a starting or Ready desktop, every 10 or 30 seconds, and the admin
+API once a session, at pairing, at unpair and at a password change.
+Each exec is a stream through the API server and the kubelet.
+
 The watches browser play adds to the manager:
 
 - VdiDoors, cluster wide and few. A door's new generation wakes the
@@ -1841,20 +1858,20 @@ Each desktop has a NetworkPolicy on its pod, ingress only:
 
 - The six Moonlight ports from any source. NodePort and load balancer
   traffic arrives SNATed from node addresses; no ipBlock names clients.
-  Under None from no source: no client may reach them. The manager
-  takes base and base+1, as in the closed policy.
+  Under None from no source: no client may reach them.
 - The readiness probe is HTTP on base, one of the six. Kubernetes
   admits the pod's own node regardless.
-- The web port from pods labeled `control-plane: controller-manager`
-  in the manager's namespace.
-- The web port from any source with `expose.webUI`, or for a manager
-  run with --probe-external, which comes in through a node port.
+- The web port from any source with `expose.webUI`, else from none:
+  the manager comes through the relay.
+- On a pod made before the relay, base and base+1 from pods labeled
+  `control-plane: controller-manager` in the manager's namespace, until
+  the pod is replaced: see The relay.
 - The bridge port, 8090, from the pods of the doors that serve the
   namespace: see Doors. The clipboard's, 8091, in the same rule while
   on: see Copy and paste.
 
 kustomize prefixes the manager's namespace, so the manager reads it
-from `POD_NAMESPACE`, set through the downward API.
+from `POD_NAMESPACE`, set through the downward API, for that rule.
 A unit test holds `config/manager` to that variable and the pod label.
 Egress stays open: a desktop browses the internet.
 The policy is made before the Deployment: a new desktop never runs open.
@@ -1862,6 +1879,58 @@ Cost: the manager may write any NetworkPolicy in the cluster, as it
 already may Roles. It has no delete; garbage collection removes them.
 envtest enforces no policy. Its tests prove the shape, a cluster the
 effect.
+
+On a namespace's own primary network, a user-defined network of
+OVN-Kubernetes, the same policy holds: measured on OpenShift with a
+cluster UDN of the kind a public cloud gives each project. The pods of
+other namespaces, the manager's and the doors' included, have no route
+to the pod; its default network address is the kubelet's alone, for
+probes.
+
+### The relay
+
+The manager reached Sunshine on the pod IP. On a namespace's own
+network it has none it can route to, and port-forward fails on Kata:
+CRI-O's VM runtime does not implement it. exec works on both.
+
+So every desktop pod runs a second container, `deskube-relay`, from
+the door's image: `/relay wait`, which waits for SIGTERM. For each
+request to Sunshine the manager execs `/relay http` or `/relay web`
+in it: the relay dials 127.0.0.1 at base or base+1, from
+DESKUBE_PORT, and copies stdin and stdout to that one connection.
+No shell, no other port, no terminal.
+
+- Restricted Pod Security: non-root, no privilege escalation, every
+  capability dropped, RuntimeDefault seccomp, a read-only root.
+- It refuses a base outside 1024 to 65534.
+- 5m CPU and 16Mi requested, 100m and 32Mi at most. On a VM desktop
+  memory requests equal limits, as for its other containers.
+- It runs with the browser off too: the bridge is the browser's alone.
+- `--relay-image`, the door's of the same release by default; a
+  release's manifest pins it to that door's digest.
+
+Rights: create and get on pods/exec, get the WebSocket upgrade's,
+create SPDY's. client-go tries WebSocket first. No portforward.
+Alone that right would let the manager run anything in any pod.
+`config/policy/relay_exec.yaml`, `relay-exec`, matches CONNECT on
+pods/exec by the manager's account alone, and admits only container
+`deskube-relay`, an argv of exactly `/relay http` or `/relay web`, and
+no terminal. failurePolicy Fail: an exec it cannot judge is refused.
+A field left unset is absent from the options, so each reads through
+`?`: tty when false, container when the pod's first is meant.
+Others' exec stays with RBAC. A unit test holds its username to
+config/default's namespace and prefix and config/rbac's account; envtest
+proves the refusals.
+
+A pod an older manager made has no relay. Its template change is held
+while Sunshine cannot say whether a session runs, and Sunshine would
+never answer through a relay that is not there. So the manager reaches
+such a pod on its address, and its policy admits the manager there,
+until the pod is replaced. On a namespace's own network that pod never
+answers: a restart request replaces it.
+
+Each request is its own exec, for the same reason the HTTP client
+keeps no connection: one exec carries one connection.
 
 ## Changes and sessions
 

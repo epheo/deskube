@@ -89,16 +89,55 @@ func (s *ServerInfo) SessionState() string {
 	}
 }
 
-var plainClient = &http.Client{Timeout: 5 * time.Second}
+// The two ports the manager reads, by name: the relay takes these, not
+// numbers, so an admission policy can pin its whole command.
+const (
+	PortHTTP = "http"
+	PortWeb  = "web"
+)
+
+// Dialer opens one of Sunshine's ports by name, PortHTTP or PortWeb.
+type Dialer interface {
+	DialSunshine(ctx context.Context, port string) (net.Conn, error)
+}
+
+// Host reaches Sunshine at Addr, on Base plus the port's offset.
+type Host struct {
+	Addr string
+	Base int32
+}
+
+// DialSunshine dials the port's number.
+func (h Host) DialSunshine(ctx context.Context, port string) (net.Conn, error) {
+	offset, ok := map[string]int32{PortHTTP: OffsetHTTP, PortWeb: OffsetWeb}[port]
+	if !ok {
+		return nil, fmt.Errorf("no Sunshine port %q", port)
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", net.JoinHostPort(h.Addr, strconv.Itoa(int(h.Base+offset))))
+}
+
+// transport opens each request's connection through dial and keeps none
+// open after it: through the relay, a connection is an exec.
+func transport(dial Dialer, port string) *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return dial.DialSunshine(ctx, port)
+		},
+		DisableKeepAlives: true,
+		// The certificate is Sunshine's own, self signed; the dial
+		// already chose whom to trust.
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
+	}
+}
 
 // GetServerInfo probes the unauthenticated HTTP port.
-func GetServerInfo(ctx context.Context, host string, basePort int32) (*ServerInfo, error) {
-	u := "http://" + net.JoinHostPort(host, strconv.Itoa(int(basePort+OffsetHTTP))) + "/serverinfo"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+func GetServerInfo(ctx context.Context, dial Dialer) (*ServerInfo, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://sunshine/serverinfo", nil)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := plainClient.Do(req)
+	resp, err := (&http.Client{Timeout: 5 * time.Second, Transport: transport(dial, PortHTTP)}).Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -109,32 +148,24 @@ func GetServerInfo(ctx context.Context, host string, basePort int32) (*ServerInf
 	}
 	var info ServerInfo
 	if err := xml.Unmarshal(body, &info); err != nil {
-		return nil, fmt.Errorf("serverinfo from %s: %w", u, err)
+		return nil, fmt.Errorf("serverinfo: %w", err)
 	}
 	return &info, nil
 }
 
 // Client calls the admin web API with basic auth.
-// The certificate is self signed, so verification is off.
 type Client struct {
-	baseURL  string
 	username string
 	password string
 	http     *http.Client
 }
 
-// NewClient targets the web port derived from basePort.
-func NewClient(host string, basePort int32, username, password string) *Client {
+// NewClient targets the web port through dial.
+func NewClient(dial Dialer, username, password string) *Client {
 	return &Client{
-		baseURL:  "https://" + net.JoinHostPort(host, strconv.Itoa(int(basePort+OffsetWeb))),
 		username: username,
 		password: password,
-		http: &http.Client{
-			Timeout: 10 * time.Second,
-			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
-			},
-		},
+		http:     &http.Client{Timeout: 10 * time.Second, Transport: transport(dial, PortWeb)},
 	}
 }
 
@@ -168,7 +199,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 
 // send returns a 2xx response, whose body the caller closes.
 func (c *Client) send(ctx context.Context, method, path string, payload io.Reader) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, payload)
+	req, err := http.NewRequestWithContext(ctx, method, "https://sunshine"+path, payload)
 	if err != nil {
 		return nil, err
 	}

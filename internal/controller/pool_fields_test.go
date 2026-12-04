@@ -187,7 +187,7 @@ var _ = Describe("Pool fields policy", Ordered, func() {
 		manager := managerClient("pool-fields-manager")
 		r = &VdiInstanceReconciler{
 			Client: manager, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				return nil, errors.New("connection refused")
 			},
 		}

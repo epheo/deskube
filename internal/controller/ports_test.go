@@ -20,8 +20,10 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
+	"github.com/epheo/deskube/internal/relay"
 	"github.com/epheo/deskube/internal/sunshine"
 )
 
@@ -84,24 +86,34 @@ func TestOffGridWindowConflict(t *testing.T) {
 	}
 }
 
-func TestSunshineHost(t *testing.T) {
-	vdi := &vdiv1alpha1.VdiInstance{Status: vdiv1alpha1.VdiInstanceStatus{Address: "203.0.113.10:30016"}}
-	pod := &corev1.Pod{Status: corev1.PodStatus{PodIP: "10.128.0.7"}}
-	inside := &VdiInstanceReconciler{}
-	if h, err := inside.sunshineHost(vdi, pod); err != nil || h != "10.128.0.7" {
-		t.Errorf("inside: got %q, %v", h, err)
+func TestSunshineDial(t *testing.T) {
+	vdi := &vdiv1alpha1.VdiInstance{Status: vdiv1alpha1.VdiInstanceStatus{BasePort: 30016}}
+	relayed := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "d-0", Namespace: "ns"},
+		Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: containerName}, {Name: relay.Container}}},
+		Status:     corev1.PodStatus{PodIP: "10.128.0.7"},
 	}
-	for _, p := range []*corev1.Pod{nil, {}} {
-		if h, err := inside.sunshineHost(vdi, p); err == nil {
-			t.Errorf("inside, pod %v: got %q, want an error", p, h)
+	older := relayed.DeepCopy()
+	withoutRelay(older)
+	r := &VdiInstanceReconciler{Relay: fakeRelay{}}
+	if d, err := r.sunshineDial(vdi, relayed); err != nil || d != (relayTarget{"ns", "d-0"}) {
+		t.Errorf("relayed: got %v, %v", d, err)
+	}
+	if d, err := r.sunshineDial(vdi, older); err != nil || d != (sunshine.Host{Addr: "10.128.0.7", Base: 30016}) {
+		t.Errorf("no relay: got %v, %v", d, err)
+	}
+	if d, err := (&VdiInstanceReconciler{}).sunshineDial(vdi, relayed); err != nil || d != (noRelay{}) {
+		t.Errorf("no dialer: got %v, %v", d, err)
+	}
+	unaddressed := older.DeepCopy()
+	unaddressed.Status.PodIP = ""
+	for _, p := range []*corev1.Pod{nil, unaddressed} {
+		if d, err := r.sunshineDial(vdi, p); err == nil {
+			t.Errorf("pod %v: got %v, want an error", p, d)
 		}
 	}
-	outside := &VdiInstanceReconciler{ProbeExternal: true}
-	if h, err := outside.sunshineHost(vdi, pod); err != nil || h != "203.0.113.10" {
-		t.Errorf("outside: got %q, %v", h, err)
-	}
-	if h, err := outside.sunshineHost(&vdiv1alpha1.VdiInstance{}, pod); err == nil {
-		t.Errorf("outside, no address: got %q, want an error", h)
+	if d, err := r.sunshineDial(&vdiv1alpha1.VdiInstance{}, older); err == nil {
+		t.Errorf("no base: got %v, want an error", d)
 	}
 }
 

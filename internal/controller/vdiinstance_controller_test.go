@@ -56,7 +56,7 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 	var (
 		r         *VdiInstanceReconciler
 		probe     *sunshine.ServerInfo
-		probedVia string
+		probedVia sunshine.Dialer
 		probes    int
 	)
 
@@ -74,8 +74,9 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		}
 	}
 	// envtest runs no kubelet and no deployment controller: the test plays both.
-	startPod := func(name string) {
-		desktopPod(testNS, name, name+"-0", podIP, true, func(p *corev1.Pod) { p.Spec.NodeName = "node-a" })
+	startPod := func(name string, change ...func(*corev1.Pod)) {
+		onNode := func(p *corev1.Pod) { p.Spec.NodeName = "node-a" }
+		desktopPod(testNS, name, name+"-0", podIP, true, append(change, onNode)...)
 		dep := &appsv1.Deployment{}
 		get(name, dep)
 		dep.Status.Replicas, dep.Status.ReadyReplicas = 1, 1
@@ -116,8 +117,9 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 			Client:           k8sClient,
 			Scheme:           scheme.Scheme,
 			ManagerNamespace: "deskube-system",
-			Probe: func(_ context.Context, host string, _ int32) (*sunshine.ServerInfo, error) {
-				probedVia = host
+			Relay:            fakeRelay{},
+			Probe: func(_ context.Context, dial sunshine.Dialer) (*sunshine.ServerInfo, error) {
+				probedVia = dial
 				probes++
 				if probe == nil {
 					return nil, errors.New("connection refused")
@@ -244,15 +246,12 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		Expect(policy.Spec.PodSelector.MatchLabels).To(Equal(dep.Spec.Template.Labels))
 		// Egress stays open: a desktop browses the internet.
 		Expect(policy.Spec.PolicyTypes).To(ConsistOf(networkingv1.PolicyTypeIngress))
-		Expect(policy.Spec.Ingress).To(HaveLen(2))
-		Expect(policy.Spec.Ingress[1].From).To(ConsistOf(networkingv1.NetworkPolicyPeer{
-			NamespaceSelector: &metav1.LabelSelector{MatchLabels: map[string]string{"kubernetes.io/metadata.name": "deskube-system"}},
-			PodSelector:       &metav1.LabelSelector{MatchLabels: map[string]string{"control-plane": "controller-manager"}},
-		}))
+		// The manager goes through the relay: the web port takes no source.
+		Expect(policy.Spec.Ingress).To(HaveLen(1))
 		anyone, manager := policyPorts("alice")
 		// The readiness probe's port, 30016, is one of them.
 		Expect(anyone).To(ConsistOf("TCP/30011", "TCP/30016", "UDP/30025", "UDP/30026", "UDP/30027", "TCP/30037"))
-		Expect(manager).To(ConsistOf("TCP/30017"))
+		Expect(manager).To(BeEmpty())
 		expectLabeled("alice", admin, home, dep, svc, role, binding, policy)
 	})
 
@@ -285,13 +284,25 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		Expect(vdi.Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
 		Expect(vdi.Status.SessionState).To(Equal("busy"))
 		Expect(meta.IsStatusConditionTrue(vdi.Status.Conditions, ConditionReady)).To(BeTrue())
-		Expect(probedVia).To(Equal(podIP))
+		Expect(probedVia).To(Equal(relayTarget{testNS, "alice-0"}))
+		_, manager := policyPorts("alice")
+		Expect(manager).To(BeEmpty())
 
-		// A manager outside the cluster cannot route to the pod.
-		r.ProbeExternal = true
+		// A pod an older manager made has no relay: the manager reaches it
+		// on its address, and its policy lets the manager in, until the
+		// pod is replaced.
+		stopPod("alice")
+		startPod("alice", withoutRelay)
 		reconcile("alice")
-		r.ProbeExternal = false
-		Expect(probedVia).To(Equal("203.0.113.10"))
+		Expect(probedVia).To(Equal(sunshine.Host{Addr: podIP, Base: 30016}))
+		_, manager = policyPorts("alice")
+		Expect(manager).To(ConsistOf("TCP/30017"))
+		stopPod("alice")
+		startPod("alice")
+		reconcile("alice")
+		Expect(probedVia).To(Equal(relayTarget{testNS, "alice-0"}))
+		_, manager = policyPorts("alice")
+		Expect(manager).To(BeEmpty())
 	})
 
 	It("follows a new image and an explicit host", func() {
@@ -376,25 +387,9 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		Expect(ownerSecrets()).To(BeEmpty())
 		anyone, manager = policyPorts("alice")
 		Expect(anyone).NotTo(ContainElement("TCP/30017"))
-		Expect(manager).To(ConsistOf("TCP/30017"))
+		// The manager goes through the relay: no source reaches the port.
+		Expect(manager).To(BeEmpty())
 		Expect(webUI()).To(BeEmpty())
-
-		r.ProbeExternal = true
-		reconcile("alice")
-		r.ProbeExternal = false
-		port, allowed = webPort()
-		Expect(port).To(Equal(int32(30017)))
-		Expect(allowed).To(Equal("lan"))
-		Expect(ownerSecrets()).To(BeEmpty())
-		anyone, _ = policyPorts("alice")
-		Expect(anyone).To(ContainElement("TCP/30017"))
-		// Open for the manager, not published: no user is sent there.
-		Expect(webUI()).To(BeEmpty())
-		reconcile("alice")
-		port, _ = webPort()
-		Expect(port).To(BeZero())
-		_, manager = policyPorts("alice")
-		Expect(manager).To(ConsistOf("TCP/30017"))
 	})
 
 	It("gives the next instance the next window", func() {

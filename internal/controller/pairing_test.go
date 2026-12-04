@@ -47,7 +47,7 @@ import (
 )
 
 type fakeSunshine struct {
-	host     string
+	dial     sunshine.Dialer
 	user     string
 	pass     string
 	pending  []sunshine.PendingPairing
@@ -398,11 +398,12 @@ var _ = Describe("Pairing", Ordered, func() {
 		r = &VdiInstanceReconciler{
 			Client: k8sClient,
 			Scheme: scheme.Scheme,
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				return &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}, nil
 			},
-			AdminClient: func(host string, _ int32, user, pass string) PairingClient {
-				fake.host, fake.user, fake.pass = host, user, pass
+			Relay: fakeRelay{},
+			AdminClient: func(dial sunshine.Dialer, user, pass string) PairingClient {
+				fake.dial, fake.user, fake.pass = dial, user, pass
 				return fake
 			},
 		}
@@ -503,7 +504,7 @@ var _ = Describe("Pairing", Ordered, func() {
 		// person is. Sunshine's name for the client is not the owner's choice.
 		expectNowhere("100.64.0.2", "roth-mbp")
 
-		Expect(fake.host).To(Equal("10.128.4.7"))
+		Expect(fake.dial).To(Equal(relayTarget{ns, "desk-0"}))
 		admin := &corev1.Secret{}
 		Expect(k8sClient.Get(ctx, types.NamespacedName{Name: "desk-sunshine-admin", Namespace: ns}, admin)).To(Succeed())
 		Expect(fake.user).To(Equal("admin"))
@@ -528,14 +529,6 @@ var _ = Describe("Pairing", Ordered, func() {
 		Expect(fake.approved).To(BeEmpty())
 		Expect(fake.pins).To(BeEmpty())
 		Expect(vdi.Status.Pairing.Request).To(Equal("laptop"))
-	})
-
-	It("reaches the admin API through the client address from outside the cluster", func() {
-		r.ProbeExternal = true
-		defer func() { r.ProbeExternal = false }()
-		request(alice, "outside", "1111", "")
-		reconcile()
-		Expect(fake.host).To(Equal("desk.example.org"))
 	})
 
 	It("fails on a wrong PIN and waits when nobody is pairing", func() {

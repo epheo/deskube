@@ -95,12 +95,16 @@ var _ = Describe("Desktop classes", Ordered, func() {
 		}
 		return false
 	}
-	webManagerOnly := func(g Gomega, name string) bool {
+	webOpenToAll := func(g Gomega, name string) bool {
+		vdi := &vdiv1alpha1.VdiInstance{}
+		g.Expect(k8sClient.Get(ctx, key(name), vdi)).To(Succeed())
 		policy := &networkingv1.NetworkPolicy{}
 		g.Expect(k8sClient.Get(ctx, key(name), policy)).To(Succeed())
 		for _, rule := range policy.Spec.Ingress {
-			if len(rule.From) > 0 {
-				return true
+			for _, p := range rule.Ports {
+				if len(rule.From) == 0 && p.Port.IntVal == vdi.Status.BasePort+sunshine.OffsetWeb {
+					return true
+				}
 			}
 		}
 		return false
@@ -128,7 +132,7 @@ var _ = Describe("Desktop classes", Ordered, func() {
 		Expect(err).NotTo(HaveOccurred())
 		r := &VdiInstanceReconciler{
 			Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(),
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				return nil, errors.New("connection refused")
 			},
 		}
@@ -205,7 +209,7 @@ var _ = Describe("Desktop classes", Ordered, func() {
 				g.Expect(env(c)).To(HaveKeyWithValue("DESKUBE_KEYBOARD_LAYOUT", "de"))
 				g.Expect(env(c)).To(HaveKeyWithValue("DESKUBE_WEB_UI_ALLOWED", "wan"))
 				g.Expect(webPublished(g, name)).To(BeTrue())
-				g.Expect(webManagerOnly(g, name)).To(BeFalse())
+				g.Expect(webOpenToAll(g, name)).To(BeTrue())
 				pvc := home(g, name)
 				g.Expect(pvc.Resources.Requests.Storage().String()).To(Equal("10Gi"))
 				g.Expect(pvc.StorageClassName).To(HaveValue(Equal("classy")))
@@ -263,7 +267,7 @@ var _ = Describe("Desktop classes", Ordered, func() {
 			g.Expect(env(c)).To(HaveKeyWithValue("DESKUBE_KEYBOARD_LAYOUT", "fr"))
 			g.Expect(env(c)).To(HaveKeyWithValue("DESKUBE_WEB_UI_ALLOWED", "lan"))
 			g.Expect(webPublished(g, "own")).To(BeFalse())
-			g.Expect(webManagerOnly(g, "own")).To(BeTrue())
+			g.Expect(webOpenToAll(g, "own")).To(BeFalse())
 			pvc := home(g, "own")
 			g.Expect(pvc.Resources.Requests.Storage().String()).To(Equal("5Gi"))
 			g.Expect(pvc.StorageClassName).To(HaveValue(Equal("classy")))

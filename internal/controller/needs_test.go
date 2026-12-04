@@ -135,7 +135,7 @@ func TestDesktopReadsItsTerminationFile(t *testing.T) {
 	vdi := &vdiv1alpha1.VdiInstance{}
 	vdi.Name = "t"
 	pod := &corev1.PodSpec{}
-	fillPodSpec(vdi, &vdiv1alpha1.VdiClassSpec{Image: "i"}, pod, nil, nil, DefaultBridgeImage, desktopUID)
+	fillPodSpec(vdi, &vdiv1alpha1.VdiClassSpec{Image: "i"}, pod, nil, nil, DefaultBridgeImage, DefaultDoorImage, desktopUID)
 	c := pod.Containers[0]
 	if c.Name != containerName || c.TerminationMessagePolicy != corev1.TerminationMessageReadFile || c.TerminationMessagePath != "" {
 		t.Errorf("%s: policy %q, path %q", c.Name, c.TerminationMessagePolicy, c.TerminationMessagePath)
