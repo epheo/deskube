@@ -54,11 +54,11 @@ import (
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
 )
 
-// DefaultDoorImage is the door of main at ca9e278, as CI published it:
-// the index, for every platform built. Older pins lack the player's
-// tightened /play policy.
+// DefaultDoorImage is the door at 569fd47, as images.yaml published it:
+// the index, for every platform built. Older pins lack /relay, which
+// every desktop pod runs from it by default.
 const DefaultDoorImage = "ghcr.io/epheo/deskube-door" +
-	"@sha256:7eeae79d2839644c76ba8f9f5bdd5e258181e692d4092c2b685a1aaf88366dfc"
+	"@sha256:02a4bdda07794127390d7084a562ca332be634ae2977d6e6922dab7d273d041c"
 
 // DefaultDoorReaderRole is config/rbac's door_reader_role.yaml as
 // config/default names it. TestDoorRoleNames holds them together.
