@@ -2129,13 +2129,16 @@ in the desktop's namespace.
 
 - A restart moves the endpoint to the new pod once it is Ready: the
   manager follows the desktop's pods.
-- On a namespace's own primary network, an OVN-Kubernetes user-defined
-  network, the slice holds the pod's address there, from its
+- In a namespace on its own primary network, an OVN-Kubernetes
+  user-defined network, labeled `k8s.ovn.org/primary-user-defined-network`,
+  the slice holds the pod's address there, from its
   `k8s.ovn.org/pod-networks`. Doors dial that address, never the
   Service's ClusterIP, which nothing backs on such a network.
-- Whoever may patch the pod may write that annotation, and doors would
-  carry sessions to the address written. Keep it to OVN-Kubernetes
-  with the cluster's admission: DeskuBe ships no policy for it yet.
+- There, whoever may patch the pod may write that annotation, and doors
+  would carry sessions to the address written. Keep it to
+  OVN-Kubernetes with the cluster's admission: DeskuBe ships no policy
+  for it yet. Elsewhere the slice takes the pod's status, which no
+  tenant writes.
 - Until the slices name the pod, the desktop is not Ready.
 - The manager talks to Sunshine on that pod alone too: it hands it the
   admin password.

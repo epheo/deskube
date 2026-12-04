@@ -150,6 +150,12 @@ func (r *VdiInstanceReconciler) ensureEndpoints(
 	if err != nil {
 		return nil, err
 	}
+	own := false
+	if pod != nil {
+		if own, err = r.ownNetwork(ctx, vdi.Namespace); err != nil {
+			return nil, err
+		}
+	}
 	for _, name := range []string{vdi.Name, bridgeServiceName(vdi)} {
 		svc := &corev1.Service{}
 		err := r.Get(ctx, client.ObjectKey{Name: name, Namespace: vdi.Namespace}, svc)
@@ -163,7 +169,7 @@ func (r *VdiInstanceReconciler) ensureEndpoints(
 		if err != nil {
 			return nil, err
 		}
-		if err := r.writeSlice(ctx, vdi, svc, pod); err != nil {
+		if err := r.writeSlice(ctx, vdi, svc, pod, own); err != nil {
 			return nil, err
 		}
 		// The endpointslice controller writes its own while the selector
@@ -180,14 +186,14 @@ func (r *VdiInstanceReconciler) ensureEndpoints(
 // writeSlice names the pod as the Service's one endpoint, or none. Its
 // ports are the Service's, by name, as kube-proxy matches them.
 func (r *VdiInstanceReconciler) writeSlice(
-	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, svc *corev1.Service, pod *corev1.Pod,
+	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, svc *corev1.Service, pod *corev1.Pod, ownNetwork bool,
 ) error {
 	family := discoveryv1.AddressTypeIPv4
 	if len(svc.Spec.IPFamilies) > 0 && svc.Spec.IPFamilies[0] == corev1.IPv6Protocol {
 		family = discoveryv1.AddressTypeIPv6
 	}
 	endpoints := []discoveryv1.Endpoint{}
-	if ip := podAddress(pod, family); ip != "" {
+	if ip := podAddress(pod, family, ownNetwork); ip != "" {
 		endpoint := discoveryv1.Endpoint{
 			Addresses: []string{ip},
 			Conditions: discoveryv1.EndpointConditions{
@@ -223,11 +229,14 @@ func (r *VdiInstanceReconciler) writeSlice(
 
 // podAddress is the pod's address of the family, empty for no pod: on
 // its primary network, which carries its traffic.
-func podAddress(pod *corev1.Pod, family discoveryv1.AddressType) string {
+func podAddress(pod *corev1.Pod, family discoveryv1.AddressType, ownNetwork bool) string {
 	if pod == nil {
 		return ""
 	}
-	ips := primaryIPs(pod)
+	var ips []string
+	if ownNetwork {
+		ips = primaryIPs(pod)
+	}
 	if len(ips) == 0 {
 		ips = []string{pod.Status.PodIP}
 		for _, ip := range pod.Status.PodIPs {
@@ -248,10 +257,28 @@ func podAddress(pod *corev1.Pod, family discoveryv1.AddressType) string {
 // default-network address only the kubelet reaches.
 const ovnPodNetworks = "k8s.ovn.org/pod-networks"
 
+// ovnOwnNetwork labels a namespace whose pods' primary network is its
+// own. OVN-Kubernetes admits it at the namespace's creation alone, and
+// tenants write no namespace: unlike the pod's annotation, no tenant
+// sets it.
+const ovnOwnNetwork = "k8s.ovn.org/primary-user-defined-network"
+
+// ownNetwork says whether the namespace's pods are on its own network.
+func (r *VdiInstanceReconciler) ownNetwork(ctx context.Context, namespace string) (bool, error) {
+	ns := &metav1.PartialObjectMetadata{}
+	ns.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Namespace"))
+	if err := r.Get(ctx, client.ObjectKey{Name: namespace}, ns); err != nil {
+		return false, err
+	}
+	_, own := ns.GetLabels()[ovnOwnNetwork]
+	return own, nil
+}
+
 // primaryIPs are the addresses of the pod's one primary network, none
-// without the annotation: status.podIPs then. Doors carry sessions to
-// them, so whoever may patch the pod must not write it: OVN-Kubernetes'
-// identity webhook, or the cluster's own admission, keeps it.
+// without the annotation: status.podIPs then. Whoever may patch the pod
+// may write it, and doors carry sessions to them: read only where the
+// namespace is on its own network, where status.podIPs never answers.
+// There, the cluster's admission must keep it to OVN-Kubernetes.
 func primaryIPs(pod *corev1.Pod) []string {
 	raw, ok := pod.Annotations[ovnPodNetworks]
 	if !ok {

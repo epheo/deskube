@@ -1705,19 +1705,26 @@ Each slice:
 - holds the pod's address on its primary network: see below.
 
 On a namespace's own primary network status.podIP is the default
-network's address, which only the kubelet reaches. The slice takes the
-address of the network whose role is primary in the pod's
+network's address, which only the kubelet reaches. There the slice
+takes the address of the network whose role is primary in the pod's
 `k8s.ovn.org/pod-networks`, exactly one such, else status.podIPs. It
 is read from the pod the chain above found, never from network-status,
 which another pod's annotations or a NetworkAttachmentDefinition could
-shape. The slice carries no OVN-Kubernetes label: on such a network no
+shape.
+Elsewhere the slice takes status.podIPs, as before. Whoever may patch
+the pod may write the annotation, a default-network pod's included; the
+namespace label `k8s.ovn.org/primary-user-defined-network` says which
+namespaces are on their own network, and OVN-Kubernetes admits it at a
+namespace's creation alone. Measured on OpenShift: an `edit` holder
+patches the annotation; nobody, cluster admins included, adds or
+removes the label. The slice carries no OVN-Kubernetes label: on such a network no
 ClusterIP route backs it, and doors dial the slice's address, never the
 ClusterIP.
 
-What it leaves: whoever may patch the pod may write that annotation,
-and a door would carry sessions to the address written. OVN-Kubernetes
-or the cluster's admission must keep it to OVN-Kubernetes; DeskuBe
-ships no such policy yet.
+What it leaves: on a namespace's own network, whoever may patch the
+pod may write that annotation, and a door would carry sessions to the
+address written. The cluster's admission must keep it to
+OVN-Kubernetes; DeskuBe ships no such policy yet.
 
 The endpointslice controller copies a Service's labels to the slices
 it writes, so those it kept for the selector an older manager set are
@@ -1804,6 +1811,13 @@ The relay costs one exec a request to Sunshine: serverinfo each pass
 of a starting or Ready desktop, every 10 or 30 seconds, and the admin
 API once a session, at pairing, at unpair and at a password change.
 Each exec is a stream through the API server and the kubelet.
+Measured on OpenShift, single node:
+
+- two relay desktops took 22 execs in 345 seconds: one a pass, as
+  above. A thousand Ready desktops make about 33 a second;
+- serverinfo through an exec, from outside the cluster: 148 ms at the
+  median, 157 ms at p90, 234 ms at most over 20, each on a new TLS
+  connection to the API server.
 
 The watches browser play adds to the manager:
 

@@ -27,6 +27,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
@@ -152,9 +153,25 @@ func (c *conn) cause(err error) error {
 	return err
 }
 
+// closeGrace bounds how long an exec may outlive its connection.
+const closeGrace = 10 * time.Second
+
+// Close ends the relay's stdin: it closes Sunshine's connection, exits,
+// and the exec ends cleanly. Only an exec that outlives that is
+// cancelled: one cancelled at once has client-go log the WebSocket it
+// tears down as errors, several an exec.
 func (c *conn) Close() error {
-	c.once.Do(c.cancel)
-	return c.Conn.Close()
+	err := c.Conn.Close()
+	c.once.Do(func() {
+		go func() {
+			select {
+			case <-c.done:
+			case <-time.After(closeGrace):
+			}
+			c.cancel()
+		}()
+	})
+	return err
 }
 
 // capped keeps the first max bytes of the relay's errors.
