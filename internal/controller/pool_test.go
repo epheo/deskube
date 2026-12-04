@@ -513,7 +513,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 		manager := managerClient("pool-manager")
 		r = &VdiInstanceReconciler{
 			Client: manager, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				probes++
 				if probe == nil {
 					return nil, errors.New("connection refused")
@@ -521,7 +521,7 @@ var _ = Describe("Desktop pools", Ordered, func() {
 				return probe, nil
 			},
 			// A warm desktop's first holder: Sunshine lists no client.
-			AdminClient: func(string, int32, string, string) PairingClient { return &fakeSunshine{} },
+			AdminClient: func(sunshine.Dialer, string, string) PairingClient { return &fakeSunshine{} },
 		}
 		// RBAC takes effect a moment after it is created.
 		Eventually(func() error {

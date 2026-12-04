@@ -170,8 +170,8 @@ var _ = Describe("Declared desktops", Ordered, func() {
 		manager := managerClient("declared-manager")
 		r = &VdiInstanceReconciler{
 			Client: manager, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
-			AdminClient: func(string, int32, string, string) PairingClient { return &fakeSunshine{} },
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			AdminClient: func(sunshine.Dialer, string, string) PairingClient { return &fakeSunshine{} },
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				if probe == nil {
 					return nil, errors.New("connection refused")
 				}

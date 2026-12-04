@@ -85,7 +85,7 @@ var _ = Describe("The manager's cache", Ordered, func() {
 		r = &VdiInstanceReconciler{
 			Client: cached, APIReader: k8sClient, Scheme: scheme.Scheme,
 			SandboxSeccompProfile: "profiles/sandbox.json",
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				return nil, errors.New("connection refused")
 			},
 		}

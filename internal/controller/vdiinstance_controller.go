@@ -49,6 +49,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
+	"github.com/epheo/deskube/internal/relay"
 	"github.com/epheo/deskube/internal/sunshine"
 )
 
@@ -95,18 +96,25 @@ const (
 )
 
 // ProbeFunc reads Sunshine serverinfo; tests replace it.
-type ProbeFunc func(ctx context.Context, host string, basePort int32) (*sunshine.ServerInfo, error)
+type ProbeFunc func(ctx context.Context, dial sunshine.Dialer) (*sunshine.ServerInfo, error)
+
+// RelayDialer reaches Sunshine in a pod through its relay container.
+type RelayDialer interface {
+	For(namespace, pod string) sunshine.Dialer
+}
 
 // VdiInstanceReconciler turns a VdiInstance into a desktop pod with a
 // home volume and a Service, and pairs Moonlight clients with it.
 type VdiInstanceReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
-	// ProbeExternal probes through the client address instead of the
-	// pod IP, for a manager running outside the cluster.
-	ProbeExternal bool
-	// ManagerNamespace is where the manager's pods run; a desktop admits
-	// them to its admin API by it.
+	// Relay reaches Sunshine in every pod with a relay, whatever its
+	// network or runtime.
+	Relay RelayDialer
+	// RelayImage holds cmd/relay, the door's image.
+	RelayImage string
+	// ManagerNamespace is where the manager's pods run; a pod an older
+	// manager made, with no relay, admits them to Sunshine by it.
 	ManagerNamespace string
 	Probe            ProbeFunc
 	// AdminClient builds the Sunshine admin API client; tests inject a fake.
@@ -678,7 +686,7 @@ func (r *VdiInstanceReconciler) ensureDeployment(
 		}
 		current := dep.Spec.Template.DeepCopy()
 		dep.Spec.Template.Labels = labels
-		fillPodSpec(vdi, settings, &dep.Spec.Template.Spec, pullSecrets, seccomp, r.bridgeImage(), fsGroup)
+		fillPodSpec(vdi, settings, &dep.Spec.Template.Spec, pullSecrets, seccomp, r.bridgeImage(), r.relayImage(), fsGroup)
 		restart := stampRestart(ctx, vdi, &dep.Spec.Template)
 		restart = stampUnpair(vdi, &dep.Spec.Template) || restart
 		// A new template restarts the pod and would end the session under
@@ -733,7 +741,8 @@ func (r *VdiInstanceReconciler) sessionHold(
 // the API server defaulted, so an unchanged instance writes nothing.
 func fillPodSpec(
 	vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, pod *corev1.PodSpec,
-	pullSecrets []corev1.LocalObjectReference, seccomp *corev1.SeccompProfile, bridgeImage string, fsGroup int64,
+	pullSecrets []corev1.LocalObjectReference, seccomp *corev1.SeccompProfile, bridgeImage, relayImage string,
+	fsGroup int64,
 ) {
 	base := vdi.Status.BasePort
 	web := strconv.Itoa(int(base + sunshine.OffsetWeb))
@@ -799,12 +808,16 @@ func fillPodSpec(
 	}
 
 	desktop, bridge := podContainer(pod, containerName), podContainer(pod, bridgeName)
+	relayC := podContainer(pod, relay.Container)
 	pod.Containers = []corev1.Container{desktop}
+	vm := vdi.Status.Isolation == vdiv1alpha1.IsolationVM
 	if browserPlay(settings) {
-		fillBridge(&bridge, bridgeImage, vdi.Status.Isolation == vdiv1alpha1.IsolationVM)
+		fillBridge(&bridge, bridgeImage, vm)
 		pod.Containers = append(pod.Containers, bridge)
 		pod.Volumes = append(pod.Volumes, bridgeVolume())
 	}
+	fillRelay(&relayC, relayImage, base, vm)
+	pod.Containers = append(pod.Containers, relayC)
 	c := &pod.Containers[0]
 	c.Image = settings.Image
 	if settings.ImagePullPolicy != "" {
@@ -824,7 +837,8 @@ func fillPodSpec(
 		{Name: "DESKUBE_HOST_IP", ValueFrom: &corev1.EnvVarSource{
 			FieldRef: &corev1.ObjectFieldSelector{APIVersion: "v1", FieldPath: "status.hostIP"},
 		}},
-		// Sunshine counts pod IPs as lan, so lan still lets the manager in.
+		// lan admits the relay, on localhost, and the manager on the pod IP of
+		// a pod with no relay.
 		{Name: "DESKUBE_WEB_UI_ALLOWED", Value: webUIAllowed(settings)},
 	}
 	if host := vdi.Spec.Expose.Host; host != "" {
@@ -853,7 +867,7 @@ func fillPodSpec(
 	}
 	c.SecurityContext = &corev1.SecurityContext{
 		AllowPrivilegeEscalation: ptr.To(false),
-		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{dropAll}},
 	}
 	if sandbox {
 		// A sandbox mounts a fresh /proc, which the kernel refuses while
@@ -880,8 +894,8 @@ func podContainer(pod *corev1.PodSpec, name string) corev1.Container {
 	return corev1.Container{Name: name}
 }
 
-// ensureService makes none for type None: the manager reads Sunshine on
-// the pod IP, the bridge on 127.0.0.1, doors dial the bridge's Service.
+// ensureService makes none for type None: the manager reads Sunshine
+// through the relay, the bridge on 127.0.0.1, doors dial the bridge.
 // One would only name the stream ports to every pod in the cluster.
 func (r *VdiInstanceReconciler) ensureService(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec,
@@ -906,17 +920,16 @@ func (r *VdiInstanceReconciler) ensureService(
 			// Random node ports would split the windows NodePort desktops need.
 			svc.Spec.AllocateLoadBalancerNodePorts = ptr.To(false)
 		}
-		svc.Spec.Ports = servicePorts(vdi.Status.BasePort, svc.Spec.Type == corev1.ServiceTypeNodePort, r.webOpen(settings))
+		svc.Spec.Ports = servicePorts(vdi.Status.BasePort, svc.Spec.Type == corev1.ServiceTypeNodePort, webOpen(settings))
 		return controllerutil.SetControllerReference(vdi, svc, r.Scheme)
 	})
 	return svc, err
 }
 
 // webOpen says whether the web port takes any source, on the Service and
-// through the NetworkPolicy. A manager outside the cluster reaches the
-// admin API that way.
-func (r *VdiInstanceReconciler) webOpen(settings *vdiv1alpha1.VdiClassSpec) bool {
-	return ptr.Deref(settings.Expose.WebUI, false) || r.ProbeExternal
+// through the NetworkPolicy.
+func webOpen(settings *vdiv1alpha1.VdiClassSpec) bool {
+	return ptr.Deref(settings.Expose.WebUI, false)
 }
 
 // servicePorts maps each Sunshine port 1:1, so the desktop and the
@@ -1212,7 +1225,7 @@ func (r *VdiInstanceReconciler) readStream(ctx context.Context, vdi *vdiv1alpha1
 func (r *VdiInstanceReconciler) readSession(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, pod *corev1.Pod,
 ) *sessionRead {
-	host, err := r.sunshineHost(vdi, pod)
+	dial, err := r.sunshineDial(vdi, pod)
 	if err != nil {
 		return &sessionRead{err: err}
 	}
@@ -1220,26 +1233,39 @@ func (r *VdiInstanceReconciler) readSession(
 	if probe == nil {
 		probe = sunshine.GetServerInfo
 	}
-	info, err := probe(ctx, host, vdi.Status.BasePort)
+	info, err := probe(ctx, dial)
 	return &sessionRead{info: info, err: err}
 }
 
-// sunshineHost is where the manager reaches Sunshine, for /serverinfo
-// and the admin API alike. The pod IP needs no port on the Service. A
-// manager outside the cluster cannot route to pods: it takes the client
-// address, and the Service must then publish the web port too.
-func (r *VdiInstanceReconciler) sunshineHost(vdi *vdiv1alpha1.VdiInstance, pod *corev1.Pod) (string, error) {
-	if r.ProbeExternal {
-		host, _, err := net.SplitHostPort(vdi.Status.Address)
-		if err != nil {
-			return "", errors.New("instance has no address yet")
+// get on pods/exec is the WebSocket upgrade's, create SPDY's.
+// config/policy/relay_exec.yaml limits both to the relay.
+// +kubebuilder:rbac:groups="",resources=pods/exec,verbs=create;get
+
+// sunshineDial is how the manager reaches Sunshine, for /serverinfo and
+// the admin API alike: through the pod's relay, which a pod on its own
+// network and a Kata pod both take. A pod an older manager made has
+// none: its address, until it is replaced.
+func (r *VdiInstanceReconciler) sunshineDial(vdi *vdiv1alpha1.VdiInstance, pod *corev1.Pod) (sunshine.Dialer, error) {
+	if pod == nil {
+		return nil, errors.New("desktop pod not found yet")
+	}
+	if hasRelay(pod) {
+		if r.Relay == nil {
+			return noRelay{}, nil
 		}
-		return host, nil
+		return r.Relay.For(pod.Namespace, pod.Name), nil
 	}
-	if pod == nil || pod.Status.PodIP == "" {
-		return "", errors.New("desktop pod has no IP yet")
+	if pod.Status.PodIP == "" || vdi.Status.BasePort == 0 {
+		return nil, errors.New("desktop pod has no IP yet")
 	}
-	return pod.Status.PodIP, nil
+	return sunshine.Host{Addr: pod.Status.PodIP, Base: vdi.Status.BasePort}, nil
+}
+
+// noRelay is the dialer of a manager given none, as in tests.
+type noRelay struct{}
+
+func (noRelay) DialSunshine(context.Context, string) (net.Conn, error) {
+	return nil, errors.New("the manager runs with no exec dialer")
 }
 
 // findPod returns the instance's own pod, nil when there is none: one a
@@ -1393,7 +1419,6 @@ func phase(running, ready bool, pod *corev1.Pod, unmetNeeds bool) vdiv1alpha1.Vd
 	return vdiv1alpha1.PhaseStarting
 }
 
-// clientHost is the address a Moonlight client dials.
 // NetworkReady's reasons under expose type None.
 const (
 	reasonDoorOnly = "DoorOnly"
@@ -1422,14 +1447,14 @@ func (r *VdiInstanceReconciler) reportNetwork(
 		vdi.Status.Address = net.JoinHostPort(host, strconv.Itoa(int(vdi.Status.BasePort)))
 		vdi.Status.WebUI = "https://" + net.JoinHostPort(host, strconv.Itoa(int(vdi.Status.BasePort+sunshine.OffsetWeb)))
 	}
-	// Not webOpen: --probe-external opens the port to the manager, not to users.
-	if !ptr.Deref(settings.Expose.WebUI, false) {
+	if !webOpen(settings) {
 		vdi.Status.WebUI = ""
 	}
 	setCondition(vdi, ConditionNetworkReady, err == nil && host != "", "Address", errString(err))
 	return host != "", host != ""
 }
 
+// clientHost is the address a Moonlight client dials.
 func (r *VdiInstanceReconciler) clientHost(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, svc *corev1.Service, pod *corev1.Pod,
 ) (string, error) {

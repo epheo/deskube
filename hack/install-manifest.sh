@@ -25,15 +25,16 @@ manager='select(.kind == "Deployment" and .metadata.name == "deskube-controller-
   | .spec.template.spec.containers[] | select(.name == "manager")'
 "$KUSTOMIZE" build config/default |
   OPERATOR=$operator DOOR=$door BRIDGE=$bridge "$YQ" "($manager) |= (.image = strenv(OPERATOR)
-    | .args += [\"--door-image=\" + strenv(DOOR), \"--bridge-image=\" + strenv(BRIDGE)])" >"$tmp"
+    | .args += [\"--door-image=\" + strenv(DOOR), \"--relay-image=\" + strenv(DOOR),
+      \"--bridge-image=\" + strenv(BRIDGE)])" >"$tmp"
 
 # What every release holds. A string under a key named image is a pod's
 # image: the CRDs' own image fields are schemas, maps.
 q() { "$YQ" ea "$1" "$tmp"; }
 images=$(q '[.. | select(tag == "!!map" and has("image")) | .image | select(tag == "!!str")] | .[]')
 [ "$images" = "$operator" ] || fail "the manifest runs other images than $operator: $images"
-want=$(printf -- '--door-image=%s\n--bridge-image=%s' "$door" "$bridge")
-args=$(q "[$manager | .args[] | select(test(\"^--(door|bridge)-image=\"))] | .[]")
+want=$(printf -- '--door-image=%s\n--relay-image=%s\n--bridge-image=%s' "$door" "$door" "$bridge")
+args=$(q "[$manager | .args[] | select(test(\"^--(door|relay|bridge)-image=\"))] | .[]")
 [ "$args" = "$want" ] || fail "the manager's image flags are not the release's: $args"
 crds=$(q '[select(.kind == "CustomResourceDefinition")] | length')
 bases=(config/crd/bases/*.yaml)

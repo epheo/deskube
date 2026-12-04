@@ -60,7 +60,7 @@ func TestGetServerInfo(t *testing.T) {
 	}))
 	defer srv.Close()
 	host, port := splitHostPort(t, srv.URL)
-	info, err := GetServerInfo(context.Background(), host, port)
+	info, err := GetServerInfo(context.Background(), Host{host, port})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestPairingAPI(t *testing.T) {
 	}))
 	defer srv.Close()
 	host, webPort := splitHostPort(t, srv.URL)
-	c := NewClient(host, webPort-OffsetWeb, "admin", "secret")
+	c := NewClient(Host{host, webPort - OffsetWeb}, "admin", "secret")
 
 	pending, err := c.PendingPairings(context.Background())
 	if err != nil {
@@ -110,7 +110,7 @@ func TestPairingAPI(t *testing.T) {
 		t.Fatalf("%+v", approved)
 	}
 
-	bad := NewClient(host, webPort-OffsetWeb, "admin", "wrong")
+	bad := NewClient(Host{host, webPort - OffsetWeb}, "admin", "wrong")
 	if _, err := bad.PendingPairings(context.Background()); err == nil {
 		t.Fatal("bad credentials should fail")
 	}
@@ -151,7 +151,7 @@ func TestUnpairAPI(t *testing.T) {
 	}))
 	defer srv.Close()
 	host, webPort := splitHostPort(t, srv.URL)
-	c := NewClient(host, webPort-OffsetWeb, "admin", "secret")
+	c := NewClient(Host{host, webPort - OffsetWeb}, "admin", "secret")
 	ctx := context.Background()
 
 	clients, err := c.PairedClients(ctx)
@@ -213,17 +213,17 @@ func TestChangePassword(t *testing.T) {
 	host, webPort := splitHostPort(t, srv.URL)
 	ctx := context.Background()
 
-	if err := NewClient(host, webPort-OffsetWeb, "admin", "old").ChangePassword(ctx, "new"); err != nil {
+	if err := NewClient(Host{host, webPort - OffsetWeb}, "admin", "old").ChangePassword(ctx, "new"); err != nil {
 		t.Fatal(err)
 	}
 	if password != "new" {
 		t.Fatalf("password %q, want new", password)
 	}
-	err := NewClient(host, webPort-OffsetWeb, "admin", "old").ChangePassword(ctx, "newer")
+	err := NewClient(Host{host, webPort - OffsetWeb}, "admin", "old").ChangePassword(ctx, "newer")
 	if !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("the old password: %v, want ErrUnauthorized", err)
 	}
-	if _, err := NewClient(host, webPort-OffsetWeb, "admin", "old").PairedClients(ctx); !errors.Is(err, ErrUnauthorized) {
+	if _, err := NewClient(Host{host, webPort - OffsetWeb}, "admin", "old").PairedClients(ctx); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("a login with the old password: %v, want ErrUnauthorized", err)
 	}
 }
@@ -234,7 +234,7 @@ func TestUnpairAPIStatusFalse(t *testing.T) {
 	}))
 	defer srv.Close()
 	host, webPort := splitHostPort(t, srv.URL)
-	c := NewClient(host, webPort-OffsetWeb, "admin", "secret")
+	c := NewClient(Host{host, webPort - OffsetWeb}, "admin", "secret")
 	if err := c.UnpairAll(context.Background()); err == nil {
 		t.Fatal("status false should fail")
 	}

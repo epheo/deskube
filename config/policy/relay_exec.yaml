@@ -1,0 +1,39 @@
+# The manager reaches Sunshine through an exec into each desktop pod's
+# relay container: a pod on its project's own network has no address
+# the manager reaches, and a Kata pod takes no port-forward. Its
+# pods/exec is cluster wide, and so would reach every running pod's
+# every container, virt-launchers included. So, for the manager's
+# account alone, an exec runs:
+# - in the container deskube-relay, nowhere else;
+# - exactly /relay http or /relay web: Sunshine's two ports on the pod's
+#   localhost, and nothing a shell could make of more;
+# - without a terminal.
+# The name is the one config/default renders. An install that renames
+# the manager's namespace or account renames it here too:
+# TestRelayExecPolicyNamesTheManager holds the two together.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: relay-exec
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CONNECT"]
+      resources: ["pods/exec"]
+  matchConditions:
+  - name: manager
+    expression: request.userInfo.username == 'system:serviceaccount:deskube-system:deskube-controller-manager'
+  validations:
+  # A field left unset is absent: tty when false, container when the
+  # pod's first is meant.
+  - expression: >-
+      object.?container.orValue('') == 'deskube-relay' &&
+      object.?command.orValue([]) in [['/relay', 'http'], ['/relay', 'web']] &&
+      !object.?tty.orValue(false)
+    messageExpression: >-
+      'the manager execs only /relay http or /relay web in container deskube-relay, without a terminal: not '
+      + object.?command.orValue([]).join(' ') + ' in ' + object.?container.orValue('its first container')
+    reason: Forbidden

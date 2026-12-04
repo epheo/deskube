@@ -21,7 +21,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
+	"net"
+	"slices"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
@@ -38,6 +41,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	vdiv1alpha1 "github.com/epheo/deskube/api/v1alpha1"
+	"github.com/epheo/deskube/internal/relay"
 	"github.com/epheo/deskube/internal/sunshine"
 )
 
@@ -56,7 +60,9 @@ func desktopPod(namespace, desktop, name, ip string, ready bool, change ...func(
 			Name: name, Namespace: namespace, Labels: maps.Clone(rs.Spec.Template.Labels),
 			OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(rs, appsv1.SchemeGroupVersion.WithKind("ReplicaSet"))},
 		},
-		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: containerName, Image: testImage}}},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{
+			{Name: containerName, Image: testImage}, {Name: relay.Container, Image: DefaultDoorImage},
+		}},
 	}
 	for _, c := range change {
 		c(pod)
@@ -64,6 +70,24 @@ func desktopPod(namespace, desktop, name, ip string, ready bool, change ...func(
 	Expect(replicaSetController().Create(ctx, pod)).To(Succeed())
 	podUp(pod, ip, ready)
 	return pod
+}
+
+// withoutRelay makes the pod an older manager's: no relay container.
+func withoutRelay(p *corev1.Pod) {
+	p.Spec.Containers = slices.DeleteFunc(p.Spec.Containers, func(c corev1.Container) bool {
+		return c.Name == relay.Container
+	})
+}
+
+// fakeRelay names the pod it would exec into.
+type fakeRelay struct{}
+
+type relayTarget struct{ Namespace, Pod string }
+
+func (fakeRelay) For(namespace, pod string) sunshine.Dialer { return relayTarget{namespace, pod} }
+
+func (relayTarget) DialSunshine(context.Context, string) (net.Conn, error) {
+	return nil, errors.New("a test relay dials nothing")
 }
 
 // podUp is the kubelet reporting the pod at ip, Ready or not.
@@ -182,10 +206,10 @@ var _ = Describe("Endpoints", Ordered, func() {
 		}
 		r = &VdiInstanceReconciler{
 			Client: k8sClient, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				return &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_FREE"}, nil
 			},
-			AdminClient: func(string, int32, string, string) PairingClient { return &fakeSunshine{} },
+			AdminClient: func(sunshine.Dialer, string, string) PairingClient { return &fakeSunshine{} },
 		}
 		for _, name := range []string{"e-desk", "e-other"} {
 			Expect(k8sClient.Create(ctx, &vdiv1alpha1.VdiInstance{

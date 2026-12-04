@@ -57,7 +57,7 @@ type PairingClient interface {
 }
 
 // NewPairingClient builds the admin API client for one desktop.
-type NewPairingClient func(host string, basePort int32, username, password string) PairingClient
+type NewPairingClient func(dial sunshine.Dialer, username, password string) PairingClient
 
 // The manager holds create on pairing requests only to grant it: the
 // owner Role carries it, and RBAC lets the manager write into a Role only

@@ -67,7 +67,7 @@ func (r *VdiInstanceReconciler) adminLogin(
 	if err != nil {
 		return nil, nil, "the desktop pod cannot be read", err.Error()
 	}
-	host, err := r.sunshineHost(vdi, pod)
+	dial, err := r.sunshineDial(vdi, pod)
 	if err != nil {
 		return nil, nil, "Sunshine cannot be reached yet", err.Error()
 	}
@@ -77,12 +77,12 @@ func (r *VdiInstanceReconciler) adminLogin(
 	}
 	newClient := r.AdminClient
 	if newClient == nil {
-		newClient = func(host string, basePort int32, username, password string) PairingClient {
-			return sunshine.NewClient(host, basePort, username, password)
+		newClient = func(dial sunshine.Dialer, username, password string) PairingClient {
+			return sunshine.NewClient(dial, username, password)
 		}
 	}
 	login := func(key string) PairingClient {
-		return newClient(host, vdi.Status.BasePort, string(secret.Data["username"]), string(secret.Data[key]))
+		return newClient(dial, string(secret.Data["username"]), string(secret.Data[key]))
 	}
 	api = login(adminPasswordKey)
 	if len(secret.Data[adminPendingKey]) == 0 {

@@ -254,7 +254,7 @@ var _ = Describe("A desktop's fsGroup", Ordered, func() {
 		namespace(stopped, groups("1000730000/10000"))
 		r = &VdiInstanceReconciler{
 			Client: k8sClient, Scheme: scheme.Scheme, ManagerNamespace: "deskube-system",
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				if probe == nil {
 					return nil, errors.New("connection refused")
 				}

@@ -18,6 +18,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"net/netip"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -220,22 +221,66 @@ func (r *VdiInstanceReconciler) writeSlice(
 	return err
 }
 
-// podAddress is the pod's address of the family, empty for no pod.
+// podAddress is the pod's address of the family, empty for no pod: on
+// its primary network, which carries its traffic.
 func podAddress(pod *corev1.Pod, family discoveryv1.AddressType) string {
 	if pod == nil {
 		return ""
 	}
-	ips := []corev1.PodIP{{IP: pod.Status.PodIP}}
-	if len(pod.Status.PodIPs) > 0 {
-		ips = pod.Status.PodIPs
+	ips := primaryIPs(pod)
+	if len(ips) == 0 {
+		ips = []string{pod.Status.PodIP}
+		for _, ip := range pod.Status.PodIPs {
+			ips = append(ips, ip.IP)
+		}
 	}
 	for _, ip := range ips {
-		addr, err := netip.ParseAddr(ip.IP)
+		addr, err := netip.ParseAddr(ip)
 		if err == nil && addr.Is6() == (family == discoveryv1.AddressTypeIPv6) {
 			return addr.String()
 		}
 	}
 	return ""
+}
+
+// ovnPodNetworks is OVN-Kubernetes' record of a pod's addresses, one per
+// network. On a namespace's own primary network, status.podIP is a
+// default-network address only the kubelet reaches.
+const ovnPodNetworks = "k8s.ovn.org/pod-networks"
+
+// primaryIPs are the addresses of the pod's one primary network, none
+// without the annotation: status.podIPs then. Doors carry sessions to
+// them, so whoever may patch the pod must not write it: OVN-Kubernetes'
+// identity webhook, or the cluster's own admission, keeps it.
+func primaryIPs(pod *corev1.Pod) []string {
+	raw, ok := pod.Annotations[ovnPodNetworks]
+	if !ok {
+		return nil
+	}
+	var networks map[string]struct {
+		IPAddresses []string `json:"ip_addresses"`
+		Role        string   `json:"role"`
+	}
+	if json.Unmarshal([]byte(raw), &networks) != nil {
+		return nil
+	}
+	var ips []string
+	primaries := 0
+	for _, n := range networks {
+		if n.Role != "primary" {
+			continue
+		}
+		primaries++
+		for _, cidr := range n.IPAddresses {
+			if prefix, err := netip.ParsePrefix(cidr); err == nil {
+				ips = append(ips, prefix.Addr().String())
+			}
+		}
+	}
+	if primaries != 1 {
+		return nil
+	}
+	return ips
 }
 
 // dropForeignSlices deletes the slices of the Service another wrote: the
@@ -276,7 +321,7 @@ func desktopOfLabeled(_ context.Context, obj client.Object) []reconcile.Request 
 }
 
 // podMoves passes the pod updates that move a desktop's endpoints: its
-// readiness, its address, its end, its controller.
+// readiness, its addresses, its end, its controller.
 var podMoves = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 	old, isPod := e.ObjectOld.(*corev1.Pod)
 	cur, isPodToo := e.ObjectNew.(*corev1.Pod)
@@ -285,6 +330,7 @@ var podMoves = predicate.Funcs{UpdateFunc: func(e event.UpdateEvent) bool {
 	}
 	return podIsReady(old) != podIsReady(cur) || old.Status.PodIP != cur.Status.PodIP ||
 		!equality.Semantic.DeepEqual(old.Status.PodIPs, cur.Status.PodIPs) ||
+		old.Annotations[ovnPodNetworks] != cur.Annotations[ovnPodNetworks] ||
 		!old.DeletionTimestamp.Equal(cur.DeletionTimestamp) ||
 		!equality.Semantic.DeepEqual(metav1.GetControllerOf(old), metav1.GetControllerOf(cur))
 }}

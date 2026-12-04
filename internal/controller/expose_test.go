@@ -158,7 +158,7 @@ var _ = Describe("Desktops with no address", Ordered, func() {
 		r := &VdiInstanceReconciler{
 			Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(),
 			ManagerNamespace: "deskube-system", quota: &quotaRetry{},
-			Probe: func(context.Context, string, int32) (*sunshine.ServerInfo, error) {
+			Probe: func(context.Context, sunshine.Dialer) (*sunshine.ServerInfo, error) {
 				return nil, errors.New("connection refused")
 			},
 		}
@@ -189,7 +189,7 @@ var _ = Describe("Desktops with no address", Ordered, func() {
 			g.Expect(k8sClient.Get(ctx, key(closed, "quiet"), policy)).To(Succeed())
 			// No door serves the namespace here: the manager alone gets in.
 			g.Expect(equality.Semantic.DeepEqual(policy.Spec,
-				closedPolicy("quiet", ownAddressBasePort, false, "deskube-system"))).To(BeTrue(), "%+v", policy.Spec)
+				closedPolicy("quiet", ownAddressBasePort, nil))).To(BeTrue(), "%+v", policy.Spec)
 		}, "10s", "100ms").Should(Succeed())
 		Expect(apierrors.IsNotFound(service(closed, "quiet"))).To(BeTrue())
 	})
