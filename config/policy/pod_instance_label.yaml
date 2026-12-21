@@ -12,13 +12,22 @@
 # - an update never adds or changes a controller reference: no
 #   ReplicaSet adopts one. Removing one stays free: the garbage
 #   collector orphans;
-# - an update never adds, changes or removes the label: removed, it
-#   would orphan a pod still on the home;
+# - an update never adds, changes or removes a label. Removed, the
+#   instance label would orphan a pod still on the home. Added, any
+#   label may bring the pod under a NetworkPolicy admitting callers to
+#   its bridge, which believes the user a header names;
 # - an update never changes the spec: an image changed in place would
 #   run under the desktop's ReplicaSet what it never made.
 # Then a desktop's pod is always run from the template of the
 # ReplicaSet that made it, which the manager checks against the
 # Deployment's.
+# Cluster admins too: no controller changes these after creation, and
+# a GitOps tool with cluster wide rights writes pods for tenants.
+# Not seen here: creating pods/binding copies the Binding's labels onto
+# a pod not yet bound, straight to storage. The scheduler's carries the
+# node's topology.kubernetes.io/zone and region, PodTopologyLabels, on
+# by default since Kubernetes 1.35. Only the platform creates bindings:
+# schedulers, the DaemonSet controller, cluster admins.
 # The ReplicaSet controller's name:
 # system:serviceaccount:kube-system:replicaset-controller where
 # kube-controller-manager runs with --use-service-account-credentials,
@@ -69,8 +78,8 @@ spec:
     reason: Forbidden
   - expression: >-
       request.operation != 'UPDATE' ||
-      object.metadata.?labels[?'vdi.desku.be/instance'] == oldObject.metadata.?labels[?'vdi.desku.be/instance']
-    message: "vdi.desku.be/instance on a pod is set once, by the ReplicaSet controller"
+      object.metadata.?labels == oldObject.metadata.?labels
+    message: "a pod labeled vdi.desku.be/instance keeps the labels the ReplicaSet controller gave it: a NetworkPolicy selecting one added would admit callers to its bridge"
     reason: Forbidden
   - expression: >-
       request.operation != 'UPDATE' || object.spec == oldObject.spec
