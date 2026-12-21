@@ -1894,6 +1894,8 @@ DeskuBe's built in profile allows `chroot`.
 `status.phase` is Provisioning, Starting, Ready, Stopping, Stopped, or Failed.
 Conditions: PodReady, NetworkReady, StreamingReady, Ready. PodReady
 carries the kubelet's reason when a desktop does not start.
+StreamingReady False, reason `ServerInfo`: Sunshine does not answer.
+The manager's log holds the cause.
 UnpairPending is True while clients not known to be the owner's are
 removed.
 PodReady is False, reason `NamespaceGroupsInvalid`, while the
@@ -2134,11 +2136,14 @@ in the desktop's namespace.
   the slice holds the pod's address there, from its
   `k8s.ovn.org/pod-networks`. Doors dial that address, never the
   Service's ClusterIP, which nothing backs on such a network.
-- There, whoever may patch the pod may write that annotation, and doors
-  would carry sessions to the address written. Keep it to
-  OVN-Kubernetes with the cluster's admission: DeskuBe ships no policy
-  for it yet. Elsewhere the slice takes the pod's status, which no
-  tenant writes.
+- There, whoever may patch the pod could write that annotation, and
+  doors would carry sessions to the address written. A policy from
+  `config/policy`, `pod-networks-annotation`, guards it: on a pod
+  labeled `vdi.desku.be/instance`, nobody sets, changes or removes it
+  through `pods`, cluster admins included.
+  OVN-Kubernetes writes it through `pods/status`, as the node, which
+  `edit` and `admin` cannot write. Elsewhere the slice takes the pod's
+  status, which no tenant writes.
 - Until the slices name the pod, the desktop is not Ready.
 - The manager talks to Sunshine on that pod alone too: it hands it the
   admin password.
@@ -2384,6 +2389,9 @@ metadata.
 - Deploy `config/rbac` and `config/policy` with the manager: it gains
   create and get on `pods/exec`, and `relay-exec` limits them to the
   relay. Without the policy the manager may exec anything anywhere.
+- `config/policy` brings `pod-networks-annotation` too. A pod already
+  running keeps the `k8s.ovn.org/pod-networks` it carries; from then on
+  only OVN-Kubernetes writes it.
 - `--probe-external` is gone.
 
 ## Development

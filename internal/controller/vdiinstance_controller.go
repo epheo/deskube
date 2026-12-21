@@ -1141,10 +1141,16 @@ func (r *VdiInstanceReconciler) updateStatus(
 		if live == nil {
 			live = r.readSession(ctx, vdi, pod)
 		}
+		message := ""
 		if streaming = live.answered(); streaming {
 			vdi.Status.SessionState = live.info.SessionState()
+		} else {
+			// The cause names the pod and quotes client-go: a desktop's
+			// owner reads its status, not its pod.
+			message = streamingDown
+			logf.FromContext(ctx).Info("Sunshine does not answer", "cause", live.cause())
 		}
-		setCondition(vdi, ConditionStreamingReady, streaming, "ServerInfo", errString(live.err))
+		setCondition(vdi, ConditionStreamingReady, streaming, "ServerInfo", message)
 	} else {
 		setCondition(vdi, ConditionStreamingReady, false, "PodNotReady", "")
 	}

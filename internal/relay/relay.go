@@ -174,7 +174,7 @@ func (c *conn) Close() error {
 	return err
 }
 
-// capped keeps the first max bytes of the relay's errors.
+// A relay's stderr has no bound: the exec's error quotes its start.
 type capped struct {
 	mu  sync.Mutex
 	buf bytes.Buffer

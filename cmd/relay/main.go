@@ -77,6 +77,9 @@ func run(args []string, base string, in io.Reader, out, errs io.Writer) int {
 		return 1
 	}
 	defer func() { _ = conn.Close() }()
+	// A Sunshine that never answers would keep this process, and its
+	// exec, alive. The manager's calls take seconds.
+	_ = conn.SetDeadline(time.Now().Add(time.Minute))
 	go func() {
 		_, _ = io.Copy(conn, in)
 		// The request is whole: Sunshine answers, then closes.
