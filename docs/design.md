@@ -1761,9 +1761,10 @@ Rights, in config/rbac:
   adopts a former desktop's slice, and deletes another's;
 - endpointslices/restricted, create, OpenShift's: its
   RestrictedEndpointsAdmission refuses an address in the pod network
-  to whoever lacks it. Measured on hetznet with a limited account:
-  refused without it, create on endpoints/restricted does not unblock
-  slices, with it create and an address update pass. OpenShift
+  to whoever lacks it. Measured on a single-node OpenShift cluster
+  with a limited account: refused without it, create on
+  endpoints/restricted does not unblock slices, with it create and an
+  address update pass. OpenShift
   withholds it from tenants; the manager holds it only to write each
   desktop's own pod into that desktop's own Services. Harmless on
   plain Kubernetes;
@@ -1811,9 +1812,10 @@ checking the chain, as the policy may be missing.
 The ReplicaSet controller's name:
 `system:serviceaccount:kube-system:replicaset-controller` with
 `--use-service-account-credentials`, as OpenShift and kubeadm run it,
-measured on hetznet; `system:kube-controller-manager` without,
-upstream's default, as the garbage collector carve-out notes.
-MicroShift's is still to check, on da2.
+measured on a single-node OpenShift cluster;
+`system:kube-controller-manager` without, upstream's default, as the
+garbage collector carve-out notes.
+MicroShift's is still to check, on a MicroShift node.
 envtest runs no controller manager: the specs make desktop pods under
 the ReplicaSet controller's name, which its bootstrap binding grants.
 
@@ -2029,8 +2031,8 @@ write it.
 Recreate ends the old pod before the new one starts, but only on a
 template change.
 It waits for the old pod to be terminal, not for its object to go:
-on hetznet the old pod was Succeeded before the new one was made,
-and its object was deleted 2 seconds later.
+on a single-node OpenShift cluster the old pod was Succeeded before
+the new one was made, and its object was deleted 2 seconds later.
 So a restart is a template change the operator makes.
 
 - `vdi.desku.be/restart` on the desktop asks for one: any non-empty
@@ -2315,7 +2317,8 @@ out and for a GitOps UI's Open.
   copied out of the page dies 3 minutes after the page closes.
   Throttled background timers still fire once a minute.
 - The bridge's web client expects a same origin; the door bridges the
-  gap, the sandbox kept. Seen on hetznet: without it no frame played.
+  gap, the sandbox kept. Seen on a test cluster: without it no frame
+  played.
   - Its API paths are absolute, from `config.js`: the door gives it
     the link's prefix, or every call would drop the link.
   - Before that config, a shim: storage in memory, as reading

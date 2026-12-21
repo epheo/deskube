@@ -33,7 +33,7 @@
 # kube-controller-manager runs with --use-service-account-credentials,
 # as OpenShift and kubeadm do; system:kube-controller-manager, the
 # controller manager's own, where it does not, upstream's default.
-# MicroShift's is still to check, on da2.
+# MicroShift's is still to check, on a MicroShift node.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

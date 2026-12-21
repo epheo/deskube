@@ -25,9 +25,10 @@ import (
 	"testing"
 )
 
-// The lines as Sunshine v2026.1128.53041 writes them, hetznet's among
-// them, with an encoder probe before the sessions, a session that
-// ended, a client's address and name, and lines that only look alike.
+// The lines as Sunshine v2026.1128.53041 writes them, a test
+// cluster's among them, with an encoder probe before the sessions, a
+// session that ended, a client's address and name, and lines that only
+// look alike.
 func TestParseStream(t *testing.T) {
 	data, err := os.ReadFile("testdata/sunshine.log")
 	if err != nil {
