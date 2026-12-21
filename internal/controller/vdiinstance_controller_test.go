@@ -277,10 +277,14 @@ var _ = Describe("VdiInstance controller", Ordered, func() {
 		Expect(vdi.Status.Phase).To(Equal(vdiv1alpha1.PhaseStarting))
 		Expect(meta.IsStatusConditionTrue(vdi.Status.Conditions, ConditionPodReady)).To(BeTrue())
 		Expect(meta.IsStatusConditionFalse(vdi.Status.Conditions, ConditionStreamingReady)).To(BeTrue())
+		// The probe's error stays in the manager's log.
+		streaming := meta.FindStatusCondition(vdi.Status.Conditions, ConditionStreamingReady)
+		Expect(streaming.Message).To(Equal(streamingDown))
 
 		probe = &sunshine.ServerInfo{StatusCode: 200, State: "SUNSHINE_SERVER_BUSY"}
 		reconcile("alice")
 		get("alice", vdi)
+		Expect(meta.FindStatusCondition(vdi.Status.Conditions, ConditionStreamingReady).Message).To(BeEmpty())
 		Expect(vdi.Status.Phase).To(Equal(vdiv1alpha1.PhaseReady))
 		Expect(vdi.Status.SessionState).To(Equal("busy"))
 		Expect(meta.IsStatusConditionTrue(vdi.Status.Conditions, ConditionReady)).To(BeTrue())

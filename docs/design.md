@@ -1711,20 +1711,37 @@ takes the address of the network whose role is primary in the pod's
 is read from the pod the chain above found, never from network-status,
 which another pod's annotations or a NetworkAttachmentDefinition could
 shape.
-Elsewhere the slice takes status.podIPs, as before. Whoever may patch
-the pod may write the annotation, a default-network pod's included; the
-namespace label `k8s.ovn.org/primary-user-defined-network` says which
-namespaces are on their own network, and OVN-Kubernetes admits it at a
-namespace's creation alone. Measured on OpenShift: an `edit` holder
-patches the annotation; nobody, cluster admins included, adds or
-removes the label. The slice carries no OVN-Kubernetes label: on such a network no
-ClusterIP route backs it, and doors dial the slice's address, never the
-ClusterIP.
+Elsewhere the slice takes status.podIPs, as before: should the policy
+below be missing, only a namespace on its own network trusts the
+annotation. The namespace label
+`k8s.ovn.org/primary-user-defined-network` says which namespaces are
+on their own network, and OVN-Kubernetes admits it at a namespace's
+creation alone. Measured on OpenShift: without the policy an `edit`
+holder patches the annotation; nobody, cluster admins included, adds
+or removes the label. The slice carries no OVN-Kubernetes label: on
+such a network no ClusterIP route backs it, and doors dial the slice's
+address, never the ClusterIP.
 
-What it leaves: on a namespace's own network, whoever may patch the
-pod may write that annotation, and a door would carry sessions to the
-address written. The cluster's admission must keep it to
-OVN-Kubernetes; DeskuBe ships no such policy yet.
+The pod networks policy, `config/policy/pod_networks_annotation.yaml`,
+`pod-networks-annotation`, keeps that annotation to OVN-Kubernetes.
+Without it, a tenant owning a desktop in one namespace writes another
+namespace's desktop address on its own pod, and a door serving both
+carries its sessions there, clipboard included.
+It matches CREATE and UPDATE of pods labeled `vdi.desku.be/instance`,
+by objectSelector as the pod policy, so an update that adds the label
+matches too:
+
+- a create carries no annotation, nor an update that adds the label;
+- an update adds, changes or removes none.
+
+It names nobody: cluster admins are refused too.
+OVN-Kubernetes writes the annotation through pods/status, as the node;
+`edit` and `admin` hold no write there. Measured on OpenShift 5.0.
+So the policy matches pods, never pods/status: matching it would
+refuse OVN-Kubernetes its own writes. failurePolicy Fail.
+A unit test holds it to pods alone, for everyone. envtest proves the
+refusals, and that an account holding the node's role writes the
+annotation through pods/status.
 
 The endpointslice controller copies a Service's labels to the slices
 it writes, so those it kept for the selector an older manager set are

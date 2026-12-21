@@ -1,0 +1,44 @@
+# In a namespace on its own primary network the manager reads a desktop
+# pod's address from k8s.ovn.org/pod-networks, and doors dial it.
+# Whoever may patch the pod could point doors at another namespace's
+# desktop.
+# OVN-Kubernetes writes the annotation through pods/status, as the node;
+# edit and admin hold no write there. Measured on OpenShift 5.0.
+# So this matches pods alone: pods/status would refuse OVN-Kubernetes.
+# It names nobody, cluster admins included. On a pod labeled
+# vdi.desku.be/instance:
+# - a create, or an update adding the label, carries no annotation;
+# - an update adds, changes or removes none.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pod-networks-annotation
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: [""]
+      apiVersions: ["v1"]
+      operations: ["CREATE", "UPDATE"]
+      resources: ["pods"]
+    # An update matches when the old pod or the new one has it.
+    objectSelector:
+      matchExpressions:
+      - key: vdi.desku.be/instance
+        operator: Exists
+  variables:
+  - name: networks
+    expression: object.metadata.?annotations[?'k8s.ovn.org/pod-networks']
+  - name: wasDesktop
+    expression: >-
+      request.operation == 'UPDATE' &&
+      oldObject.metadata.?labels[?'vdi.desku.be/instance'].hasValue()
+  validations:
+  - expression: variables.wasDesktop || !variables.networks.hasValue()
+    message: "a pod labeled vdi.desku.be/instance starts without k8s.ovn.org/pod-networks: OVN-Kubernetes writes it, through pods/status"
+    reason: Forbidden
+  - expression: >-
+      request.operation != 'UPDATE' ||
+      variables.networks == oldObject.metadata.?annotations[?'k8s.ovn.org/pod-networks']
+    message: "k8s.ovn.org/pod-networks on a pod labeled vdi.desku.be/instance is OVN-Kubernetes' alone, through pods/status"
+    reason: Forbidden

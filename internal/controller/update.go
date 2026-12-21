@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -50,6 +51,15 @@ type sessionRead struct {
 
 func (s *sessionRead) answered() bool {
 	return s.err == nil && s.info.StatusCode == http.StatusOK
+}
+
+const streamingDown = "Sunshine does not answer: the manager's log says why"
+
+func (s *sessionRead) cause() string {
+	if s.err != nil {
+		return s.err.Error()
+	}
+	return fmt.Sprintf("serverinfo status_code %d", s.info.StatusCode)
 }
 
 // templateChanges names what differs between the running pod template

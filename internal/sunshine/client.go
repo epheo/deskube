@@ -107,7 +107,8 @@ type Host struct {
 	Base int32
 }
 
-// DialSunshine dials the port's number.
+// DialSunshine takes the relay's port names alone: a call that works on
+// an address works through the relay too.
 func (h Host) DialSunshine(ctx context.Context, port string) (net.Conn, error) {
 	offset, ok := map[string]int32{PortHTTP: OffsetHTTP, PortWeb: OffsetWeb}[port]
 	if !ok {
@@ -160,7 +161,8 @@ type Client struct {
 	http     *http.Client
 }
 
-// NewClient targets the web port through dial.
+// NewClient sends the admin password to whatever dial reaches: dial the
+// desktop's own pod alone.
 func NewClient(dial Dialer, username, password string) *Client {
 	return &Client{
 		username: username,

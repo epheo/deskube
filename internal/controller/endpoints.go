@@ -259,11 +259,9 @@ const ovnPodNetworks = "k8s.ovn.org/pod-networks"
 
 // ovnOwnNetwork labels a namespace whose pods' primary network is its
 // own. OVN-Kubernetes admits it at the namespace's creation alone, and
-// tenants write no namespace: unlike the pod's annotation, no tenant
-// sets it.
+// tenants write no namespace.
 const ovnOwnNetwork = "k8s.ovn.org/primary-user-defined-network"
 
-// ownNetwork says whether the namespace's pods are on its own network.
 func (r *VdiInstanceReconciler) ownNetwork(ctx context.Context, namespace string) (bool, error) {
 	ns := &metav1.PartialObjectMetadata{}
 	ns.SetGroupVersionKind(corev1.SchemeGroupVersion.WithKind("Namespace"))
@@ -275,10 +273,10 @@ func (r *VdiInstanceReconciler) ownNetwork(ctx context.Context, namespace string
 }
 
 // primaryIPs are the addresses of the pod's one primary network, none
-// without the annotation: status.podIPs then. Whoever may patch the pod
-// may write it, and doors carry sessions to them: read only where the
-// namespace is on its own network, where status.podIPs never answers.
-// There, the cluster's admission must keep it to OVN-Kubernetes.
+// without the annotation: status.podIPs then. Doors carry sessions to
+// them. config/policy/pod_networks_annotation.yaml keeps the annotation
+// to OVN-Kubernetes on a desktop's pod. Read only where the namespace
+// is on its own network, where status.podIPs never answers.
 func primaryIPs(pod *corev1.Pod) []string {
 	raw, ok := pod.Annotations[ovnPodNetworks]
 	if !ok {
