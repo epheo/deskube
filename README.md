@@ -2174,7 +2174,10 @@ pod to the ReplicaSet that made it. On a pod labeled
   with it;
 - an update adds or changes no controller reference: no ReplicaSet
   adopts one. Removing one stays free: the garbage collector orphans;
-- an update adds, changes or removes no such label;
+- an update adds, changes or removes no label, through `pods` or
+  `pods/status`: a NetworkPolicy selecting a label added later would
+  admit callers to the pod's bridge, which believes the user a header
+  names;
 - an update changes no spec: an image changed in place would run what
   no ReplicaSet made. Change the desktop instead.
 
@@ -2189,6 +2192,24 @@ The ReplicaSet controller is
 kube-controller-manager runs with `--use-service-account-credentials`,
 as OpenShift and kubeadm do, and `system:kube-controller-manager`
 where it does not. MicroShift's is still to check.
+
+A desktop's pod is made with two labels, `vdi.desku.be/instance` and
+`pod-template-hash`, and keeps them. One way adds labels after
+creation, and no pod policy sees it: a `pods/binding` create copies the
+Binding's labels onto a pod not yet bound.
+
+- The scheduler's binding copies the node's
+  `topology.kubernetes.io/zone` and `topology.kubernetes.io/region`:
+  Kubernetes' PodTopologyLabels, on by default since 1.35.
+- A provider writing NetworkPolicy rules around desktop pods counts
+  these two among a desktop pod's keys.
+- Whoever may create `pods/binding` can set any label on a desktop's
+  pod while it is Pending, the instance label included. That is a
+  platform right, never a tenant's: schedulers, secondary ones
+  included, the DaemonSet controller, cluster admins.
+- Weighed and dropped: a policy on bindings. It sees the Binding, not
+  the pod, so it would hold every binding in the cluster, and refuse
+  secondary schedulers that label through them.
 
 
 ## Upgrading to VdiPairing
@@ -2394,6 +2415,14 @@ metadata.
   only OVN-Kubernetes writes it.
 - `--probe-external` is gone.
 
+## Upgrading to fixed pod labels
+
+- Deploy `config/policy`: `pod-instance-label` now refuses any label
+  change on a desktop's pod, to cluster admins and GitOps tools too.
+- A label added to a desktop's pod before stays: removing it is
+  refused too. Restart the desktop, `vdi.desku.be/restart`, for a pod
+  with its own labels alone.
+
 ## Development
 
     make test                  # envtest
@@ -2482,6 +2511,8 @@ cluster: the deskube-images README.
 - Without the pod policy, a pod made with the labels of a desktop's
   ReplicaSet, `pod-template-hash` included, is adopted by it, and passes
   for the desktop's own: see Endpoints.
+- Whoever may create `pods/binding` can label a desktop's pod while it
+  is Pending: see Endpoints. No tenant holds it.
 - MicroShift's ReplicaSet controller name is not checked yet: were it
   neither of the two, the pod policy would refuse every desktop's pod
   there.

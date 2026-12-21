@@ -20,6 +20,7 @@ import (
 	"context"
 	"maps"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -64,14 +65,43 @@ func TestPodLabelPolicyNamesTheReplicaSetController(t *testing.T) {
 	}
 }
 
+// A desktop pod's labels are what a NetworkPolicy selects: the policy
+// holds all of them, through pods/status too, for everyone.
+func TestPodLabelPolicyHoldsEveryLabel(t *testing.T) {
+	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
+	if err := readManifest(podLabelPolicyFile, policy); err != nil {
+		t.Fatal(err)
+	}
+	updates := false
+	for _, rule := range policy.Spec.MatchConstraints.ResourceRules {
+		updates = updates || slices.Contains(rule.Operations, admissionregistrationv1.Update) &&
+			slices.Contains(rule.Resources, "pods") && slices.Contains(rule.Resources, "pods/status")
+	}
+	if !updates {
+		t.Error("no rule matches updates through both pods and pods/status")
+	}
+	if len(policy.Spec.MatchConditions) > 0 {
+		t.Errorf("match conditions %v: the policy holds for everyone", policy.Spec.MatchConditions)
+	}
+	holds := false
+	for _, v := range policy.Spec.Validations {
+		holds = holds || strings.Contains(v.Expression, "object.metadata.?labels == oldObject.metadata.?labels")
+	}
+	if !holds {
+		t.Error("no validation compares the labels whole")
+	}
+}
+
 var _ = Describe("Pod label policy", Ordered, func() {
 	const (
 		ns   = "vdi-pod-label"
 		desk = "pl-desk"
 	)
 	var (
-		r      *VdiInstanceReconciler
-		tenant client.Client
+		r         *VdiInstanceReconciler
+		tenant    client.Client
+		node      client.Client
+		scheduler client.Client
 	)
 	key := func(name string) client.ObjectKey { return client.ObjectKey{Name: name, Namespace: ns} }
 	byPolicy := SatisfyAll(
@@ -96,6 +126,30 @@ var _ = Describe("Pod label policy", Ordered, func() {
 		pod := stored(name)
 		change(pod)
 		return k8sClient.Update(ctx, pod)
+	}
+	patch := func(c client.Client, name string, change func(*corev1.Pod)) error {
+		GinkgoHelper()
+		pod := stored(name)
+		before := client.MergeFrom(pod.DeepCopy())
+		change(pod)
+		return c.Patch(ctx, pod, before)
+	}
+	patchStatus := func(c client.Client, name string, change func(*corev1.Pod)) error {
+		GinkgoHelper()
+		pod := stored(name)
+		before := client.MergeFrom(pod.DeepCopy())
+		change(pod)
+		return c.Status().Patch(ctx, pod, before)
+	}
+	labelChanges := []struct {
+		what   string
+		change func(*corev1.Pod)
+	}{
+		{"adds a label", func(p *corev1.Pod) { p.Labels["app"] = "x" }},
+		{"changes the instance", func(p *corev1.Pod) { p.Labels[labelInstance] = "other" }},
+		{"changes the hash", func(p *corev1.Pod) { p.Labels[appsv1.DefaultDeploymentUniqueLabelKey] = "forged" }},
+		{"removes the instance", func(p *corev1.Pod) { delete(p.Labels, labelInstance) }},
+		{"removes the hash", func(p *corev1.Pod) { delete(p.Labels, appsv1.DefaultDeploymentUniqueLabelKey) }},
 	}
 	pass := func() {
 		GinkgoHelper()
@@ -124,6 +178,12 @@ var _ = Describe("Pod label policy", Ordered, func() {
 
 	BeforeAll(func() {
 		Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns}})).To(Succeed())
+		// Made first: PodTopologyLabels reads nodes from an informer.
+		zoned := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "pl-zoned", Labels: map[string]string{
+			corev1.LabelTopologyZone: "zone-a", corev1.LabelTopologyRegion: "region-1",
+		}}}
+		Expect(k8sClient.Create(ctx, zoned)).To(Succeed())
+		DeferCleanup(k8sClient.Delete, ctx, zoned)
 		installPolicy(podLabelPolicyFile, podLabelPolicyBindingFile, ns)
 		// What edit grants, a GitOps tool's account among its holders.
 		// envtest aggregates no role, so the role that edit takes in.
@@ -133,6 +193,10 @@ var _ = Describe("Pod label policy", Ordered, func() {
 			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "system:aggregate-to-edit"},
 		})).To(Succeed())
 		tenant = userClient("pl-tenant")
+		// The policy names nobody: any holder of the node's role on
+		// pods/status stands for the kubelet and OVN-Kubernetes.
+		node = systemClient("pl-node", "system:node")
+		scheduler = systemClient("pl-scheduler", "system:kube-scheduler")
 		// The policy and the binding take effect a moment after they are made.
 		Eventually(func() error {
 			return tenant.Create(ctx, labeled("probe"), client.DryRunAll)
@@ -219,30 +283,64 @@ var _ = Describe("Pod label policy", Ordered, func() {
 		Expect(addresses()).To(ConsistOf("10.128.11.2"))
 	})
 
-	It("lets nobody add, change or remove the label, nor change what the pod runs", func() {
+	It("lets nobody add, change or remove a label on a desktop's pod", func() {
+		for _, c := range labelChanges {
+			By(c.what)
+			Expect(patch(tenant, "pl-desk-1", c.change)).To(byPolicy)
+			Expect(patch(k8sClient, "pl-desk-1", c.change)).To(byPolicy)
+			Expect(update("pl-desk-1", c.change)).To(byPolicy)
+			// The status subresource writes labels too.
+			Expect(patchStatus(k8sClient, "pl-desk-1", c.change)).To(byPolicy)
+			Expect(patchStatus(node, "pl-desk-1", c.change)).To(byPolicy)
+			// RBAC, not the policy: edit writes no status.
+			err := patchStatus(tenant, "pl-desk-1", c.change)
+			Expect(apierrors.IsForbidden(err)).To(BeTrue())
+			Expect(err).NotTo(MatchError(ContainSubstring("pod-instance-label")))
+		}
 		Expect(k8sClient.Create(ctx, newPod("plain", map[string]string{"app": "plain"}))).To(Succeed())
 		Expect(update("plain", func(p *corev1.Pod) { p.Labels[labelInstance] = desk })).To(byPolicy)
-		Expect(update("pl-desk-1", func(p *corev1.Pod) { p.Labels[labelInstance] = "other" })).To(byPolicy)
-		Expect(update("pl-desk-1", func(p *corev1.Pod) { delete(p.Labels, labelInstance) })).To(byPolicy)
+		pass()
+		Expect(addresses()).To(ConsistOf("10.128.11.2"))
+	})
+
+	It("lets nobody change what the pod runs", func() {
 		Expect(update("pl-desk-1", func(p *corev1.Pod) {
 			p.Spec.Containers[0].Image = "registry.example/evil:1"
 		})).To(byPolicy)
-		// The status subresource writes labels too.
-		pod := stored("pl-desk-1")
-		pod.Labels[labelInstance] = "other"
-		Expect(k8sClient.Status().Update(ctx, pod)).To(byPolicy)
-		// The rest stays free: the kubelet writes the status, annotations
-		// and other labels are anyone's.
-		Expect(update("pl-desk-1", func(p *corev1.Pod) { p.Labels["app"] = "moved" })).To(Succeed())
-		pod = stored("pl-desk-1")
-		pod.Status.PodIP = "10.128.11.2"
-		Expect(k8sClient.Status().Update(ctx, pod)).To(Succeed())
+	})
+
+	It("lets through what leaves the labels alone: annotations, and the node's status", func() {
+		made := stored("pl-desk-1").Labels
+		note := func(p *corev1.Pod) { metav1.SetMetaDataAnnotation(&p.ObjectMeta, "example.org/note", "kept") }
+		Expect(patch(tenant, "pl-desk-1", note)).To(Succeed())
+		Expect(update("pl-desk-1", func(p *corev1.Pod) { delete(p.Annotations, "example.org/note") })).To(Succeed())
+		Expect(patchStatus(node, "pl-desk-1", func(p *corev1.Pod) {
+			p.Status.Message = "written by the node"
+			metav1.SetMetaDataAnnotation(&p.ObjectMeta, "example.org/network", "set")
+		})).To(Succeed())
+		Expect(stored("pl-desk-1").Labels).To(Equal(made))
+	})
+
+	It("lets the scheduler's binding copy the node's zone and region, the one way labels come", func() {
+		made := map[string]string{labelInstance: "pl-bound", appsv1.DefaultDeploymentUniqueLabelKey: "h"}
+		Expect(replicaSetController().Create(ctx, newPod("bound", maps.Clone(made)))).To(Succeed())
+		Expect(scheduler.SubResource("binding").Create(ctx, stored("bound"), &corev1.Binding{
+			ObjectMeta: metav1.ObjectMeta{Name: "bound", Namespace: ns},
+			Target:     corev1.ObjectReference{Kind: "Node", Name: "pl-zoned"},
+		})).To(Succeed())
+		bound := stored("bound")
+		Expect(bound.Spec.NodeName).To(Equal("pl-zoned"))
+		made[corev1.LabelTopologyZone], made[corev1.LabelTopologyRegion] = "zone-a", "region-1"
+		Expect(bound.Labels).To(Equal(made))
 	})
 
 	It("leaves other pods alone", func() {
-		Expect(tenant.Create(ctx, newPod("other", map[string]string{"app": "other"}))).To(Succeed())
-		other := stored("other")
-		other.Spec.Containers[0].Image = "registry.example/other:2"
-		Expect(tenant.Update(ctx, other)).To(Succeed())
+		Expect(tenant.Create(ctx, newPod("other", map[string]string{"app": "other", "tier": "web"}))).To(Succeed())
+		Expect(patch(tenant, "other", func(p *corev1.Pod) { p.Labels["extra"] = "added" })).To(Succeed())
+		Expect(patch(tenant, "other", func(p *corev1.Pod) { p.Labels["app"] = "changed" })).To(Succeed())
+		Expect(patch(tenant, "other", func(p *corev1.Pod) { delete(p.Labels, "tier") })).To(Succeed())
+		Expect(patch(tenant, "other", func(p *corev1.Pod) {
+			p.Spec.Containers[0].Image = "registry.example/other:2"
+		})).To(Succeed())
 	})
 })

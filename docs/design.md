@@ -1793,8 +1793,12 @@ included:
   pod, a forged controller reference with it;
 - an update adds or changes no controller reference, by uid. Removing
   one stays free: the garbage collector orphans;
-- an update adds, changes or removes no such label. Removed, it would
-  orphan a pod still on the home;
+- an update adds, changes or removes no label. Removed, the instance
+  label would orphan a pod still on the home. Added, any label may
+  bring the pod under a NetworkPolicy that admits callers to its bridge
+  and clipboard: the bridge believes the user a header names, from any
+  caller admitted. A provider writes its NetworkPolicy allow-list on
+  the keys a desktop pod carries, so they never change;
 - an update changes no spec. Not asked by the review: an image changed
   in place ran what no ReplicaSet made;
 - pods/status too: its strategy keeps the spec and the owner
@@ -1815,6 +1819,23 @@ the ReplicaSet controller's name, which its bootstrap binding grants.
 
 What it leaves:
 
+- Labels a binding adds. Creating pods/binding copies the Binding's
+  labels onto a pod not yet bound, straight to storage: no pod
+  admission runs. Gate PodTopologyLabelsAdmission, beta and on since
+  Kubernetes 1.35.
+  - The scheduler's Binding carries the node's
+    topology.kubernetes.io/zone and region, which the PodTopologyLabels
+    admission plugin copies onto it. A desktop pod on a zoned node
+    carries four keys; a provider counts all four as desktop keys.
+    Measured in envtest 1.35.
+  - Whoever may create pods/binding can set any label while the pod is
+    Pending, the instance label included: schedulers, secondary ones
+    too, the DaemonSet controller, cluster admins. Edit and admin hold
+    none, on Kubernetes and on OpenShift.
+  - Weighed and dropped: a policy on pods/binding. It sees the Binding,
+    not the pod, and no expression reads the pod: it would hold every
+    binding in the cluster, and refuse secondary schedulers that label
+    through bindings;
 - Whoever may write Endpoints in the namespace can add an address:
   Kubernetes mirrors Endpoints into slices for a Service with no
   selector, and the cache does not see one without the desktop's
