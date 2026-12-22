@@ -192,7 +192,7 @@ var _ = Describe("Desktops with no owner bindings", Ordered, func() {
 			return manager.List(ctx, &vdiv1alpha1.VdiClaimList{}, client.InNamespace(ns))
 		}, "20s", "200ms").Should(Succeed())
 		// Bound as every install does, then moved to the platform's rule.
-		for _, name := range []string{"moved-desk", "swept-desk"} {
+		for _, name := range []string{"moved-desk", "swept-desk", "classless-desk"} {
 			declare(name, "nob-amy")
 			pass(name)
 			Expect(k8sClient.Get(ctx, key(name+"-owner"), &rbacv1.RoleBinding{})).To(Succeed())
@@ -276,11 +276,40 @@ var _ = Describe("Desktops with no owner bindings", Ordered, func() {
 		gone("moved-desk")
 		Expect(desktop("moved-desk").Status.Pairing).NotTo(BeNil(), "the owner is the same: their pairing stays")
 
-		By("unlabeled by an older manager, through the sweep: labeling one is refused")
+		By("on a pass a missing class ends, long before the owner's RBAC")
+		data := client.RawPatch(types.MergePatchType, []byte(`{"spec":{"className":"nob-gone"}}`))
+		Expect(k8sClient.Patch(ctx, desktop("classless-desk"), data)).To(Succeed())
+		pass("classless-desk")
+		Expect(desktop("classless-desk").Status.Conditions).To(ContainElement(HaveField("Reason", "ClassNotFound")))
+		for _, name := range []string{"classless-desk-owner", "classless-desk-owner-claim"} {
+			Expect(apierrors.IsNotFound(k8sClient.Get(ctx, key(name), &rbacv1.RoleBinding{}))).To(BeTrue(), name)
+		}
+	})
+
+	It("sweeps the owner's unlabeled bindings away, and labels the sandbox identity", func() {
 		stuck := reconciler()
 		Expect(stuck.sweepUnlabeled(ctx)).To(MatchError(ContainSubstring("no User subjects here")))
+		sandbox := metav1.ObjectMeta{
+			Name: "swept-desk-desktop", Namespace: ns,
+			OwnerReferences: []metav1.OwnerReference{
+				*metav1.NewControllerRef(desktop("swept-desk"), vdiv1alpha1.GroupVersion.WithKind("VdiInstance")),
+			},
+		}
+		account := &corev1.ServiceAccount{ObjectMeta: sandbox}
+		scc := &rbacv1.RoleBinding{
+			ObjectMeta: sandbox,
+			Subjects:   []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: sandbox.Name, Namespace: ns}},
+			RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: NestedSCCRole},
+		}
+		for _, obj := range []client.Object{account, scc} {
+			Expect(k8sClient.Create(ctx, obj)).To(Succeed())
+		}
 		Expect(r.sweepUnlabeled(ctx)).To(Succeed())
 		gone("swept-desk")
+		for _, obj := range []client.Object{account, scc} {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(obj), obj)).To(Succeed(), "%T", obj)
+			Expect(obj.GetLabels()).To(HaveKeyWithValue(labelManagedBy, managedBy), "%T", obj)
+		}
 	})
 
 	It("leaves the owner their restart, and refuses it to the rest of the group", func() {
@@ -305,6 +334,24 @@ var _ = Describe("Desktops with no owner bindings", Ordered, func() {
 		Expect(bea.Get(ctx, key("amy-desk-sunshine-admin"), &corev1.Secret{})).To(forbidden)
 		Expect(amy.Get(ctx, key("amy-desk-sunshine-admin"), &corev1.Secret{})).To(forbidden)
 		Expect(bea.List(ctx, &vdiv1alpha1.VdiPairingList{}, client.InNamespace(ns))).To(forbidden)
+	})
+
+	It("counts no claim but the owner's, one made before the owner has any included", func() {
+		declare("first-desk", "nob-amy")
+		Expect(bea.Create(ctx, claim("bea-first", "first-desk", "nob-bea", false))).To(Succeed())
+		pass("first-desk")
+		got := &vdiv1alpha1.VdiClaim{}
+		Expect(k8sClient.Get(ctx, key("bea-first"), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(vdiv1alpha1.ClaimRefused))
+		dep := &appsv1.Deployment{}
+		Expect(k8sClient.Get(ctx, key("first-desk"), dep)).To(Succeed())
+		Expect(*dep.Spec.Replicas).To(Equal(int32(1)), "a stranger's claim stopped the desktop")
+		Expect(desktop("first-desk").Status.IdleStopped).To(BeNil())
+
+		Expect(amy.Create(ctx, claim("amy-first", "first-desk", "nob-amy", true))).To(Succeed())
+		pass("first-desk")
+		Expect(k8sClient.Get(ctx, key("amy-first"), got)).To(Succeed())
+		Expect(got.Status.Phase).To(Equal(vdiv1alpha1.ClaimBound))
 	})
 
 	It("counts the owner's claim alone: another's stops nothing, and learns no name", func() {

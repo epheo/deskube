@@ -245,10 +245,19 @@ var _ = Describe("VM desktops", Ordered, func() {
 			g.Expect(*before.Spec.Replicas).To(Equal(int32(1)))
 		}, "10s", "100ms").Should(Succeed())
 
-		vdi := &vdiv1alpha1.VdiInstance{}
-		Expect(k8sClient.Get(ctx, key("sized"), vdi)).To(Succeed())
-		vdi.Spec.Resources = vmResources("", "2Gi", "4Gi")
-		Expect(k8sClient.Update(ctx, vdi)).To(Succeed())
+		// The manager writes its status meanwhile: a conflict is read again.
+		change := func(edit func(*vdiv1alpha1.VdiInstanceSpec)) {
+			GinkgoHelper()
+			Eventually(func() error {
+				vdi := &vdiv1alpha1.VdiInstance{}
+				if err := k8sClient.Get(ctx, key("sized"), vdi); err != nil {
+					return err
+				}
+				edit(&vdi.Spec)
+				return k8sClient.Update(ctx, vdi)
+			}, "10s", "100ms").Should(Succeed())
+		}
+		change(func(spec *vdiv1alpha1.VdiInstanceSpec) { spec.Resources = vmResources("", "2Gi", "4Gi") })
 		Eventually(func(g Gomega) {
 			g.Expect(status(g, "sized").Phase).To(Equal(vdiv1alpha1.PhaseFailed))
 			ready := condition(g, "sized", ConditionPodReady)
@@ -259,9 +268,7 @@ var _ = Describe("VM desktops", Ordered, func() {
 			g.Expect(deployment(g, "sized").ResourceVersion).To(Equal(before.ResourceVersion))
 		}, "1s", "100ms").Should(Succeed())
 
-		Expect(k8sClient.Get(ctx, key("sized"), vdi)).To(Succeed())
-		vdi.Spec.Running = ptr.To(false)
-		Expect(k8sClient.Update(ctx, vdi)).To(Succeed())
+		change(func(spec *vdiv1alpha1.VdiInstanceSpec) { spec.Running = ptr.To(false) })
 		Eventually(func(g Gomega) {
 			g.Expect(*deployment(g, "sized").Spec.Replicas).To(BeZero())
 			g.Expect(podContainer(&deployment(g, "sized").Spec.Template.Spec, containerName).Resources).

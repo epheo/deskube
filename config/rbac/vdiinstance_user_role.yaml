@@ -4,7 +4,9 @@
 # Role and claim binding, and its rules are theirs without the name.
 # Nothing here says whose a desktop is: spec.owner alone does, which
 # config/policy and the manager read. Without config/policy, anyone it
-# is bound to restarts and changes every desktop of the namespace.
+# is bound to restarts, stops and changes every desktop of the
+# namespace, and pairs with it in its owner's name, which takes it over:
+# see Pairing in the README.
 # No list and no watch on desktops: a person reads one they can name,
 # spec.owner and status included, and finds their own in their claims.
 # No get on admin Secrets: an RBAC rule cannot follow an owner, so with
