@@ -1841,7 +1841,8 @@ included:
   bring the pod under a NetworkPolicy that admits callers to its bridge
   and clipboard: the bridge believes the user a header names, from any
   caller admitted. A provider writes its NetworkPolicy allow-list on
-  the keys a desktop pod carries, so they never change;
+  the keys a desktop pod carries: its own two, and the topology labels
+  the scheduler's binding adds, see below;
 - an update changes no spec. Not asked by the review: an image changed
   in place ran what no ReplicaSet made;
 - pods/status too: its strategy keeps the spec and the owner
@@ -1863,20 +1864,22 @@ the ReplicaSet controller's name, which its bootstrap binding grants.
 
 What it leaves:
 
-- Labels a binding adds. Creating pods/binding copies the Binding's
-  labels onto a pod not yet bound, straight to storage: no pod
-  admission runs. Gate PodTopologyLabelsAdmission, beta and on since
-  Kubernetes 1.35.
+- Labels and annotations a binding adds. Creating pods/binding, or
+  bindings, its older form, copies the Binding's onto a pod until it is
+  bound, straight to storage: no pod admission runs. Its labels by the
+  gate PodTopologyLabelsAdmission, beta and on since Kubernetes 1.35.
   - The scheduler's Binding carries the node's
     topology.kubernetes.io/zone and region, which the PodTopologyLabels
     admission plugin copies onto it. A desktop pod on a zoned node
     carries four keys; a provider counts all four as desktop keys.
     Measured in envtest 1.35.
-  - Whoever may create pods/binding can set any label while the pod is
-    Pending, the instance label included: schedulers, secondary ones
-    too, the DaemonSet controller, cluster admins. Edit and admin hold
-    none, on Kubernetes and on OpenShift.
-  - Weighed and dropped: a policy on pods/binding. It sees the Binding,
+  - Whoever may create pods/binding or bindings can set any label or
+    annotation until the pod is bound, the instance label included:
+    schedulers, secondary ones too, the DaemonSet controller, cluster
+    admins. Edit and admin hold none, on Kubernetes and on OpenShift.
+  - Pending is no bound on it: a bound pod stays Pending while its
+    images pull, and takes no other binding.
+  - Weighed and dropped: a policy on either. It sees the Binding,
     not the pod, and no expression reads the pod: it would hold every
     binding in the cluster, and refuse secondary schedulers that label
     through bindings;

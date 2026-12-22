@@ -23,10 +23,11 @@
 # Deployment's.
 # Cluster admins too: no controller changes these after creation, and
 # a GitOps tool with cluster wide rights writes pods for tenants.
-# Not seen here: creating pods/binding copies the Binding's labels onto
-# a pod not yet bound, straight to storage. The scheduler's carries the
-# node's topology.kubernetes.io/zone and region, PodTopologyLabels, on
-# by default since Kubernetes 1.35. Only the platform creates bindings:
+# Not seen here: creating pods/binding, or bindings, its older form,
+# copies the Binding's labels and annotations onto a pod until it is
+# bound, straight to storage. The scheduler's carries the node's
+# topology.kubernetes.io/zone and region, PodTopologyLabels, on by
+# default since Kubernetes 1.35. Only the platform creates either:
 # schedulers, the DaemonSet controller, cluster admins.
 # The ReplicaSet controller's name:
 # system:serviceaccount:kube-system:replicaset-controller where

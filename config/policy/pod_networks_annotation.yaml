@@ -5,6 +5,8 @@
 # OVN-Kubernetes writes the annotation through pods/status, as the node;
 # edit and admin hold no write there. Measured on OpenShift 5.0.
 # So this matches pods alone: pods/status would refuse OVN-Kubernetes.
+# Nor does it see a binding, which copies annotations onto a pod until
+# it is bound: a platform right, see pod_instance_label.yaml.
 # It names nobody, cluster admins included. On a pod labeled
 # vdi.desku.be/instance:
 # - a create, or an update adding the label, carries no annotation;
