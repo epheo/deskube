@@ -1400,7 +1400,8 @@ Each door names it, in place of `clientSecret`:
     a door posts the secret to the issuer its spec names;
   - `door-namespaces` is a label selector on the namespace the door
     runs in, `kubernetes.io/metadata.name=deskube-door` for one by
-    name.
+    name. It names a label the namespace carries, with `=`, `in` or the
+    key alone: with `!=`, `notin` or `!key` alone it refuses every door.
 - Whoever may read Secrets, or run pods, in a door's namespace reads
   the copy. Select namespaces of the platform's own.
 - Refused, the door is Ready False, `ClientSecretNotShared`, and the

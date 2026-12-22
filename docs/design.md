@@ -2600,7 +2600,8 @@ that Secret, by name. Nothing cluster wide.
   each pass, and copies one key.
 - The namespaces are pinned too: whoever runs pods in the door's
   namespace reads the copy. By a label selector, so a platform's new
-  door takes no write to the Secret, and none by default.
+  door takes no write to the Secret, and none by default. It names a
+  label the namespace carries, as a door's namespaceSelector does.
 - `oidc.ca` and `podAnnotations` are not pinned: with both, and a
   network of their own, a writer could stand in for the issuer. They
   hold create on Deployments in `spec.namespace` already, and mount the

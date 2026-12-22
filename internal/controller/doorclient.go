@@ -20,13 +20,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
+	"slices"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -124,9 +125,6 @@ func unshared(secret *corev1.Secret, oidc *vdiv1alpha1.DoorOIDC, home map[string
 		return vdiv1alpha1.SharedClientIssuer + " is not the door's issuer"
 	case pins[vdiv1alpha1.SharedClientID] != oidc.ClientID:
 		return vdiv1alpha1.SharedClientID + " is not the door's clientID"
-	// Parsed, an empty selector takes every namespace.
-	case strings.TrimSpace(pins[vdiv1alpha1.SharedClientNamespaces]) == "":
-		return vdiv1alpha1.SharedClientNamespaces + " is missing"
 	case len(secret.Data[oidc.SharedClientSecret.Key]) == 0:
 		return "it holds nothing under the key the door names"
 	}
@@ -134,10 +132,26 @@ func unshared(secret *corev1.Secret, oidc *vdiv1alpha1.DoorOIDC, home map[string
 	switch {
 	case err != nil:
 		return vdiv1alpha1.SharedClientNamespaces + " does not parse"
+	case !namesLabel(sel):
+		return vdiv1alpha1.SharedClientNamespaces + " names no label the namespace carries, with =, in or the key alone"
 	case !sel.Matches(labels.Set(home)):
 		return vdiv1alpha1.SharedClientNamespaces + " does not select the door's namespace"
 	}
 	return ""
+}
+
+// namesLabel says whether sel asks for a label, as a door's
+// namespaceSelector must in the CRD. Empty, or with !=, notin or !key
+// alone, it selects nearly every namespace.
+func namesLabel(sel labels.Selector) bool {
+	reqs, _ := sel.Requirements()
+	return slices.ContainsFunc(reqs, func(r labels.Requirement) bool {
+		switch r.Operator() {
+		case selection.Equals, selection.DoubleEquals, selection.In, selection.Exists:
+			return true
+		}
+		return false
+	})
 }
 
 func notSharedMessage(door *vdiv1alpha1.VdiDoor) string {

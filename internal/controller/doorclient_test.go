@@ -86,6 +86,16 @@ func TestSharedClientSaysWhatItIsFor(t *testing.T) {
 		"no namespaces":         {secret: func(s *corev1.Secret) { delete(s.Annotations, vdiv1alpha1.SharedClientNamespaces) }},
 		"blank namespaces":      {secret: func(s *corev1.Secret) { s.Annotations[vdiv1alpha1.SharedClientNamespaces] = " " }},
 		"namespaces not parsed": {secret: func(s *corev1.Secret) { s.Annotations[vdiv1alpha1.SharedClientNamespaces] = "a==b=c" }},
+		"only what it is not":   {secret: func(s *corev1.Secret) { s.Annotations[vdiv1alpha1.SharedClientNamespaces] = "tier!=tenant" }},
+		"only what it is not in": {secret: func(s *corev1.Secret) {
+			s.Annotations[vdiv1alpha1.SharedClientNamespaces] = "tier notin (tenant),!tenant"
+		}},
+		"by values": {secret: func(s *corev1.Secret) {
+			s.Annotations[vdiv1alpha1.SharedClientNamespaces] = "tier in (doors,desks)"
+		}, shared: true},
+		"by a key, less some": {secret: func(s *corev1.Secret) {
+			s.Annotations[vdiv1alpha1.SharedClientNamespaces] = "tier,tier!=tenant"
+		}, shared: true},
 		"another namespace": {secret: func(s *corev1.Secret) {
 			s.Annotations[vdiv1alpha1.SharedClientNamespaces] = corev1.LabelMetadataName + "=elsewhere"
 		}},
