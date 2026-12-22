@@ -51,6 +51,25 @@ const (
 	BridgeUserHeader = "X-Deskube-User"
 )
 
+// What a Secret beside the manager carries to be a client secret doors
+// share. The label and all three annotations, or no door gets it: a
+// door's writer names the issuer the secret is posted to, and the
+// namespace its copy lands in.
+const (
+	// SharedClientLabel, set to SharedClientEnabled, offers the Secret.
+	SharedClientLabel   = "vdi.desku.be/shared-client"
+	SharedClientEnabled = "enabled"
+	// SharedClientIssuer is the one issuer it may be posted to, as
+	// spec.oidc.issuer spells it.
+	SharedClientIssuer = "vdi.desku.be/oidc-issuer"
+	// SharedClientID is the one client it may be used as.
+	SharedClientID = "vdi.desku.be/oidc-client-id"
+	// SharedClientNamespaces is a label selector on Namespaces: those a
+	// door may run in and get a copy. Whoever may read Secrets or run
+	// pods there reads it.
+	SharedClientNamespaces = "vdi.desku.be/door-namespaces"
+)
+
 // VdiDoorSpec says where a door runs, whose desktops it serves, and
 // how people sign in to it.
 // +kubebuilder:validation:XValidation:rule="!has(self.namespaces) || !(self.namespace in self.namespaces)",message="a door serves no namespace it runs in: whoever creates pods there could label one as the door"
@@ -146,11 +165,29 @@ type DoorOAuth struct {
 // DoorOIDC is an OIDC issuer's client. Scopes are openid, profile,
 // email and offline_access when empty: offline_access asks for a
 // refresh token, which the door renews with.
+// +kubebuilder:validation:XValidation:rule="!has(self.clientSecret) || !has(self.sharedClientSecret)",message="name clientSecret or sharedClientSecret, not both"
 type DoorOIDC struct {
 	DoorClient `json:",inline"`
 	// Issuer exactly as its tokens and the apiserver name it.
 	// +kubebuilder:validation:Pattern=`^https://`
 	Issuer string `json:"issuer"`
+	// SharedClientSecret is a key of a Secret in the manager's namespace,
+	// one for several doors, in place of clientSecret. The manager copies
+	// that key into spec.namespace and follows it: a new value rolls the
+	// door out, signing everyone out. The Secret itself says which issuer,
+	// client ID and namespaces it is for, see the README's Signing in.
+	// +optional
+	SharedClientSecret *SharedSecretKey `json:"sharedClientSecret,omitempty"`
+}
+
+// SharedSecretKey is a key of a Secret in the manager's namespace.
+type SharedSecretKey struct {
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Name string `json:"name"`
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	Key string `json:"key"`
 }
 
 // VdiDoorStatus says how the door's pods stand.

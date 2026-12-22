@@ -129,7 +129,8 @@ func main() {
 	}
 	// kustomize picks the namespace, so the pod is told it. Pods with no
 	// relay, made before it, admit the manager by it; outside the cluster
-	// nothing routes to them anyway.
+	// nothing routes to them anyway. Doors' shared client secrets are
+	// kept there too.
 	managerNamespace := os.Getenv("POD_NAMESPACE")
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
@@ -208,6 +209,7 @@ func main() {
 
 	if err = (&controller.DoorReconciler{
 		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(), Image: doorImage,
+		ManagerNamespace: managerNamespace,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "VdiDoor")
 		os.Exit(1)

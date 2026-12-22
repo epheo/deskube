@@ -399,8 +399,14 @@ func clientsMark(key []byte, owner string) string {
 	if owner == "" {
 		return ""
 	}
+	return keyedMark(key, []byte(owner))
+}
+
+// keyedMark tells one value from another without saying either, to
+// whoever lacks key.
+func keyedMark(key, value []byte) string {
 	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(owner))
+	mac.Write(value)
 	return hex.EncodeToString(mac.Sum(nil))[:32]
 }
 

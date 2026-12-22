@@ -96,6 +96,11 @@ type DoorReconciler struct {
 	// APIReader finds what the cache misses: an object of the door's
 	// name nobody labeled, which the door must not take.
 	APIReader client.Reader
+	// ManagerNamespace is where the manager's pods run, and the client
+	// secrets doors share are kept.
+	ManagerNamespace string
+	// shared reads those Secrets, APIReader when nil.
+	shared client.Reader
 
 	droppedMu sync.Mutex
 	// dropped is when each namespace left a door's served list, by door
@@ -200,6 +205,9 @@ func (r *DoorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	case errors.As(err, &taken):
 		cond.Reason = "NameTaken"
 		cond.Message = fmt.Sprintf("%s %s/%s exists and is not this door's", taken.kind, taken.namespace, taken.name)
+	case errors.Is(err, errNotShared):
+		cond.Reason, cond.Message = "ClientSecretNotShared", notSharedMessage(door)
+		logf.FromContext(ctx).Info("no shared client secret for a door", "door", door.Name, "cause", err.Error())
 	case err != nil:
 		cond.Reason, cond.Message = "Failed", "the door's objects could not be written: the manager's log says why"
 	case deploy.Status.ObservedGeneration >= deploy.Generation && deploy.Status.AvailableReplicas > 0:
@@ -217,7 +225,8 @@ func (r *DoorReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.
 	door.Status.Namespaces = served
 	meta.SetStatusCondition(&door.Status.Conditions, cond)
 	meta.SetStatusCondition(&door.Status.Conditions, servedCondition(door, absent, skipped, resolveErr))
-	if errors.As(err, &taken) {
+	// Not retried: the Secret and the namespace bring the next pass.
+	if errors.As(err, &taken) || errors.Is(err, errNotShared) {
 		err = nil
 	}
 	serr := r.Status().Patch(ctx, door, client.MergeFrom(before))
@@ -424,6 +433,17 @@ func (r *DoorReconciler) serve(
 	ctx context.Context, door *vdiv1alpha1.VdiDoor, namespaces []string,
 ) (*appsv1.Deployment, []string, []string, error) {
 	ns := door.Spec.Namespace
+	// First: a secret no longer shared leaves whatever else fails. A door
+	// that runs keeps running on what it read, as on any other error.
+	shared, err := r.sharedClient(ctx, door)
+	if errors.Is(err, errNotShared) {
+		if derr := r.dropClientCopy(ctx, door); derr != nil {
+			return nil, nil, nil, derr
+		}
+	}
+	if err != nil {
+		return nil, nil, nil, err
+	}
 	sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: door.Name, Namespace: ns}}
 	if err := r.own(ctx, door, sa, func() error { return nil }); err != nil {
 		return nil, nil, nil, err
@@ -445,6 +465,13 @@ func (r *DoorReconciler) serve(
 	}); err != nil {
 		return nil, nil, nil, err
 	}
+	mark := ""
+	if shared != nil {
+		if err := r.copyClient(ctx, door, shared); err != nil {
+			return nil, nil, nil, err
+		}
+		mark = keyedMark(secret.Data[doorSecretKey], shared)
+	}
 	bound, skipped, err := r.bindAccount(ctx, door, namespaces)
 	if err != nil {
 		return nil, bound, skipped, err
@@ -454,6 +481,7 @@ func (r *DoorReconciler) serve(
 		// No namespace in it: the door follows its served Secret. Any
 		// change here rolls the door out, signing everyone out.
 		fillDoorDeployment(deploy, door, r.Image)
+		stampClient(deploy, mark)
 		return nil
 	}); err != nil {
 		return nil, bound, skipped, err
@@ -468,6 +496,11 @@ func (r *DoorReconciler) serve(
 		return nil
 	}); err != nil {
 		return nil, bound, skipped, err
+	}
+	if shared == nil {
+		if err := r.dropClientCopy(ctx, door); err != nil {
+			return deploy, bound, skipped, err
+		}
 	}
 	return deploy, bound, skipped, r.prune(ctx, door)
 }
@@ -667,7 +700,7 @@ func doorArgs(door *vdiv1alpha1.VdiDoor) []string {
 	}
 	if o := door.Spec.OIDC; o != nil {
 		args = append(args, "--oidc-issuer="+o.Issuer)
-		flow("oidc", "oidc", o.DoorClient)
+		flow("oidc", "oidc", oidcClient(door))
 	}
 	return args
 }
@@ -698,8 +731,8 @@ func doorVolumes(door *vdiv1alpha1.VdiDoor) ([]corev1.Volume, []corev1.VolumeMou
 	if o := door.Spec.OAuth; o != nil {
 		add("oauth", o.DoorClient)
 	}
-	if o := door.Spec.OIDC; o != nil {
-		add("oidc", o.DoorClient)
+	if door.Spec.OIDC != nil {
+		add("oidc", oidcClient(door))
 	}
 	mounts := make([]corev1.VolumeMount, 0, len(vols))
 	for _, v := range vols {
@@ -791,11 +824,19 @@ func fillDoorDeployment(d *appsv1.Deployment, door *vdiv1alpha1.VdiDoor, image s
 	}}
 }
 
-// SetupWithManager runs a door on its spec, its children, and the
-// namespaces it names, selects or serves. Its status is its own: a
-// write there is no news.
+// SetupWithManager runs a door on its spec, its children, the shared
+// client secret it names, and the namespaces it runs in, names, selects
+// or serves. Its status is its own: a write there is no news.
 func (r *DoorReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr)
+	if r.ManagerNamespace != "" {
+		shared, err := r.watchShared(mgr)
+		if err != nil {
+			return err
+		}
+		b = b.WatchesRawSource(shared)
+	}
+	return b.
 		For(&vdiv1alpha1.VdiDoor{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&appsv1.Deployment{}).
 		Owns(&corev1.Service{}).
@@ -820,8 +861,9 @@ var namespaceMoves = predicate.Funcs{
 	GenericFunc: func(event.GenericEvent) bool { return false },
 }
 
-// doorsOfNamespace are the doors that name, select or serve ns. An
-// update maps the old namespace too: one unlabeled was selected.
+// doorsOfNamespace are the doors that name, select or serve ns, or run
+// there: a shared client secret goes by its labels. An update maps the
+// old namespace too: one unlabeled was selected.
 func (r *DoorReconciler) doorsOfNamespace(ctx context.Context, ns client.Object) []reconcile.Request {
 	doors := &vdiv1alpha1.VdiDoorList{}
 	if err := r.List(ctx, doors); err != nil {
@@ -831,7 +873,7 @@ func (r *DoorReconciler) doorsOfNamespace(ctx context.Context, ns client.Object)
 	var out []reconcile.Request
 	for i := range doors.Items {
 		door := &doors.Items[i]
-		if slices.Contains(door.Spec.Namespaces, ns.GetName()) ||
+		if door.Spec.Namespace == ns.GetName() || slices.Contains(door.Spec.Namespaces, ns.GetName()) ||
 			slices.Contains(door.Status.Namespaces, ns.GetName()) || selects(door, ns.GetLabels()) {
 			out = append(out, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(door)})
 		}

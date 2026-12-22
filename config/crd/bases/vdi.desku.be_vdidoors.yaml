@@ -294,10 +294,33 @@ spec:
                       type: string
                     type: array
                     x-kubernetes-list-type: atomic
+                  sharedClientSecret:
+                    description: |-
+                      SharedClientSecret is a key of a Secret in the manager's namespace,
+                      one for several doors, in place of clientSecret. The manager copies
+                      that key into spec.namespace and follows it: a new value rolls the
+                      door out, signing everyone out. The Secret itself says which issuer,
+                      client ID and namespaces it is for, see the README's Signing in.
+                    properties:
+                      key:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                      name:
+                        maxLength: 253
+                        minLength: 1
+                        type: string
+                    required:
+                    - key
+                    - name
+                    type: object
                 required:
                 - clientID
                 - issuer
                 type: object
+                x-kubernetes-validations:
+                - message: name clientSecret or sharedClientSecret, not both
+                  rule: '!has(self.clientSecret) || !has(self.sharedClientSecret)'
               pasteToken:
                 description: |-
                   PasteToken offers signing in with a pasted token, for admins and

@@ -86,6 +86,30 @@ func TestDoorPolicyAsksWhatTheReaderRoleGrants(t *testing.T) {
 	}
 }
 
+// The policy cannot ask where the manager runs: it names the namespace
+// config/default gives it, and must name that one.
+func TestDoorPolicyNamesTheManagersNamespace(t *testing.T) {
+	var deployed struct {
+		Namespace string `json:"namespace"`
+	}
+	if err := readManifest(filepath.Join("..", "..", "config", "default", "kustomization.yaml"), &deployed); err != nil {
+		t.Fatal(err)
+	}
+	policy := &admissionregistrationv1.ValidatingAdmissionPolicy{}
+	if err := readManifest(doorPolicyFile, policy); err != nil {
+		t.Fatal(err)
+	}
+	named := ""
+	for _, v := range policy.Spec.Variables {
+		if v.Name == "managerNamespace" {
+			named = v.Expression
+		}
+	}
+	if named != "'"+deployed.Namespace+"'" {
+		t.Errorf("the policy names %s, config/default runs the manager in %s", named, deployed.Namespace)
+	}
+}
+
 var _ = Describe("Door policy", Ordered, func() {
 	const home = "door-policy-home"
 	var author client.Client
@@ -439,6 +463,39 @@ var _ = Describe("Door policy, namespaces listed", Ordered, func() {
 		full.Spec.PublicURL = "https://desks.example.org"
 		full.Spec.OAuth = &vdiv1alpha1.DoorOAuth{DoorClient: signIn}
 		full.Spec.OIDC = &vdiv1alpha1.DoorOIDC{DoorClient: signIn, Issuer: "https://id.example.org"}
+		Eventually(func() error { return dry(full) }, "10s").Should(Succeed())
+	})
+
+	It("asks get on a shared client secret beside the manager, and fits the budget with it", func() {
+		signIn := vdiv1alpha1.DoorClient{
+			ClientID: "door",
+			CA:       &corev1.ConfigMapKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "ca"}, Key: "ca.crt"},
+		}
+		full := door("shared", served...)
+		full.Spec.PublicURL = "https://desks.example.org"
+		full.Spec.OIDC = &vdiv1alpha1.DoorOIDC{
+			DoorClient: signIn, Issuer: "https://id.example.org",
+			SharedClientSecret: &vdiv1alpha1.SharedSecretKey{Name: "shared", Key: "secret"},
+		}
+		signIn.ClientSecret = &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "client"}, Key: "secret"}
+		full.Spec.OAuth = &vdiv1alpha1.DoorOAuth{DoorClient: signIn}
+		// A Secret of that name they may read in the door's own namespace is no proof.
+		grant(home, rbacv1.PolicyRule{
+			APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"shared"}, Verbs: []string{"get"},
+		})
+		Eventually(func() error {
+			return lister.Get(ctx, client.ObjectKey{Namespace: home, Name: "shared"}, &corev1.Secret{})
+		}, "10s").
+			Should(WithTransform(apierrors.IsNotFound, BeTrue()))
+		err := dry(full)
+		Expect(apierrors.IsForbidden(err)).To(BeTrue(), "%v", err)
+		Expect(err).To(MatchError(ContainSubstring("only who may get Secret deskube-system/shared may name it")))
+
+		manager := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "deskube-system"}}
+		Expect(client.IgnoreAlreadyExists(k8sClient.Create(ctx, manager))).To(Succeed())
+		grant(manager.Name, rbacv1.PolicyRule{
+			APIGroups: []string{""}, Resources: []string{"secrets"}, ResourceNames: []string{"shared"}, Verbs: []string{"get"},
+		})
 		Eventually(func() error { return dry(full) }, "10s").Should(Succeed())
 	})
 
