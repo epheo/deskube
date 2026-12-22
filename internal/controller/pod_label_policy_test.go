@@ -141,6 +141,12 @@ var _ = Describe("Pod label policy", Ordered, func() {
 		change(pod)
 		return c.Status().Patch(ctx, pod, before)
 	}
+	updateStatus := func(c client.Client, name string, change func(*corev1.Pod)) error {
+		GinkgoHelper()
+		pod := stored(name)
+		change(pod)
+		return c.Status().Update(ctx, pod)
+	}
 	labelChanges := []struct {
 		what   string
 		change func(*corev1.Pod)
@@ -150,6 +156,7 @@ var _ = Describe("Pod label policy", Ordered, func() {
 		{"changes the hash", func(p *corev1.Pod) { p.Labels[appsv1.DefaultDeploymentUniqueLabelKey] = "forged" }},
 		{"removes the instance", func(p *corev1.Pod) { delete(p.Labels, labelInstance) }},
 		{"removes the hash", func(p *corev1.Pod) { delete(p.Labels, appsv1.DefaultDeploymentUniqueLabelKey) }},
+		{"clears them all", func(p *corev1.Pod) { p.Labels = nil }},
 	}
 	pass := func() {
 		GinkgoHelper()
@@ -289,9 +296,13 @@ var _ = Describe("Pod label policy", Ordered, func() {
 			Expect(patch(tenant, "pl-desk-1", c.change)).To(byPolicy)
 			Expect(patch(k8sClient, "pl-desk-1", c.change)).To(byPolicy)
 			Expect(update("pl-desk-1", c.change)).To(byPolicy)
+			edited := stored("pl-desk-1")
+			c.change(edited)
+			Expect(tenant.Update(ctx, edited)).To(byPolicy)
 			// The status subresource writes labels too.
 			Expect(patchStatus(k8sClient, "pl-desk-1", c.change)).To(byPolicy)
 			Expect(patchStatus(node, "pl-desk-1", c.change)).To(byPolicy)
+			Expect(updateStatus(node, "pl-desk-1", c.change)).To(byPolicy)
 			// RBAC, not the policy: edit writes no status.
 			err := patchStatus(tenant, "pl-desk-1", c.change)
 			Expect(apierrors.IsForbidden(err)).To(BeTrue())
@@ -325,13 +336,28 @@ var _ = Describe("Pod label policy", Ordered, func() {
 		made := map[string]string{labelInstance: "pl-bound", appsv1.DefaultDeploymentUniqueLabelKey: "h"}
 		Expect(replicaSetController().Create(ctx, newPod("bound", maps.Clone(made)))).To(Succeed())
 		Expect(scheduler.SubResource("binding").Create(ctx, stored("bound"), &corev1.Binding{
-			ObjectMeta: metav1.ObjectMeta{Name: "bound", Namespace: ns},
+			ObjectMeta: metav1.ObjectMeta{Name: "bound", Namespace: ns, Annotations: map[string]string{"example.org/note": "copied"}},
 			Target:     corev1.ObjectReference{Kind: "Node", Name: "pl-zoned"},
 		})).To(Succeed())
 		bound := stored("bound")
 		Expect(bound.Spec.NodeName).To(Equal("pl-zoned"))
 		made[corev1.LabelTopologyZone], made[corev1.LabelTopologyRegion] = "zone-a", "region-1"
 		Expect(bound.Labels).To(Equal(made))
+		Expect(bound.Annotations).To(HaveKeyWithValue("example.org/note", "copied"))
+
+		By("through bindings too, the older form, and only until the pod is bound")
+		Expect(replicaSetController().Create(ctx, newPod("bound-old", map[string]string{labelInstance: "pl-bound"}))).To(Succeed())
+		binding := func(label string) *corev1.Binding {
+			return &corev1.Binding{
+				ObjectMeta: metav1.ObjectMeta{Name: "bound-old", Namespace: ns, Labels: map[string]string{"example.org/" + label: "x"}},
+				Target:     corev1.ObjectReference{Kind: "Node", Name: "pl-zoned"},
+			}
+		}
+		Expect(k8sClient.Create(ctx, binding("first"))).To(Succeed())
+		Expect(stored("bound-old").Labels).To(HaveKey("example.org/first"))
+		Expect(stored("bound-old").Status.Phase).To(Equal(corev1.PodPending))
+		Expect(apierrors.IsConflict(k8sClient.Create(ctx, binding("second")))).To(BeTrue())
+		Expect(stored("bound-old").Labels).NotTo(HaveKey("example.org/second"))
 	})
 
 	It("leaves other pods alone", func() {

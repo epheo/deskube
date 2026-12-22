@@ -2300,17 +2300,19 @@ as OpenShift and kubeadm do, and `system:kube-controller-manager`
 where it does not. MicroShift's is still to check.
 
 A desktop's pod is made with two labels, `vdi.desku.be/instance` and
-`pod-template-hash`, and keeps them. One way adds labels after
-creation, and no pod policy sees it: a `pods/binding` create copies the
-Binding's labels onto a pod not yet bound.
+`pod-template-hash`, and keeps them. One way adds labels and
+annotations after creation, and no pod policy sees it: a create of
+`pods/binding`, or of `bindings`, its older form, copies the Binding's
+onto a pod until it is bound.
 
 - The scheduler's binding copies the node's
   `topology.kubernetes.io/zone` and `topology.kubernetes.io/region`:
   Kubernetes' PodTopologyLabels, on by default since 1.35.
 - A provider writing NetworkPolicy rules around desktop pods counts
   these two among a desktop pod's keys.
-- Whoever may create `pods/binding` can set any label on a desktop's
-  pod while it is Pending, the instance label included. That is a
+- Whoever may create `pods/binding` or `bindings` can set any label and
+  annotation on a desktop's pod until it is bound, the instance label
+  included. That is a
   platform right, never a tenant's: schedulers, secondary ones
   included, the DaemonSet controller, cluster admins.
 - Weighed and dropped: a policy on bindings. It sees the Binding, not
@@ -2528,6 +2530,13 @@ metadata.
 - A label added to a desktop's pod before stays: removing it is
   refused too. Restart the desktop, `vdi.desku.be/restart`, for a pod
   with its own labels alone.
+- Desktop pods with labels beyond their own and the scheduler's:
+
+      oc get pods -A -l vdi.desku.be/instance -o json | jq -r '.items[]
+        | ((.metadata.labels | keys) - ["vdi.desku.be/instance", "pod-template-hash",
+            "topology.kubernetes.io/zone", "topology.kubernetes.io/region"]) as $extra
+        | select($extra != []) | "\(.metadata.namespace)/\(.metadata.name) \($extra | join(","))"'
+
 ## Upgrading to desktops written by their owner alone
 
 - A cluster admin deploys `config/policy`: `vdiinstance-owner-fields`
@@ -2639,8 +2648,9 @@ cluster: the deskube-images README.
 - Without the pod policy, a pod made with the labels of a desktop's
   ReplicaSet, `pod-template-hash` included, is adopted by it, and passes
   for the desktop's own: see Endpoints.
-- Whoever may create `pods/binding` can label a desktop's pod while it
-  is Pending: see Endpoints. No tenant holds it.
+- Whoever may create `pods/binding` or `bindings` can label and
+  annotate a desktop's pod until it is bound: see Endpoints. No tenant
+  holds either.
 - With `--owner-bindings=false` a group's member can get any desktop of
   the namespace they can name, its owner and address included.
 - MicroShift's ReplicaSet controller name is not checked yet: were it
