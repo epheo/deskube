@@ -16,7 +16,17 @@
 # costs 350000, an expression may spend 1000000 and a policy 10000000:
 # two checks per expression, about twenty-eight per policy, so no
 # all() over the list. The six namespaces the CRD allows are each
-# written out, three checks each, beside the home's eight at most.
+# written out, three checks each, beside the home's eight at most: nine
+# with a shared client secret, which the CRD never lets stand beside
+# clientSecret, so eight again.
+# A shared client secret is the manager's to read, beside itself, and
+# its copy the writer's, who may run pods in spec.namespace. By hand
+# that takes get on the Secret there, asked under the name config/default
+# gives the manager's namespace, as relay_exec.yaml names it. An install
+# that renames it renames it here too: until then this asks a namespace
+# of that name, and what the Secret says it is for, which the manager
+# checks, stands alone.
+# TestDoorPolicyNamesTheManagersNamespace holds the two together.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -51,6 +61,10 @@ spec:
     expression: object.spec.?oauth.?ca.?name.orValue('')
   - name: oidcSecret
     expression: object.spec.?oidc.?clientSecret.?name.orValue('')
+  - name: managerNamespace
+    expression: "'deskube-system'"
+  - name: sharedSecret
+    expression: object.spec.?oidc.?sharedClientSecret.?name.orValue('')
   - name: oidcCA
     expression: object.spec.?oidc.?ca.?name.orValue('')
   validations:
@@ -81,6 +95,12 @@ spec:
       variables.oidcSecret == '' || authorizer.group('').resource('secrets')
       .namespace(variables.home).name(variables.oidcSecret).check('get').allowed()
     messageExpression: "'only who may get Secret ' + variables.home + '/' + variables.oidcSecret + ' may name it'"
+    reason: Forbidden
+  - expression: >-
+      variables.sharedSecret == '' || authorizer.group('').resource('secrets')
+      .namespace(variables.managerNamespace).name(variables.sharedSecret).check('get').allowed()
+    messageExpression: >-
+      'only who may get Secret ' + variables.managerNamespace + '/' + variables.sharedSecret + ' may name it'
     reason: Forbidden
   - expression: >-
       variables.oauthCA == '' || authorizer.group('').resource('configmaps')

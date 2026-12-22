@@ -1506,12 +1506,13 @@ EndpointSlice. Measured on OpenShift at 1080p60 over the WebSocket:
       title:       Studio                     its pages' name
       oauth:       {clientID, clientSecret, scopes, ca, label}           OpenShift's OAuth server
       oidc:        {issuer, clientID, clientSecret, scopes, ca, label}   an issuer the apiserver trusts
+                   sharedClientSecret: {name, key}   in place of clientSecret, beside the manager
       pasteToken:  true                       a pasted token; on when unset
 
     VdiDoor status:
       service:     door                       the Service to expose
       namespaces:  [design, team-a]           those it serves now: named or selected, and bound
-      conditions:  Ready, False with NoImage, NameTaken, Failed or Starting
+      conditions:  Ready, False with NoImage, NameTaken, ClientSecretNotShared, Failed or Starting
                    NamespacesServed, False with NameTaken or NotFound
 
 A door's pods reach desktops of other namespaces: VdiDoor is a
@@ -2588,6 +2589,39 @@ that Secret, by name. Nothing cluster wide.
   the authorization, see Doors. The door's own Role is not asked: it
   reads no VdiDoor, only get and watch on the one Secret the manager
   writes.
+- A client secret several doors share stays beside the manager, which
+  copies it to each. A door's writer names the Secret, the issuer it is
+  posted to and the namespace its copy lands in: any of the three could
+  hand it over. So the Secret opts in by a label, and pins issuer,
+  client ID and namespaces by annotations. The manager checks them on
+  each pass, and copies one key.
+- The namespaces are pinned too: whoever runs pods in the door's
+  namespace reads the copy. By a label selector, so a platform's new
+  door takes no write to the Secret, and none by default.
+- `oidc.ca` and `podAnnotations` are not pinned: with both, and a
+  network of their own, a writer could stand in for the issuer. They
+  hold create on Deployments in `spec.namespace` already, and mount the
+  copy.
+- One refusal for every cause, `ClientSecretNotShared`: told apart, a
+  writer would learn which Secrets exist beside the manager. The cause
+  is in the manager's log.
+- Refused, the copy goes and the Deployment stays: a spec that names
+  another issuer never reaches a pod that holds the secret, and a slip
+  in an annotation ends no stream.
+- The door reads the file once, so its pod template carries a mark of
+  the value, an HMAC under the door's session key. A bare hash would
+  let whoever reads Deployments try guesses; the Secret's version would
+  roll the doors out on a label.
+- A cache of its own holds the offered Secrets: the label, in the
+  manager's namespace. The manager's own cache selects one label, and
+  selectors take no or. No right more: the manager held Secrets.
+- The author policy asks get on the shared Secret, what copying it by
+  hand takes, in `deskube-system`: it cannot know a renamed one.
+  Weighed: a verb of DeskuBe's own on vdidoors, which no name breaks,
+  but which says nothing of the Secret and nobody holds yet. The name
+  was chosen, as `relay_exec.yaml` does, and
+  `TestDoorPolicyNamesTheManagersNamespace` holds it to config/default.
+  Wrong, the manager's check still stands.
 - An object of the door's name it does not control is refused,
   `NameTaken`: otherwise a VdiDoor would take over an admin's
   Deployment. Read past the cache, which holds only what DeskuBe made.

@@ -1198,7 +1198,9 @@ In `spec.namespace` the operator makes, each named after the door:
 - a Secret `<door>-served`, the namespaces it serves, one a line, as
   `status.namespaces` says them, and a Role and RoleBinding
   `deskube-door-<door>.served` that let its account get and watch that
-  Secret alone.
+  Secret alone;
+- with `oidc.sharedClientSecret`, a Secret `<door>-oidc-client`, the
+  copy: see One client secret for several doors.
 
 The door reads its served Secret as it changes:
 
@@ -1310,8 +1312,8 @@ door's flags:
   `/.well-known/oauth-authorization-server`. `ca`, a key of a ConfigMap
   there, trusts the oauth route's signer. Scopes `user:full`.
 - OIDC, `oidc`: an issuer the apiserver trusts, with the door's client
-  as audience, `issuer` and `clientID`; `clientSecret` unless the client
-  is public. The ID token is the bearer. With a refresh token,
+  as audience, `issuer` and `clientID`; `clientSecret`, or
+  `sharedClientSecret`, unless the client is public. The ID token is the bearer. With a refresh token,
   `offline_access`, the door renews it, server side.
 - A pasted token, `oc whoami -t`, for admins and tests. On while no
   flow is set; with one, off unless `pasteToken: true`. Its sign-ins
@@ -1363,6 +1365,55 @@ Every call made for the person presents it.
 - An OIDC renewal keeps the refresh token the issuer rotated to as soon
   as it answers, even when the review after it fails: the old one is
   spent. Renewals have their own budget of reviews.
+
+### One client secret for several doors
+
+A platform with a door per project, all one client of the issuer,
+keeps the client secret once, in the manager's namespace:
+
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: doors
+      namespace: deskube-system
+      labels:
+        vdi.desku.be/shared-client: enabled
+      annotations:
+        vdi.desku.be/oidc-issuer: https://id.example.com/realms/people
+        vdi.desku.be/oidc-client-id: desks
+        vdi.desku.be/door-namespaces: example.com/runs=door
+    stringData:
+      secret: <the client secret>
+
+Each door names it, in place of `clientSecret`:
+
+    oidc:
+      issuer: https://id.example.com/realms/people
+      clientID: desks
+      sharedClientSecret: {name: doors, key: secret}
+
+- The manager copies that one key into the door's namespace, Secret
+  `<door>-oidc-client`, which the door owns.
+- The label offers the Secret. The three annotations say what for, and
+  a missing one refuses every door:
+  - `oidc-issuer` and `oidc-client-id` equal the door's, to the letter:
+    a door posts the secret to the issuer its spec names;
+  - `door-namespaces` is a label selector on the namespace the door
+    runs in, `kubernetes.io/metadata.name=deskube-door` for one by
+    name.
+- Whoever may read Secrets, or run pods, in a door's namespace reads
+  the copy. Select namespaces of the platform's own.
+- Refused, the door is Ready False, `ClientSecretNotShared`, and the
+  copy goes. The condition does not say whether such a Secret exists:
+  the manager's log says what is missing.
+- A door already running keeps the secret it read until its pod goes,
+  and its former settings with it. To withdraw a secret, revoke it at
+  the issuer.
+- A new value rolls each door out, signing its people out. A change to
+  anything else of the Secret rolls out nothing.
+- The copy goes with the door, and once the door names another way.
+- Naming both `clientSecret` and `sharedClientSecret` is refused.
+- Whoever writes the door needs get on the shared Secret, see Rights.
 
 ### What a person sees and does
 
@@ -1607,6 +1658,10 @@ Following namespaces adds no right to the manager:
   nested container SCC's role, and a binding cluster wide would grant
   it to an account in every namespace at once.
 
+Nor does a shared client secret: the manager reads Secrets already. It
+watches those labeled `vdi.desku.be/shared-client` in its own
+namespace, and caches no other it did not make.
+
 The manager writes a door with its own rights: a Deployment, a Secret
 and more in `spec.namespace`, a client Secret mounted from there and
 posted to the issuer the spec names, a binding of the reader role in
@@ -1615,7 +1670,12 @@ sets or changes a door's spec what doing that by hand would take:
 
 - create on Deployments, ServiceAccounts, Services and Secrets in
   `spec.namespace`, which `podAnnotations` take too;
-- get on each Secret and ConfigMap the spec names there.
+- get on each Secret and ConfigMap the spec names there;
+- get on the shared client Secret it names, in `deskube-system`. The
+  policy cannot know the manager's namespace: an install that renames
+  it renames it in `vdidoor_author.yaml` too, as in `relay_exec.yaml`.
+  Until then get is asked in the wrong namespace, and what the Secret
+  says it is for, which the manager checks, is all that holds.
 
 A door with a `namespaceSelector` asks, in every namespace, cluster
 wide:
@@ -2482,6 +2542,14 @@ metadata.
   deploy this `config/policy`, then bind the group role: owners lose
   their own Roles at once. See Where User subjects are refused.
 
+## Upgrading to a shared client secret
+
+- Doors that exist change in nothing, and none rolls out.
+- A cluster admin deploys the CRDs, then `config/policy`:
+  `vdidoor-author` asks get on the shared Secret. Without it, whoever
+  may write a door uses any shared secret as that Secret allows.
+- The manager gains no right. It needs `POD_NAMESPACE`, which
+  `config/manager` sets.
 
 ## Development
 
