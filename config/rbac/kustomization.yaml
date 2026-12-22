@@ -38,6 +38,8 @@ resources:
 - vdiclaim_user_role.yaml
 # Not a helper: naming a class asks its use.
 - vdiclass_user_role.yaml
+# Not a helper: a platform with --owner-bindings=false binds its groups.
+- vdiinstance_user_role.yaml
 # The door's ServiceAccount: read in the namespaces it serves.
 - door_reader_role.yaml
 

@@ -20,6 +20,7 @@ behalf.
                 --> Secret (Sunshine admin password, a read-only file in the pod)
                 --> Role + RoleBinding for the owner
                 --> RoleBinding of the owner to the claim verbs, no pool's desktop
+                    (neither with --owner-bindings=false)
 
     VdiPool + VdiClaim --> VdiInstance (one per claim, and the warm ones)
     VdiPool            --> Role + RoleBindings for its subjects, when it names any
@@ -226,8 +227,8 @@ What its owner loses:
 The operator binds the owner of a desktop no pool controls to
 `deskube-vdiclaim-user-role`, the claim verbs pools give their users.
 The claim policy asks that `spec.user` is the requester's own, and
-that they may update the desktop, which only its owner's Role grants,
-admins aside.
+that they may update the desktop, which its owner's Role grants. A
+policy cannot read the desktop: the operator checks its owner.
 
 ## Classes
 
@@ -661,6 +662,48 @@ pair a client of their own with it before the owner's Moonlight does.
 A desktop carries no PIN: whoever reads it, in Argo CD's UI too, reads
 none.
 
+### Where User subjects are refused
+
+A platform may refuse RoleBindings to User subjects, and give people
+rights through groups alone. There a desktop with an owner stays
+Provisioning, until the manager runs with `--owner-bindings=false`:
+
+- It makes no `<desktop>-owner` Role or RoleBinding, and no
+  `<desktop>-owner-claim`.
+- It deletes those it made before. It only ever deletes them: a
+  platform that refuses to create or change one does not stop it.
+- A sandbox desktop's SCC binding stays: its subject is a
+  ServiceAccount.
+
+The platform binds its people's group instead, in each namespace where
+they have desktops, to `deskube-vdiinstance-user-role`:
+
+    oc -n design create rolebinding deskube-people \
+      --clusterrole=deskube-vdiinstance-user-role --group=design-people
+
+- It grants get, update and patch on desktops, create on VdiPairings,
+  and the claim verbs, on the whole namespace.
+- `spec.owner` alone says whose a desktop is: no RBAC rule does. The
+  policies of `config/policy`, the operator and the door each read it:
+  a member who is not the owner does not open, pair, restart, start or stop it, nor
+  read its clipboard. Their claim on it is `Refused`, their pairing
+  request Failed.
+- Without `config/policy` a member restarts and changes every desktop
+  of the namespace.
+- A member can get any desktop they can name: its owner, its address,
+  its status, the name given to its paired client. They cannot list
+  desktops. They can list the namespace's claims, and with them who
+  claims which desktop.
+- People who may not learn that of each other need namespaces of their
+  own.
+- Nobody gets the admin Secret, with `spec.expose.webUI` on either: an
+  RBAC rule cannot follow an owner. An admin hands the password over.
+- It is aggregated into no role.
+- A pool's `spec.subjects` name Groups there. Its people need the role
+  too: a pool grants no get on its desktops.
+- Whoever sets `spec.owner` is asked the same as before: a policy
+  cannot read the flag.
+
 ### An owner gets no clients they did not pair
 
 Sunshine keeps the clients it paired in the home. Unremoved, they
@@ -803,7 +846,8 @@ RBAC cannot tell one field from another.
 A ValidatingAdmissionPolicy from `config/policy`, installed by
 `make deploy`, narrows the writes.
 Whoever may not create desktops in the namespace may change no spec
-field.
+field, and writes no desktop but one whose `spec.owner` is their own
+username: update on a desktop is no proof of owning it.
 The owner pairs with a VdiPairing, see Pairing, and starts and stops
 the desktop on a claim: `spec.running` is declared, see Starting and
 stopping.
@@ -1543,7 +1587,9 @@ subjectaccessreviews: a person's rights are asked as them, by
 SelfSubjectAccessReview. Every signed-in user may make both.
 Not vdipairings: a request is made in the person's name, as the policy
 asks. People need what they need with `oc`: a pool's subjects hold
-`use` and the claim verbs, an owner their owner Role.
+`use` and the claim verbs, an owner their owner Role, or their group
+`deskube-vdiinstance-user-role`. The door shows and acts on a desktop
+whose `spec.owner` is the person alone, whatever RBAC lets them get.
 
 The manager, to run doors, gains update on the status and finalizers
 of vdidoors. It binds the reader role with no bind on it: it holds every
@@ -2422,6 +2468,20 @@ metadata.
 - A label added to a desktop's pod before stays: removing it is
   refused too. Restart the desktop, `vdi.desku.be/restart`, for a pod
   with its own labels alone.
+## Upgrading to desktops written by their owner alone
+
+- A cluster admin deploys `config/policy`: `vdiinstance-owner-fields`
+  now refuses any write to a desktop by whoever may neither create nor
+  delete desktops there, and is not its `spec.owner`.
+- An account that restarts other people's desktops on patch alone, a
+  help desk's say, is refused: grant it create on desktops, as the
+  editor role does.
+- Nothing changes for owners, admins and the manager.
+- `config/rbac` gains `deskube-vdiinstance-user-role`, bound to nobody.
+- `--owner-bindings` is true unless set. Before setting it to false,
+  deploy this `config/policy`, then bind the group role: owners lose
+  their own Roles at once. See Where User subjects are refused.
+
 
 ## Development
 
@@ -2513,6 +2573,8 @@ cluster: the deskube-images README.
   for the desktop's own: see Endpoints.
 - Whoever may create `pods/binding` can label a desktop's pod while it
   is Pending: see Endpoints. No tenant holds it.
+- With `--owner-bindings=false` a group's member can get any desktop of
+  the namespace they can name, its owner and address included.
 - MicroShift's ReplicaSet controller name is not checked yet: were it
   neither of the two, the pod policy would refuse every desktop's pod
   there.

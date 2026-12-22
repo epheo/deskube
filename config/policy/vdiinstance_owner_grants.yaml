@@ -9,6 +9,8 @@
 # whoever sets or changes the owner. Emptied, it grants nothing.
 # The manager names the owner of every pool's desktop, and holds no
 # claim verb: on a pool's desktop none is asked, as none is granted.
+# A manager run with --owner-bindings=false makes none of these. Asked
+# all the same: a policy cannot read the flag, which may be turned back.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:

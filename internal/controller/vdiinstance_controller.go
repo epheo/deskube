@@ -142,6 +142,10 @@ type VdiInstanceReconciler struct {
 	// BridgeImage is the web bridge's image, DefaultBridgeImage when
 	// empty.
 	BridgeImage string
+	// NoOwnerBindings makes no RBAC for a desktop's owner, and deletes
+	// what an earlier manager made: for a platform that refuses User
+	// subjects, and binds its people through a group role.
+	NoOwnerBindings bool
 	// quota spaces the passes that try again what a quota refused.
 	quota *quotaRetry
 }
@@ -963,6 +967,8 @@ func servicePorts(base int32, pinNodePorts, web bool) []corev1.ServicePort {
 // The owner of a desktop no pool controls also gets the claim verbs, to
 // claim it. A pool's desktop is claimed from the pool, with the verbs
 // that come with the pool.
+// Under NoOwnerBindings it makes none, and only deletes: a delete goes
+// through where the platform refuses to create or change such a binding.
 func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 	ctx context.Context, vdi *vdiv1alpha1.VdiInstance, settings *vdiv1alpha1.VdiClassSpec, settled bool,
 ) error {
@@ -970,7 +976,7 @@ func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 	role := &rbacv1.Role{ObjectMeta: named(ownerName(vdi))}
 	binding := &rbacv1.RoleBinding{ObjectMeta: named(role.Name)}
 	claims := &rbacv1.RoleBinding{ObjectMeta: named(ownerClaimName(vdi))}
-	if vdi.Spec.Owner == "" {
+	if vdi.Spec.Owner == "" || r.NoOwnerBindings {
 		return r.deleteOwned(ctx, vdi, claims, binding, role)
 	}
 	if _, err := r.createOrUpdate(ctx, role, func() error {
@@ -998,6 +1004,7 @@ func (r *VdiInstanceReconciler) ensureOwnerRBAC(
 // the new owner once the pass gets there.
 // It drops status.pairing with them, at once: the former owner's last
 // pairing, the name they gave their client among it, is theirs.
+// Under NoOwnerBindings the owner's own go too, and status.pairing stays.
 // From the cache: bindings an older manager left unlabeled reach it
 // through unlabeledSweep, once at start, not through a read per pass.
 func (r *VdiInstanceReconciler) revokeFormerOwner(ctx context.Context, vdi *vdiv1alpha1.VdiInstance) error {
@@ -1029,21 +1036,21 @@ func (r *VdiInstanceReconciler) revokeFormerOwner(ctx context.Context, vdi *vdiv
 		if err != nil {
 			return err
 		}
-		current := vdi.Spec.Owner != "" && equality.Semantic.DeepEqual(binding.Subjects, owner)
+		owners := vdi.Spec.Owner != "" && equality.Semantic.DeepEqual(binding.Subjects, owner)
 		// One a desktop of this name left, deleted with orphans, is a
 		// former owner's too. Unlabeled, its role tells it from an
 		// admin's of the same name.
 		orphaned := metav1.GetControllerOf(binding) == nil &&
 			(binding.Labels[labelManagedBy] == managedBy || binding.RoleRef == made.ref)
-		if current || (!metav1.IsControlledBy(binding, vdi) && !orphaned) {
+		if (owners && !r.NoOwnerBindings) || (!metav1.IsControlledBy(binding, vdi) && !orphaned) {
 			continue
 		}
-		logf.FromContext(ctx).Info("revoking a former owner", "binding", name)
+		logf.FromContext(ctx).Info("removing an owner binding", "binding", name, "former", !owners)
 		err = r.Delete(ctx, binding, client.Preconditions{UID: ptr.To(binding.UID)})
 		if client.IgnoreNotFound(err) != nil {
 			return err
 		}
-		revoked = true
+		revoked = revoked || !owners
 	}
 	if !revoked || vdi.Status.Pairing == nil {
 		return nil

@@ -28,6 +28,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/selection"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -69,6 +70,20 @@ func (s *unlabeledSweep) Start(ctx context.Context) error {
 		case <-time.After(delay):
 		}
 	}
+}
+
+// sweepOne labels obj, or under NoOwnerBindings deletes an owner's: a
+// platform that refuses User subjects may refuse the label too, and the
+// sweep would stop there for good.
+func (r *VdiInstanceReconciler) sweepOne(
+	ctx context.Context, desktop *vdiv1alpha1.VdiInstance, obj client.Object,
+) error {
+	if r.NoOwnerBindings && obj.GetName() != sandboxAccountName(desktop) {
+		return r.Delete(ctx, obj, client.Preconditions{UID: ptr.To(obj.GetUID())})
+	}
+	before := obj.DeepCopyObject().(client.Object)
+	labelManaged(obj, desktop.Name)
+	return r.Patch(ctx, obj, client.MergeFrom(before))
 }
 
 // sweepUnlabeled labels the Roles, RoleBindings and ServiceAccounts a
@@ -119,9 +134,7 @@ func (r *VdiInstanceReconciler) sweepUnlabeled(ctx context.Context) error {
 				if !slices.Contains(kind.names(desktop), obj.GetName()) {
 					continue
 				}
-				before := obj.DeepCopyObject().(client.Object)
-				labelManaged(obj, ref.Name)
-				if err := r.Patch(ctx, obj, client.MergeFrom(before)); client.IgnoreNotFound(err) != nil {
+				if err := r.sweepOne(ctx, desktop, obj); client.IgnoreNotFound(err) != nil {
 					return err
 				}
 			}

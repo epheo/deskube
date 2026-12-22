@@ -33,6 +33,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/yaml"
 	"k8s.io/client-go/kubernetes/scheme"
@@ -58,6 +59,7 @@ var (
 	// The metadata a pool trusts on a desktop, and what would hold one
 	// against deletion.
 	ownerOtherValidations = []string{
+		"variables.mine || variables.mayDelete || object == oldObject",
 		"variables.mayDelete || object.metadata.?finalizers == oldObject.metadata.?finalizers",
 		"object.metadata.?labels == oldObject.metadata.?labels",
 		"variables.mayDelete || object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences",
@@ -413,6 +415,52 @@ var _ = Describe("Owner policy", Ordered, func() {
 		err = owner.Get(ctx, types.NamespacedName{Name: "bob-desk-sunshine-admin", Namespace: ns}, &corev1.Secret{})
 		Expect(apierrors.IsForbidden(err)).To(BeTrue())
 		Expect(*stored("bob-desk").Spec.Running).To(BeTrue())
+	})
+
+	It("keeps whoever holds update on every desktop off those they do not own", func() {
+		// Update and patch with no name, as a platform binds a group, or
+		// the API server's storage migration holds them; neither creates.
+		everyDesktop := &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{Name: "every-desktop", Namespace: ns},
+			Rules: []rbacv1.PolicyRule{{
+				APIGroups: []string{vdiv1alpha1.GroupVersion.Group}, Resources: []string{"vdiinstances"},
+				Verbs: []string{"get", "update", "patch"},
+			}},
+		}
+		create(everyDesktop)
+		create(&rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{Name: "every-desktop", Namespace: ns},
+			Subjects: []rbacv1.Subject{
+				{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "erin"},
+				{Kind: rbacv1.UserKind, APIGroup: rbacv1.GroupName, Name: "bob"},
+			},
+			RoleRef: rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: everyDesktop.Name},
+		})
+		erin, bob := userClient("erin"), userClient("bob")
+		restart := map[string]any{"metadata": map[string]any{"annotations": map[string]any{annotationRestart: "now"}}}
+		refused := SatisfyAll(
+			WithTransform(apierrors.IsForbidden, BeTrue()),
+			MatchError(ContainSubstring("only its owner, or who may create or delete desktops, writes a desktop")),
+		)
+		Eventually(func() error { return patch(erin, "alice-desk", restart) }, "20s", "200ms").Should(refused)
+		Expect(patch(bob, "alice-desk", restart)).To(refused)
+		vdi := stored("alice-desk")
+		vdi.Annotations = map[string]string{"example.org/note": "x"}
+		Expect(erin.Update(ctx, vdi)).To(refused)
+		Expect(stored("alice-desk").Annotations).To(BeEmpty())
+		Expect(patch(bob, "bob-desk", restart)).To(Succeed())
+		Expect(patch(admin, "bob-desk", map[string]any{"metadata": map[string]any{"annotations": nil}})).To(Succeed())
+
+		// As storage migration writes: nothing changed, server side apply or not.
+		Expect(patch(erin, "alice-desk", map[string]any{})).To(Succeed())
+		Expect(erin.Update(ctx, stored("alice-desk"))).To(Succeed())
+		same := stored("alice-desk")
+		apply := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{
+			"name": same.Name, "namespace": ns, "uid": string(same.UID), "resourceVersion": same.ResourceVersion,
+		}}}
+		apply.SetGroupVersionKind(vdiv1alpha1.GroupVersion.WithKind("VdiInstance"))
+		Expect(erin.Apply(ctx, client.ApplyConfigurationFromUnstructured(apply), client.FieldOwner("migrator"))).To(Succeed())
+		Expect(stored("alice-desk").ResourceVersion).To(Equal(same.ResourceVersion))
 	})
 
 	It("lets an owner read their own desktop by name, and list or watch none", func() {

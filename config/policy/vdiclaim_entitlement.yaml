@@ -8,7 +8,9 @@
 # claims, not make one: the namespace controller empties a namespace,
 # and the garbage collector takes its own finalizer off a claim.
 # A policy cannot read the desktop: the manager refuses a claim whose
-# user is not the desktop's owner.
+# user is not the desktop's owner. That check is the only one where a
+# platform binds update on desktops to a group: the one below then lets
+# any member's claim through, in their own name.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -59,7 +61,8 @@ spec:
       variables.pool.check('use').allowed()
     messageExpression: "'you may not use VdiPool ' + variables.claim.spec.poolName"
     reason: Forbidden
-  # The owner Role grants update on the one desktop, by name.
+  # The owner Role grants update on the one desktop, by name. No proof
+  # of ownership, see above.
   - expression: >-
       request.operation == 'DELETE' || variables.actsForAnyone || !variables.onDesktop ||
       variables.desktop.check('update').allowed()

@@ -101,6 +101,11 @@ func main() {
 		"ClusterRole granting use of the SCC that desktops with nestedSandboxes run under, bound to each one's "+
 			"own service account. Empty: OpenShift's "+controller.NestedSCCRole+", where it exists. "+
 			"Named, it must exist, and the manager needs get and bind on it by name: add it to that rule.")
+	var ownerBindings bool
+	flag.BoolVar(&ownerBindings, "owner-bindings", true,
+		"Bind each desktop's spec.owner, a User, to a Role on it and to the claim verbs. "+
+			"Set to false on a platform that refuses User subjects: the manager makes no such Role or binding, "+
+			"removes those it made, and the platform binds its groups to deskube-vdiinstance-user-role.")
 	var bridgeImage string
 	flag.StringVar(&bridgeImage, "bridge-image", controller.DefaultBridgeImage,
 		"Image of the web bridge, run beside each desktop unless expose.browser is false. Pin it by digest. "+
@@ -195,6 +200,7 @@ func main() {
 		SandboxSCCRole:        sandboxSCCRole,
 		ClaimUserRole:         claimUserRole,
 		BridgeImage:           bridgeImage,
+		NoOwnerBindings:       !ownerBindings,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "VdiInstance")
 		os.Exit(1)

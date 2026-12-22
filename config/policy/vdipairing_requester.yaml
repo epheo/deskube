@@ -9,9 +9,10 @@
 # An admin request asks update on the desktop by name and create on
 # desktops. Update by name alone is no admin's: a desktop deleted with
 # orphans leaves its owner Role, which a desktop made again under its
-# name, with no owner, matches until its first pass revokes it. No
-# owner Role grants create, and the owner fields policy takes it as an
-# admin's mark too.
+# name, with no owner, matches until its first pass revokes it, and a
+# platform may bind update to a group. No owner Role grants create, nor
+# config/rbac/vdiinstance_user_role.yaml, and the owner fields policy
+# takes it as an admin's mark too.
 # The spec is immutable, so CREATE is all there is to check.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
