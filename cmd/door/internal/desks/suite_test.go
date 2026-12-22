@@ -22,6 +22,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,8 @@ const (
 	pools    = "door-pools"
 	declared = "door-declared"
 	doorUser = "system:serviceaccount:deskube-system:door"
+
+	groupRoleFile = "vdiinstance_user_role.yaml"
 )
 
 var (
@@ -63,7 +66,10 @@ var (
 	apiCfg  *rest.Config
 	tokens  = map[string]string{
 		"t-alice": "alice", "t-bob": "bob", "t-carol": "carol", "t-dan": "dan", "t-door": doorUser,
+		"t-gail": "gail", "t-gus": "gus",
 	}
+	// studio holds the group role on the namespace declared.
+	studio = []string{"gail", "gus"}
 )
 
 func TestMain(m *testing.M) {
@@ -78,7 +84,11 @@ func run(m *testing.M) int {
 	defer func() { _ = os.RemoveAll(dir) }()
 	lines := make([]string, 0, len(tokens))
 	for token, user := range tokens {
-		lines = append(lines, fmt.Sprintf("%s,%s,%s", token, user, user))
+		line := fmt.Sprintf("%s,%s,%s", token, user, user)
+		if slices.Contains(studio, user) {
+			line += ",studio"
+		}
+		lines = append(lines, line)
 	}
 	tokenFile := filepath.Join(dir, "tokens.csv")
 	must(os.WriteFile(tokenFile, []byte(strings.Join(lines, "\n")+"\n"), 0o600))
@@ -167,6 +177,7 @@ func setup(ctx context.Context, cfg *rest.Config) error {
 	for file, name := range map[string]string{
 		"vdiclaim_user_role.yaml": controller.DefaultClaimUserRole,
 		"door_reader_role.yaml":   "deskube-door-reader-role",
+		groupRoleFile:             "deskube-vdiinstance-user-role",
 	} {
 		role := &rbacv1.ClusterRole{}
 		if err := readManifest(filepath.Join(root, "config", "rbac", file), role); err != nil {
@@ -185,6 +196,13 @@ func setup(ctx context.Context, cfg *rest.Config) error {
 		}); err != nil {
 			return err
 		}
+	}
+	if err := admin.Create(ctx, &rbacv1.RoleBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: "studio", Namespace: declared},
+		Subjects:   []rbacv1.Subject{{Kind: rbacv1.GroupKind, APIGroup: rbacv1.GroupName, Name: "studio"}},
+		RoleRef:    rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "ClusterRole", Name: "deskube-vdiinstance-user-role"},
+	}); err != nil {
+		return err
 	}
 	doorCfg = asToken("t-door")
 

@@ -1,0 +1,48 @@
+# What a platform that refuses User subjects binds its groups to, in
+# each namespace where people have desktops, with the manager run with
+# --owner-bindings=false. It takes the place of each desktop's owner
+# Role and claim binding, and its rules are theirs without the name.
+# Nothing here says whose a desktop is: spec.owner alone does, which
+# config/policy and the manager read. Without config/policy, anyone it
+# is bound to restarts and changes every desktop of the namespace.
+# No list and no watch on desktops: a person reads one they can name,
+# spec.owner and status included, and finds their own in their claims.
+# No get on admin Secrets: an RBAC rule cannot follow an owner, so with
+# expose.webUI on an admin hands the password over.
+# Not aggregated: who has desktops is a grant made per namespace.
+# TestInstanceUserRole in internal/controller holds it to ownerRules and
+# vdiclaim_user_role.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/name: deskube
+    app.kubernetes.io/managed-by: kustomize
+  name: vdiinstance-user-role
+rules:
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdiinstances
+  verbs:
+  - get
+  - patch
+  - update
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdipairings
+  verbs:
+  - create
+- apiGroups:
+  - vdi.desku.be
+  resources:
+  - vdiclaims
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch

@@ -4,6 +4,10 @@
 # owner pairs with a VdiPairing, and starts and stops on a claim, as
 # spec.running is the power declared. Annotations stay free, a restart
 # request among them.
+# And they write only a desktop whose spec.owner is their username. The
+# owner Role names one desktop, but a platform may bind update to a
+# group, on every desktop of the namespace: a restart request alone
+# would end another person's session.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -29,9 +33,17 @@ spec:
     expression: >-
       authorizer.group('vdi.desku.be').resource('vdiinstances')
       .namespace(request.namespace).name(request.name).check('delete').allowed()
+  - name: mine
+    expression: oldObject.spec.?owner.orValue('') == request.userInfo.username
+  validations:
+  # Whoever may delete a desktop ends its session anyway.
+  # A write that changes nothing passes: storage migration patches every
+  # object so, with no create.
+  - expression: variables.mine || variables.mayDelete || object == oldObject
+    message: only its owner, or who may create or delete desktops, writes a desktop
+    reason: Forbidden
   # One entry per spec field.
   # internal/controller/policy_test.go fails on a field left out.
-  validations:
   - expression: object.spec.?className == oldObject.spec.?className
     message: only an admin may change spec.className
     reason: Forbidden

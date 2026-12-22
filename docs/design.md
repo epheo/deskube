@@ -353,6 +353,17 @@ desktop deleted in the foreground, and the desktop never went.
 `className` too: a class brings an image and sandboxes of its own.
 `placement` too: it can preempt pods and reach tainted nodes.
 Admins and the manager can create, so the policy skips them.
+Whoever it does hold writes only a desktop whose spec.owner is their
+username. The owner Role names one desktop, but a platform may bind
+update to a group, and an annotation is a restart: it ends another
+person's session.
+In every install, not only without owner bindings: a policy cannot
+read the manager's flag, and one rule is one to test. Its cost: an
+account that restarts desktops on patch alone now needs create.
+Whoever may delete the desktop passes: the garbage collector writes
+finalizers and owner references, and a delete ends the session anyway.
+So does a write that changes nothing: the API server's storage
+migration patches every object so, and holds neither verb.
 The policy compares each spec field by name.
 A unit test fails when a field of VdiInstanceSpec is neither compared
 nor listed as owner mutable.
@@ -1014,7 +1025,8 @@ At admission, the claim policy:
 
 - spec.user is the requester's own;
 - the requester may update the desktop. The owner Role grants it by
-  name: a stranger in the namespace cannot make the claim at all.
+  name: a stranger in the namespace cannot make the claim at all. A
+  group's member can, see No owner bindings: the manager refuses it.
 - whoever may assign on every pool of the namespace acts for anyone.
   The claim editor role grants that, and the manager holds it.
 - whoever may delete the desktop may change and delete its claims.
@@ -1111,6 +1123,35 @@ and create on vdipairings, held to grant it.
 `assign` on pools was the other way out, and is not taken: the claim
 editor role holds it too, and it would let its holders skip every
 check on any desktop that names a pool.
+
+### No owner bindings
+
+A platform may refuse RoleBindings to User subjects. `ensureOwnerRBAC`
+failed there on every pass, before the status said Ready.
+`--owner-bindings=false` makes none, and deletes those made before.
+
+- Deletes alone: the platform's refusal covers create and update. The
+  sweep at start labels what an older manager left; under the flag it
+  deletes the owner's instead, as labeling one would be refused, and
+  end the sweep before the sandbox identities.
+- The owner's own binding deleted keeps `status.pairing`: it is theirs.
+- People hold `config/rbac/vdiinstance_user_role.yaml` through a
+  group: ownerRules with no name, and the claim user role's verbs.
+  `TestInstanceUserRole` holds it to both. Not aggregated: who has
+  desktops is a grant per namespace.
+- No get on admin Secrets, which a group would hold on everyone's.
+- get, update and create by RBAC then prove nothing of ownership.
+  What reads spec.owner in their place:
+  - a write to the desktop: the owner fields policy;
+  - a claim: the manager, `desktopClaim`. Refused, it moves nothing of
+    the desktop, and names no person;
+  - a pairing request: the manager, `servable`. Failed, Sunshine not
+    asked;
+  - the door: `desks.desktop`, before every act, each stream's re-check
+    and each clipboard call, and its list, by the cache's owner index.
+- A member reads what get gives: any desktop they can name, and every
+  claim. The door shows them less.
+- `vdiinstance-owner-grants` asks as before: it cannot read the flag.
 
 ### An owner is set once, and gets no clients they did not pair
 
