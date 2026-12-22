@@ -66,7 +66,8 @@ const (
 	SharedClientID = "vdi.desku.be/oidc-client-id"
 	// SharedClientNamespaces is a label selector on Namespaces: those a
 	// door may run in and get a copy. Whoever may read Secrets or run
-	// pods there reads it.
+	// pods there reads it. As in namespaceSelector, one requirement at
+	// least names a label they carry: =, in, or the key alone.
 	SharedClientNamespaces = "vdi.desku.be/door-namespaces"
 )
 
