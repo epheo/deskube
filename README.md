@@ -685,11 +685,12 @@ they have desktops, to `deskube-vdiinstance-user-role`:
   and the claim verbs, on the whole namespace.
 - `spec.owner` alone says whose a desktop is: no RBAC rule does. The
   policies of `config/policy`, the operator and the door each read it:
-  a member who is not the owner does not open, pair, restart, start or stop it, nor
-  read its clipboard. Their claim on it is `Refused`, their pairing
-  request Failed.
-- Without `config/policy` a member restarts and changes every desktop
-  of the namespace.
+  a member who is not the owner does not open, pair, restart, start or
+  stop it, nor read its clipboard. Their claim on it is `Refused`,
+  their pairing request Failed.
+- Without `config/policy` a member restarts, stops and changes every
+  desktop of the namespace. They also ask to pair in its owner's name,
+  and take the desktop over: see [Pairing](#pairing).
 - A member can get any desktop they can name: its owner, its address,
   its status, the name given to its paired client. They cannot list
   desktops. They can list the namespace's claims, and with them who
@@ -2551,6 +2552,9 @@ metadata.
 - `--owner-bindings` is true unless set. Before setting it to false,
   deploy this `config/policy`, then bind the group role: owners lose
   their own Roles at once. See Where User subjects are refused.
+- Set back to true, the manager binds each owner again on its next
+  pass. The group binding stays, and what it grants, until the platform
+  removes it.
 
 ## Upgrading to a shared client secret
 

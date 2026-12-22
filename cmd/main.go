@@ -56,6 +56,74 @@ func init() {
 	// +kubebuilder:scaffold:scheme
 }
 
+// controllerFlags are the flags the reconcilers run with. Apart from
+// main, so a test reads what each becomes: owner-bindings inverted, a
+// default install would delete every owner's binding.
+type controllerFlags struct {
+	sandboxSeccompProfile, claimUserRole, sandboxSCCRole string
+	bridgeImage, doorImage, relayImage                   string
+	ownerBindings                                        bool
+}
+
+func (f *controllerFlags) bind(fs *flag.FlagSet) {
+	fs.StringVar(&f.sandboxSeccompProfile, "sandbox-seccomp-profile", "",
+		"Seccomp profile already on the nodes, relative to the kubelet's seccomp directory, for desktops with "+
+			"nestedSandboxes. It must allow nested namespaces. Empty lets the Security Profiles Operator install "+
+			"the built in one, and leaves those desktops without a filter where that operator is absent.")
+	fs.StringVar(&f.claimUserRole, "claim-user-role", controller.DefaultClaimUserRole,
+		"ClusterRole a pool binds its subjects to for the claim verbs, and a declared desktop its owner. "+
+			"The manager needs bind on it by name: "+
+			"deployed under another name prefix, change both this and that rule.")
+	fs.StringVar(&f.sandboxSCCRole, "sandbox-scc-role", "",
+		"ClusterRole granting use of the SCC that desktops with nestedSandboxes run under, bound to each one's "+
+			"own service account. Empty: OpenShift's "+controller.NestedSCCRole+", where it exists. "+
+			"Named, it must exist, and the manager needs get and bind on it by name: add it to that rule.")
+	fs.BoolVar(&f.ownerBindings, "owner-bindings", true,
+		"Bind each desktop's spec.owner, a User, to a Role on it and to the claim verbs. "+
+			"Set to false on a platform that refuses User subjects: the manager makes no such Role or binding, "+
+			"removes those it made, and the platform binds its groups to deskube-vdiinstance-user-role.")
+	fs.StringVar(&f.bridgeImage, "bridge-image", controller.DefaultBridgeImage,
+		"Image of the web bridge, run beside each desktop unless expose.browser is false. Pin it by digest. "+
+			"Its config must keep ice_servers empty and first_login_create_admin off. "+
+			"A change restarts every such desktop, each once its session ends.")
+	fs.StringVar(&f.doorImage, "door-image", controller.DefaultDoorImage,
+		"Image of the door, ghcr.io/epheo/deskube-door, pinned by digest, that the manager runs for each VdiDoor. "+
+			"Empty, no door runs and each says so.")
+	fs.StringVar(&f.relayImage, "relay-image", controller.DefaultDoorImage,
+		"Image holding /relay, the door's image of the same release, pinned by digest. Every desktop runs it: "+
+			"the manager reaches Sunshine through an exec into it. A change restarts every desktop, each once its "+
+			"session ends.")
+}
+
+func (f *controllerFlags) reconcilers(
+	mgr ctrl.Manager, dialer controller.RelayDialer,
+) (*controller.VdiInstanceReconciler, *controller.DoorReconciler) {
+	// kustomize picks the namespace, so the pod is told it. Pods with no
+	// relay, made before it, admit the manager by it; outside the cluster
+	// nothing routes to them anyway. Doors' shared client secrets are
+	// kept there too.
+	managerNamespace := os.Getenv("POD_NAMESPACE")
+	return &controller.VdiInstanceReconciler{
+		Client:                mgr.GetClient(),
+		Scheme:                mgr.GetScheme(),
+		Relay:                 dialer,
+		RelayImage:            f.relayImage,
+		ManagerNamespace:      managerNamespace,
+		APIReader:             mgr.GetAPIReader(),
+		SandboxSeccompProfile: f.sandboxSeccompProfile,
+		SandboxSCCRole:        f.sandboxSCCRole,
+		ClaimUserRole:         f.claimUserRole,
+		BridgeImage:           f.bridgeImage,
+		NoOwnerBindings:       !f.ownerBindings,
+	}, &controller.DoorReconciler{
+		Client:           mgr.GetClient(),
+		APIReader:        mgr.GetAPIReader(),
+		Scheme:           mgr.GetScheme(),
+		Image:            f.doorImage,
+		ManagerNamespace: managerNamespace,
+	}
+}
+
 func main() {
 	var metricsAddr string
 	var enableLeaderElection bool
@@ -86,52 +154,15 @@ func main() {
 		Development: true,
 	}
 	opts.BindFlags(flag.CommandLine)
-	var sandboxSeccompProfile string
-	flag.StringVar(&sandboxSeccompProfile, "sandbox-seccomp-profile", "",
-		"Seccomp profile already on the nodes, relative to the kubelet's seccomp directory, for desktops with "+
-			"nestedSandboxes. It must allow nested namespaces. Empty lets the Security Profiles Operator install "+
-			"the built in one, and leaves those desktops without a filter where that operator is absent.")
-	var claimUserRole string
-	flag.StringVar(&claimUserRole, "claim-user-role", controller.DefaultClaimUserRole,
-		"ClusterRole a pool binds its subjects to for the claim verbs, and a declared desktop its owner. "+
-			"The manager needs bind on it by name: "+
-			"deployed under another name prefix, change both this and that rule.")
-	var sandboxSCCRole string
-	flag.StringVar(&sandboxSCCRole, "sandbox-scc-role", "",
-		"ClusterRole granting use of the SCC that desktops with nestedSandboxes run under, bound to each one's "+
-			"own service account. Empty: OpenShift's "+controller.NestedSCCRole+", where it exists. "+
-			"Named, it must exist, and the manager needs get and bind on it by name: add it to that rule.")
-	var ownerBindings bool
-	flag.BoolVar(&ownerBindings, "owner-bindings", true,
-		"Bind each desktop's spec.owner, a User, to a Role on it and to the claim verbs. "+
-			"Set to false on a platform that refuses User subjects: the manager makes no such Role or binding, "+
-			"removes those it made, and the platform binds its groups to deskube-vdiinstance-user-role.")
-	var bridgeImage string
-	flag.StringVar(&bridgeImage, "bridge-image", controller.DefaultBridgeImage,
-		"Image of the web bridge, run beside each desktop unless expose.browser is false. Pin it by digest. "+
-			"Its config must keep ice_servers empty and first_login_create_admin off. "+
-			"A change restarts every such desktop, each once its session ends.")
-	var doorImage string
-	flag.StringVar(&doorImage, "door-image", controller.DefaultDoorImage,
-		"Image of the door, ghcr.io/epheo/deskube-door, pinned by digest, that the manager runs for each VdiDoor. "+
-			"Empty, no door runs and each says so.")
-	var relayImage string
-	flag.StringVar(&relayImage, "relay-image", controller.DefaultDoorImage,
-		"Image holding /relay, the door's image of the same release, pinned by digest. Every desktop runs it: "+
-			"the manager reaches Sunshine through an exec into it. A change restarts every desktop, each once its "+
-			"session ends.")
+	var made controllerFlags
+	made.bind(flag.CommandLine)
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
-	if relayImage == "" {
+	if made.relayImage == "" {
 		setupLog.Error(errors.New("--relay-image is empty"), "every desktop runs the relay")
 		os.Exit(1)
 	}
-	// kustomize picks the namespace, so the pod is told it. Pods with no
-	// relay, made before it, admit the manager by it; outside the cluster
-	// nothing routes to them anyway. Doors' shared client secrets are
-	// kept there too.
-	managerNamespace := os.Getenv("POD_NAMESPACE")
 
 	// if the enable-http2 flag is false (the default), http/2 should be disabled
 	// due to its vulnerabilities. More specifically, disabling http/2 will
@@ -190,27 +221,12 @@ func main() {
 		setupLog.Error(err, "unable to set up the exec dialer")
 		os.Exit(1)
 	}
-	if err = (&controller.VdiInstanceReconciler{
-		Client:                mgr.GetClient(),
-		Scheme:                mgr.GetScheme(),
-		Relay:                 dialer,
-		RelayImage:            relayImage,
-		ManagerNamespace:      managerNamespace,
-		APIReader:             mgr.GetAPIReader(),
-		SandboxSeccompProfile: sandboxSeccompProfile,
-		SandboxSCCRole:        sandboxSCCRole,
-		ClaimUserRole:         claimUserRole,
-		BridgeImage:           bridgeImage,
-		NoOwnerBindings:       !ownerBindings,
-	}).SetupWithManager(mgr); err != nil {
+	desktops, doors := made.reconcilers(mgr, dialer)
+	if err = desktops.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "VdiInstance")
 		os.Exit(1)
 	}
-
-	if err = (&controller.DoorReconciler{
-		Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(), Image: doorImage,
-		ManagerNamespace: managerNamespace,
-	}).SetupWithManager(mgr); err != nil {
+	if err = doors.SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "VdiDoor")
 		os.Exit(1)
 	}
