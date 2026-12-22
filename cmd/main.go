@@ -103,7 +103,7 @@ func (f *controllerFlags) reconcilers(
 	// nothing routes to them anyway. Doors' shared client secrets are
 	// kept there too.
 	managerNamespace := os.Getenv("POD_NAMESPACE")
-	return &controller.VdiInstanceReconciler{
+	desktops := &controller.VdiInstanceReconciler{
 		Client:                mgr.GetClient(),
 		Scheme:                mgr.GetScheme(),
 		Relay:                 dialer,
@@ -115,13 +115,15 @@ func (f *controllerFlags) reconcilers(
 		ClaimUserRole:         f.claimUserRole,
 		BridgeImage:           f.bridgeImage,
 		NoOwnerBindings:       !f.ownerBindings,
-	}, &controller.DoorReconciler{
+	}
+	doors := &controller.DoorReconciler{
 		Client:           mgr.GetClient(),
 		APIReader:        mgr.GetAPIReader(),
 		Scheme:           mgr.GetScheme(),
 		Image:            f.doorImage,
 		ManagerNamespace: managerNamespace,
 	}
+	return desktops, doors
 }
 
 func main() {
